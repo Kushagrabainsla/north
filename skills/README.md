@@ -64,7 +64,7 @@ A flow stores none of these choices. It names the skill and binds the step input
 | `models.py` | `Skill`, `SkillExecution`, `SkillSource`, `SkillIntent`, `SKILL_FILENAME` | The skill types. |
 | `parser.py` | `parse_skill_document` | Splits a `SKILL.md` into frontmatter and body. |
 | `registry.py` | `SkillRegistry`, `skill_from_document`, `parse_execution_contract`, `rejection_reason` | Loads the built-in and learned folders. Skips a bad skill with a warning. |
-| `selector.py` | `SkillSelector` | Ranks skills against a task by embedding similarity. |
+| `selector.py` | `SkillSelector` | Ranks skills against a text by embedding similarity. The coding briefing and the near-copy check of `create_skill` use it; a task does not. |
 | `checks.py` | `parse_checks`, `run_checks`, `CHECKS` | The code checks a contract can name: `saved_file`, `arxiv_papers`. |
 | `distiller.py` | `SkillDistiller` | Writes learned skills from recurring successful tasks. |
 | `retirement.py` | `sweep`, `skills_to_retire`, `retire` | Marks a learned skill `retired` when its tasks keep failing. |
@@ -74,18 +74,24 @@ A flow stores none of these choices. It names the skill and binds the step input
 
 - Built-in skills ship in `resources/builtin-skills/`. Learned skills live in `skills/` in north's
   home (`~/.north`). A learned skill replaces a built-in skill with the same name.
-- `agents/base.py` offers skills to north's agent. The agent's domain is `general`, so it gets
-  only skills tagged `general`. The best matches (similarity 0.70 or more) appear as one-line
-  descriptions. The agent calls `use_skill` to get a full body. The other names are listed too.
+- `agents/base.py` lists every skill of the agent's domain by name and description, sorted by
+  name, so the list is the same text in every task. North's agent has the domain `general`, so
+  it sees only skills tagged `general`. The agent chooses a skill and calls `use_skill` to get its
+  full body. A flow step gets its required skills in full instead.
 - A description costs about 50 tokens. A body costs about 1,500, and the agent loop sends the
   opening block again on each turn. Thus north offers descriptions, not bodies.
 - `orchestrator/coding_briefing.py` gives the installed coding agents up to 2 matching
   `engineering` skills, with their bodies, in the brief before a coding run.
-- Each offer in `agents/base.py` writes a `skill_selected` event and ledger entry.
+- A flow step's required skill, and each skill a task loads with `use_skill`, writes a
+  `skill_selected` event and ledger entry.
 - `flows/validation.py` and `tools/universal/flow_runner.py` use the `execution` contract.
 - `tools/universal/create_skill.py` creates and changes skills, through `policies/self_edit.py`.
+  It refuses a skill that is a near-copy of another live skill of its domains
+  (`SkillSelector.closest`).
 
 ## Selection
+
+`SkillSelector` serves the coding briefing and the near-copy check. Tasks choose from the list.
 
 - `SkillSelector.select` returns one primary skill and at most one more skill.
   The second skill must be different enough from the first (similarity 0.82 or less).

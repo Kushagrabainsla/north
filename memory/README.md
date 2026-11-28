@@ -11,6 +11,8 @@ The `memory` package holds what north knows about the user and about past tasks.
 | `gateway.py` | `LocalMemoryGateway` | Recalls facts, episodes and the `user.md` profile for one principal. Scopes episodes by domain and facts by topic. |
 | `documents.py` | `SQLiteContextStore`, `FileContextStore` | `SQLiteContextStore` keeps the documents in `memory.db`. `FileContextStore` keeps them as markdown files. |
 | `facts.py` | `FactStore` | One SQLite row per fact, each with its own embedding. Adds, searches, supersedes, dates, merges and forgets facts. |
+| `memory_use.py` | `judge_later` | After a run ends, one background model call marks each recalled item used or not used. A use counts only when the judge quotes the answer or an action. The run gets a `memory_used` event. |
+| `use_store.py` | `MemoryUseStore` | Counts loads and uses for each item in `memory_use.db`. `boosts` gives the small recall bonus for facts that tasks use. |
 | `episodic.py` | `EpisodicStore` | One summary per ended task, with its outcome. Searched by embedding, or by keywords when there is no embedding. |
 | `consolidator.py` | `EpisodeConsolidator` | The single writer of `episodic.db`. Reads ended tasks from the ledger and records one episode for each task. |
 | `extraction.py` | `ExtractionPipeline`, `learning_status` | Reads the user's own messages from the ledger after a task ends. Writes facts, rules and goals. |
@@ -25,12 +27,13 @@ The `memory` package holds what north knows about the user and about past tasks.
 ## How north uses it
 
 - `config/dependencies.py` builds `SQLiteContextStore`, `FactStore`, `EpisodicStore` and `LocalMemoryGateway`. It gives each store the shared `embed_fn`.
-- `agents/base.py` calls `principal_for` and `recall` before an agent run. `agents/agentic_llm_agent.py` calls `read_persona`.
+- `agents/base.py` calls `principal_for` and `recall` before an agent run, and `judge_later` after it. `agents/agentic_llm_agent.py` calls `read_persona`.
+- `LocalMemoryGateway.recall` adds `0.1 x (use rate - 0.5)` from `MemoryUseStore.boosts` to each fact's similarity before the relative cutoff. A fact that was never loaded does not move.
 - `approval/decider.py` recalls memory and reads `judgement_rules.md` to decide a card in autonomous mode.
 - `orchestrator/north_star.py` reads `north_stars.md`. `orchestrator/coding_briefing.py` recalls facts for a coding task.
 - `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`. At startup it runs the fact upkeep (`backfill_embeddings`, `deduplicate`, `expand_identifiers`, `date_facts`), then `rebuild_profile`.
 - The `Orchestrator` calls `ExtractionPipeline.run_once` when a task ends.
-- `tools/universal/remember.py` and `tools/universal/forget.py` write to `FactStore` and call `rebuild_profile`.
+- `tools/universal/remember.py` and `tools/universal/forget.py` write to `FactStore` and call `rebuild_profile`. `remember` answers at once; the model check for older facts that the new fact makes untrue runs in the background (`utils.tasks.spawn`), and it retires only facts written at or before the new one.
 - `skills/distiller.py` reads successful episodes with `EpisodicStore.list_successful`.
 - `web/api.py` calls `learning_status`. `bootstrap/onboarding.py` writes facts with `FactStore.add_fact_with_provenance`.
 - The public interface is `__all__` in `__init__.py`. Callers import `FactStore` and `EpisodicStore` from `memory.facts` and `memory.episodic`. The `__init__.py` docstring says that this prevents an import cycle.
@@ -39,7 +42,7 @@ The `memory` package holds what north knows about the user and about past tasks.
 
 All files are in north's home (`~/.north` by default).
 
-- `memory.db`: the context documents. `facts.db`: the facts. `episodic.db`: the episodes. `embeddings.db`: the document paragraph embeddings.
+- `memory.db`: the context documents. `facts.db`: the facts. `episodic.db`: the episodes. `embeddings.db`: the document paragraph embeddings. `memory_use.db`: loads and uses for each recalled item.
 - `extraction_watermark.txt` and `episode_watermark.txt`: how far each reader got in the ledger.
 - `backups/<stamp>/`: daily snapshots of `facts.db`, `episodic.db`, `memory.db`, `ledger.db` and `web.db`. The last 7 are kept.
 - `context_archive/`: a copy of a document before the extraction pipeline shortens it.
