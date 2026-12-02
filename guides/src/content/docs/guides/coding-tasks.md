@@ -33,7 +33,7 @@ Each agent uses its own login. north does not give them an AI provider key.
    codex login
    ```
 
-2. In the dashboard, open **Settings**. Under **Connections**, find the **Coding agents** panel. Setup shows the same panel.
+2. In the dashboard, open **Settings**. Under **Connections**, click **Coding agents**. The **Coding agents** panel opens. Setup shows the same panel.
 3. Click **Check again**.
 
 Each agent shows one of these states:

@@ -88,6 +88,8 @@ class ApiServices:
     flow_store: Any | None = None
     flow_runner: Any | None = None
     tool_registry: Any | None = None
+    # The MCP servers north runs: Settings lists them, and adds, removes and restarts one.
+    mcp_manager: Any | None = None
     north_home: Any | None = None
     # Mutable per-app runtime state for the web layer (in-flight logins,
     # the bootstrap task). Held here so it is per-app like the wiring.

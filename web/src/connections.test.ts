@@ -1,7 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { agentStatus, providerFailing, providerStateLabel, providerStateTone, savedKeyMessage, savedKeyTone, secretDetail, secretProblem, secretRemoval, Secrets } from "./connections";
+import {
+  agentStatus, providerFailing, providersSummary, providerStateLabel, providerStateTone, savedKeyMessage, savedKeyTone, secretDetail,
+  secretProblem, secretRemoval, Secrets, secretsSummary, telegramSummary,
+} from "./connections";
 import { DialogProvider } from "./dialog";
 
 vi.mock("./hooks", async (importOriginal) => ({
@@ -25,6 +28,34 @@ describe("a provider row says what trying it found", () => {
     expect(providerStateLabel({ state: "configured", credential_hint: "sk-a…wxyz" }, true)).toBe("Ready sk-a…wxyz");
     expect(providerStateLabel({ state: "loading" }, true)).toBe("Loading");
     expect(providerStateLabel({ state: "not_configured" }, false)).toBe("Not configured");
+  });
+});
+
+describe("a connection's row in Settings says where it stands", () => {
+  const key = { configured: true, state: "ready", env_key: "NORTH_ANTHROPIC_API_KEY" };
+  const local = { configured: true, state: "ready", auth_kind: "local", env_key: "" };
+
+  it("counts the providers that work, and not the embedder on this computer, which needs no key", () => {
+    expect(providersSummary([key, local, { configured: false, state: "not_configured", env_key: "NORTH_GROQ_API_KEY" }])).toEqual({ label: "1 ready", tone: "good" });
+    expect(providersSummary([local])).toEqual({ label: "Not connected", tone: "warn" });
+    expect(providersSummary([{ configured: true, state: "ready", auth_kind: "oauth_pkce" }])).toEqual({ label: "1 ready", tone: "good" });
+  });
+
+  it("says a provider that fails first", () => {
+    expect(providersSummary([key, { ...key, state: "failing" }])).toEqual({ label: "1 not working", tone: "bad" });
+  });
+
+  it("says Telegram is optional until a bot is connected, and when the bot does not work", () => {
+    expect(telegramSummary({ configured: false, problem: "" })).toEqual({ label: "Optional", tone: "neutral" });
+    expect(telegramSummary({ configured: true, problem: "" })).toEqual({ label: "Ready", tone: "good" });
+    expect(telegramSummary({ configured: true, problem: "Telegram refused the token." })).toEqual({ label: "Not working", tone: "bad" });
+  });
+
+  it("says a secret that a tool still needs before how many are saved", () => {
+    const saved = { name: "openweather", note: "", updated_at: "", used_by: [] };
+    expect(secretsSummary({ secrets: [saved], missing: [{ name: "kasa", used_by: ["kasa_lights"] }] })).toEqual({ label: "1 missing", tone: "warn" });
+    expect(secretsSummary({ secrets: [saved], missing: [] })).toEqual({ label: "1 saved", tone: "neutral" });
+    expect(secretsSummary({ secrets: [], missing: [] })).toEqual({ label: "None yet", tone: "neutral" });
   });
 });
 

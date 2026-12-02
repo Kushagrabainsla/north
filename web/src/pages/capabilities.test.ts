@@ -67,7 +67,8 @@ describe("an MCP tool on the Tools page", () => {
 
   // North reads each changing tool one time. You see the answer, and you can correct it.
   it("shows if one call sends or spends, who said so, and two boxes to correct it", async () => {
-    const { McpToolDetail, readingSource } = await import("./Tools");
+    const { McpToolDetail } = await import("./Tools");
+    const { readingSource } = await import("../mcpServers");
     const reading = { sends: true, spends: false, reason: "Sends an email to the recipients.", by: "north" };
     const html = renderToStaticMarkup(createElement(McpToolDetail, {
       tool: { name: "mcp__gmail__send_message", description: "Send an email.", source: "MCP: gmail", status: "active", mutating: true, reading },

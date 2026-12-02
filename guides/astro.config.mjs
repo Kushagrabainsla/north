@@ -27,7 +27,10 @@ export default defineConfig({
 			},
 			sidebar: [
 				{ label: 'Start here', items: [{ label: 'All guides', slug: 'guides' }, 'guides/quickstart'] },
-				{ label: 'Connect', items: ['guides/connect-your-browser', 'guides/telegram', 'guides/coding-tasks'] },
+				{
+					label: 'Connect',
+					items: ['guides/connect-your-browser', 'guides/telegram', 'guides/coding-tasks', 'guides/connect-an-mcp-server'],
+				},
 				{
 					label: 'Work with north',
 					items: ['guides/approvals-and-autonomy', 'guides/memory', 'guides/flows-and-schedules', 'guides/choose-models'],

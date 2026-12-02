@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 import type { ChangeEvent, TextareaHTMLAttributes } from "react";
 import { Badge, Status, type Column } from "../kit";
+import type { ToolReading } from "../mcpServers";
+
+export type { ToolReading };
 
 // North runs every skill itself, so a skill's contract names what it may use,
 // never who runs it: the API no longer sends an agent.
@@ -63,14 +66,6 @@ export function ContentTextarea({
   );
 }
 
-/** Whether one call of an MCP tool sends something to another person, or spends money. */
-export interface ToolReading {
-  sends: boolean;
-  spends: boolean;
-  reason: string;
-  /** "north" read the tool, "you" set it, or "" when nobody has read it yet. */
-  by: string;
-}
 export interface ToolSummary {
   name: string;
   description: string;

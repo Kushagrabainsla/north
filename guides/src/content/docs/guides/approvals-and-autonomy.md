@@ -67,7 +67,7 @@ To see recent decisions, send `/decisions`.
 When a tool needs a password, an API key or a login, north shows a card labelled **North needs a secret**.
 
 1. Type each value in its password field.
-2. Click **Save**. north keeps the values in **Settings**, **Secrets**, under the names on the card.
+2. Click **Save**. north keeps the values under the names on the card. To see the names, open **Settings** and click **Secrets** under **Connections**.
 
 north's model sees only the names, never the values.
 Click **Not now** to skip. north then tells you which secret is still missing.
@@ -111,6 +111,7 @@ A shell command is different: north cannot know what a command does from its tex
 
 For a tool from an MCP server, north reads the tool's description one time and decides if one call sends something to another person or spends money. You do nothing.
 To see the answer, open **Tools** and click the tool. If the answer is wrong, change the **Sends something to another person** or **Spends money** box.
+The same boxes are in **Settings**, under **MCP servers**. See [Connect an MCP server](/north/guides/connect-an-mcp-server/).
 A tool that north could not read counts as one that sends, so north asks you about each call.
 
 ## Choose a mode

@@ -4,7 +4,8 @@ import { api, del, post } from "../api";
 import { Modal, PageHeader } from "../components";
 import { useResource } from "../hooks";
 import { useDialog } from "../dialog";
-import { Button, confirmDelete, EntityForm, EntityTable, Field, Loading, Notice, ResourceView, PaneLabel, Stack } from "../kit";
+import { Button, confirmDelete, EntityForm, EntityTable, Field, Loading, Notice, ResourceView, PaneLabel } from "../kit";
+import { ToolReadingField } from "../mcpServers";
 import {
   CapabilityName,
   CapabilityStatus,
@@ -21,12 +22,6 @@ import {
 
 const TOOL_COLUMNS = capabilityColumns("Tool", "Operation");
 
-/** Who answered "does one call send or spend?" for an MCP tool, and why, in plain words. */
-export const readingSource = (reading: ToolReading): string =>
-  reading.by === "you" ? "You set this."
-    : reading.by === "north" ? `North read this from the tool's description. ${reading.reason}`.trim()
-    : "North has not read this tool yet, so it counts as one that sends.";
-
 /** An MCP tool: what it does and which server runs it. Its code is the server's, so it is not shown or edited. */
 export function McpToolDetail({ tool, server, onCorrect }: {
   tool: ToolSummary;
@@ -41,32 +36,8 @@ export function McpToolDetail({ tool, server, onCorrect }: {
         {tool.mutating ? "Makes changes" : "Read-only"} · provided by the MCP server <b>{server}</b>. Its code runs
         in that server, so north cannot show or edit it here.
       </p>
-      {reading && (
-        <Field
-          label="What one call does"
-          wide
-          hint={<>{readingSource(reading)} North always asks before a send or a spend, and never repeats one in a task. Change a box only if it is wrong.</>}
-        >
-          <Stack gap="sm">
-            <label>
-              <input
-                type="checkbox"
-                checked={reading.sends}
-                disabled={!onCorrect}
-                onChange={(event) => onCorrect?.({ sends: event.target.checked, spends: reading.spends })}
-              /> Sends something to another person
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={reading.spends}
-                disabled={!onCorrect}
-                onChange={(event) => onCorrect?.({ sends: reading.sends, spends: event.target.checked })}
-              /> Spends money
-            </label>
-          </Stack>
-        </Field>
-      )}
+      {/* The same boxes as the MCP servers panel in Settings. */}
+      {reading && <ToolReadingField reading={reading} onCorrect={onCorrect}/>}
     </section>
   );
 }

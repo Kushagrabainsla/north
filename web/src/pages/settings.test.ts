@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { choiceText, choiceValue, ModelSelect, SettingsPage, valueChoice } from "./Settings";
+import { choiceText, choiceValue, CONNECTIONS, ModelSelect, SettingsPage, valueChoice } from "./Settings";
 import { DialogProvider } from "../dialog";
 
 const settings = {
@@ -21,14 +21,19 @@ const settings = {
 };
 const catalog = [{ provider: "anthropic", models: ["claude-sonnet-5-5", "claude-haiku-5-5"] }];
 
+const resources: Record<string, unknown> = {
+  "/orchestrator/inference/catalog": catalog,
+  "/orchestrator/settings": settings,
+  "/web/api/system": { providers: [{ id: "anthropic", configured: true, state: "ready", env_key: "NORTH_ANTHROPIC_API_KEY" }] },
+  "/web/api/browser/profiles": { profiles: [{ enabled: true }, { enabled: false }] },
+  "/web/api/telegram": { configured: false, problem: "" },
+  "/web/api/mcp": { servers: [{ name: "gmail", state: "running", tools: [] }] },
+  "/web/api/secrets": { secrets: [], missing: [{ name: "openweather", used_by: ["get_forecast"] }] },
+};
+
 vi.mock("../hooks", async (importOriginal) => ({
   ...await importOriginal<typeof import("../hooks")>(),
-  useResource: (path: string) => ({
-    data: path === "/orchestrator/inference/catalog" ? catalog : path === "/orchestrator/settings" ? settings : null,
-    loading: false,
-    error: "",
-    reload: async () => {},
-  }),
+  useResource: (path: string) => ({ data: resources[path] ?? null, loading: false, error: "", reload: async () => {} }),
 }));
 
 const render = () =>
@@ -59,6 +64,27 @@ describe("a row's one list (#80)", () => {
       label: "Checks", choice: { model: "groq:gone-model", power: "cruise" }, catalog, busy: false, onChange: () => {},
     }));
     expect(markup).toContain('<optgroup label="Not reachable now"><option value="model:groq:gone-model" selected="">');
+  });
+});
+
+// Five panels stood one under the other, each with its forms open. Settings was long before you added one thing.
+describe("the Connections list", () => {
+  it("has one row for each thing North connects to, MCP servers too, and each row opens", () => {
+    const markup = render();
+    for (const connection of CONNECTIONS) {
+      expect(markup).toMatch(new RegExp(`<button type="button" class="kit-row-open">.*?<b>${connection.title}</b>`));
+    }
+    expect(CONNECTIONS.map((connection) => connection.key)).toEqual(["providers", "agents", "browsers", "telegram", "mcp", "secrets"]);
+  });
+
+  it("says where each connection stands on its row", () => {
+    const markup = render();
+    for (const status of ["1 ready", "1 on", "Optional", "1 running", "1 missing"]) expect(markup).toContain(`>${status}</span>`);
+  });
+
+  it("keeps each connection's forms in its modal, closed until you open the row", () => {
+    const markup = render();
+    for (const inside of ["Add a secret", "Bot token", "Add a server", "Check again", "capability-modal"]) expect(markup).not.toContain(inside);
   });
 });
 

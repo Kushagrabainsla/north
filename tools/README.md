@@ -69,7 +69,8 @@ Integration and execution tools.
 - `agents/base.py` selects the tools for a task from `available_tools()`. `agents/context_compaction.py` uses `output_spill`.
 - `orchestrator/orchestrator.py` calls `ToolRegistry.end_task()` when a task ends.
 - `mcp_client/manager.py` registers one `McpTool` per server tool.
-- `web/extensions.py` (dashboard tools and flows), `web/views.py` (`execute_for_you`) and `web/secrets_panel.py` (`written_by_north`) use the registry.
+- `mcp_client/manager.py` also takes a removed server's tools out with `ToolRegistry.unregister`, and deletes north's readings of them with `ToolReadings.forget`.
+- `web/extensions.py` (dashboard tools and flows), `web/views.py` (`execute_for_you`), `web/secrets_panel.py` (`written_by_north`) and `web/mcp_servers.py` (a server's tools) use the registry.
 - `approval/unattended.py`, `context/repo_map.py` and `web/artifacts.py` use `_path`.
 - Public interface (`__all__` in `__init__.py`): `Tool`, `ToolRegistry`, `ToolInput`, `ToolOutput`, `ConfidenceScore`, `ConfidenceTracker`, the confidence constants and the three exceptions. Most callers import from the submodules.
 

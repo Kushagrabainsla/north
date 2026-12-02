@@ -14,6 +14,7 @@ Each guide shows how to do one task with north.
 - [Connect your browser](/north/guides/connect-your-browser/): let north do web tasks in your own Chrome profile or in a separate one.
 - [Use north from Telegram](/north/guides/telegram/): send tasks and answer cards from your phone.
 - [Code with Claude Code or Codex](/north/guides/coding-tasks/): let north test each code change in a copy of your repository before you apply it.
+- [Connect an MCP server](/north/guides/connect-an-mcp-server/): give north more tools, such as your mail or your calendar.
 
 ## Work with north
 

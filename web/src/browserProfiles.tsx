@@ -25,6 +25,12 @@ export function profileTestLabel(test?: ProfileTest): string {
   return test.error || "Connection not verified";
 }
 
+/** The profiles in a few words, for their row in Settings. */
+export function browserProfilesSummary(profiles: Pick<BrowserProfile, "enabled">[]): { label: string; tone: "good" | "neutral" } {
+  const on = profiles.filter((profile) => profile.enabled).length;
+  return on ? { label: `${on} on`, tone: "good" } : { label: profiles.length ? "All off" : "None yet", tone: "neutral" };
+}
+
 export function BrowserProfiles() {
   const resource = useResource<ProfilesData>("/web/api/browser/profiles", 3000);
   const [draft, setDraft] = useState<BrowserProfile | null>(null);

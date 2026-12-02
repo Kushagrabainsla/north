@@ -623,6 +623,13 @@ button:not(:disabled):active { transform: translateY(1px); }
   box-shadow: 0 28px 90px rgba(0,0,0,.62);
 }
 .capability-modal.flow-modal { width: min(1120px, calc(100vw - 40px)); }
+/* One connection of Settings in its modal. The modal is the outline and the title, so the panel inside
+   shows neither. It is as tall as what it holds, and its content scrolls when that is more than the window. */
+.capability-modal.connection-modal { width: min(860px, calc(100vw - 40px)); height: fit-content; }
+.connection-modal .capability-modal-shell { height: auto; }
+.connection-modal .capability-modal-content { max-height: calc(88dvh - 72px); }
+.connection-modal .capability-modal-content > .kit-panel { border: 0; border-radius: 0; background: transparent; }
+.connection-modal .capability-modal-content > .kit-panel > .kit-panel-head h2 { display: none; }
 .capability-modal:has(.skill-preview-layout),
 .capability-modal:has(.tool-preview-layout),
 .capability-modal:has(.markdown-pane),
@@ -764,7 +771,7 @@ button:not(:disabled):active { transform: translateY(1px); }
 .decision-overruled > small { font-size: 11px; }
 /* Setup uses the existing panels, segmented navigation and button variants.
    Page spacing is owned by .page, not extra margins on these panels. */
-.settings-grid > .browser-profiles, .settings-grid > .models-panel { grid-column: 1 / -1; }
+.settings-grid > .browser-profiles, .settings-grid > .models-panel, .settings-grid > .connections-panel { grid-column: 1 / -1; }
 .setup-reminder .panel-content { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 @media (max-width: 680px) {
   .setup-reminder .panel-content { align-items: flex-start; flex-direction: column; gap: 12px; }
