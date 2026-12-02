@@ -10,7 +10,7 @@ connects to the hosted MCP servers that `mcp.json` names, and it gives their too
 |---|---|---|
 | `models.py` | `McpServerConfig`, `McpConfigFile`, `McpToolDefinition`, `McpToolAnnotations`, `McpCallResult` | Pydantic models for `mcp.json`, a tool that a server offers, and the result of a tool call. |
 | `client.py` | `McpClient`, `McpError` | One connection to one server. `start`, `refresh_tools`, `tools`, `call_tool`, `close`. |
-| `manager.py` | `McpManager`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, has north read each new changing tool one time (`tools/specialized/mcp_readings.py`), and registers the tools. |
+| `manager.py` | `McpManager`, `ServerState`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, has north read each new changing tool one time (`tools/specialized/mcp_readings.py`), and registers the tools. It also adds, removes and restarts one server while north runs (`add`, `remove`, `restart`), and says what each server does now (`servers`). |
 
 `McpServerConfig` holds one server. A server has a `command` (a local process over stdio) or a `url` (a hosted
 server over Streamable HTTP), but not both. A `url` must use `https://`, or `http://` on `127.0.0.1` or `localhost`.
@@ -31,8 +31,30 @@ the debug log of north (`_StderrLog`).
   own process, and calls it over MCP.
 - If a server does not start, `McpManager` closes it and calls `ToolRegistry.note_unavailable` with the key
   `mcp:<name>` and a reason that the user can act on (`_why`).
+- `web/mcp_servers.py` is the **MCP servers** panel of the Settings page. It reaches the manager through
+  `current_services().mcp_manager` and does not import this package: `add` takes the server as a plain dict, and
+  `McpError` is a `NorthError`.
 - `__init__.py` has no `__all__`. Callers import from `mcp_client.client`, `mcp_client.models` and
   `mcp_client.manager`.
+
+## A server while north runs
+
+`McpManager.servers()` gives one `ServerState` for each server in the config files. Its `state` is one of five:
+
+| State | Meaning |
+|---|---|
+| `running` | The server started and its tools are in the registry. |
+| `starting` | North starts it now. |
+| `failed` | It did not start, or its connection ended. `detail` says why. |
+| `off` | Its entry has `"disabled": true`. |
+| `not_started` | Its entry was written to the file after north started. |
+
+- `add(name, server, registry)` starts the server first. If the server starts, `add` writes its entry and
+  registers its tools. If the server does not start, nothing of it stays, and `McpError` says why.
+- `remove(name, registry)` takes the entry out of the file, takes the tools out of the registry, closes the
+  client, and deletes north's readings of the tools (`ToolReadings.forget`).
+- `restart(name, registry)` stops the server and starts it again from its entry.
+- One lock (`_changing`) lets only one of the three run at a time.
 
 ## Config files
 
@@ -40,6 +62,10 @@ the debug log of north (`_StderrLog`).
 `<workspace>/.north/mcp.json` and `<workspace>/mcp.json`. A later file replaces a server with the same name.
 A server with `"disabled": true` is skipped. The live server passes `workspace_root=None`, so north reads only the
 file in its home. A file in a cloned repository could name any command to run.
+
+North writes only `<NORTH_HOME>/mcp.json` (`_save`). It changes one entry and keeps the rest of the file. It writes
+a `.partial` file with mode `0600` and then replaces the file, because the file can hold keys. If the file is not
+readable JSON, north does not write over it and raises `McpError`.
 
 ## Rules
 
@@ -55,3 +81,6 @@ file in its home. A file in a cloned repository could name any command to run.
 - A tool states facts (`readOnlyHint`, and north's one-time reading of whether one call sends or spends). The approval layer decides if a call asks (CODING_STYLE §7.3, §7.5).
 - MCP has no hint for a send or a spend. Do not add a setting for it: north reads each changing tool one time, and a tool it could not read counts as one that sends.
 - Wrap SDK and transport errors in `McpError` at this boundary (CODING_STYLE §13.4).
+- North ships no MCP server. Each server is one that the user added. Do not add a default entry.
+- Keep a server only after it starts. A server that does not start must leave no entry, no tools and no process.
+- Never return the value of an `env` or `headers` entry to an interface. Return the names only (CODING_STYLE §7.6).

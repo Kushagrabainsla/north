@@ -23,13 +23,14 @@ from mcp.types import Implementation
 from mcp_types.jsonrpc import CONNECTION_CLOSED
 
 from coding_agents.environment import agent_environment
+from exceptions import NorthError
 from mcp_client.models import McpCallResult, McpServerConfig, McpToolDefinition
 from utils.version import NORTH_VERSION
 
 logger = logging.getLogger(__name__)
 
 
-class McpError(Exception):
+class McpError(NorthError):
     """Raised when an MCP operation fails."""
 
 
@@ -143,6 +144,11 @@ class McpClient:
     @property
     def tools(self) -> list[McpToolDefinition]:
         return self._tools
+
+    @property
+    def lost(self) -> str | None:
+        """Why the connection ended on its own, or None while it is up."""
+        return self._lost
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> McpCallResult:
         """Call one of the server's tools."""

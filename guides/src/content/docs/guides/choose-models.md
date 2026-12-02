@@ -89,7 +89,7 @@ The command shows when each one becomes usable again.
 The dropdowns show only the models of the providers that you connected.
 To get more models, connect more providers:
 
-1. In **Settings**, go to **Connections** and find the **Providers** panel.
+1. In **Settings**, under **Connections**, click **AI providers**. The **Providers** panel opens.
 2. If the provider uses a key, click **Add key**.
 3. Paste the key in **API key**, then click **Save key**.
 4. For **OpenAI Codex**, click **Sign in** and complete the login in the browser window.

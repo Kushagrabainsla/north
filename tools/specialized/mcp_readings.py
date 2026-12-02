@@ -155,6 +155,14 @@ class ToolReadings:
         self._save(server, definition, reading)
         return reading
 
+    def forget(self, server: str) -> None:
+        """Drop each reading of *server*, your own answers too: a server you removed.
+
+        Another server can get the same name later. Your answer for the old one must not stand for it.
+        """
+        with open_db_connection(self._db_path) as conn:
+            conn.execute("DELETE FROM mcp_tool_readings WHERE server = ?", (server,))
+
     async def _read_batch(self, router: InferenceRouter, server: str, batch: list[McpToolDefinition]) -> None:
         prompt = load_prompt("prompts/mcp_tool_reading.md").format(
             server=_UNTRUSTED_TAG.sub("", server),

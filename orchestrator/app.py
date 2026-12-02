@@ -521,6 +521,7 @@ def _configure_routers(
         flow_store=flow_store,
         flow_runner=flow_runner,
         tool_registry=tool_registry,
+        mcp_manager=getattr(deps, "mcp_manager", None),
         codex_credentials_factory=_build_codex_credentials,
         telegram_bot_name=telegram_bot_username,
     )

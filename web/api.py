@@ -53,6 +53,7 @@ from web.artifacts import (
 from web.browser_keys import BROWSER_KEY_COOKIE, BROWSER_KEY_MAX_AGE_SECONDS, known_browser, remember_browser
 
 from . import extensions as _extensions
+from . import mcp_servers as _mcp_servers_panel
 from . import secrets_panel as _secrets
 from . import updates as _updates
 from . import views as _views
@@ -122,6 +123,7 @@ router = APIRouter(
     dependencies=[Depends(bind_request_services), Depends(verify_api_access)],
 )
 router.include_router(extensions_router)
+router.include_router(_mcp_servers_panel.router)
 router.include_router(_secrets.router)
 router.include_router(_updates.router)
 router.include_router(_views.router)
@@ -172,6 +174,7 @@ def configure(
     flow_store=None,
     flow_runner=None,
     tool_registry=None,
+    mcp_manager=None,
     episodic_store=None,
     approval_memory=None,
     unattended_rules=None,
@@ -212,6 +215,7 @@ def configure(
         flow_store=flow_store,
         flow_runner=flow_runner,
         tool_registry=tool_registry,
+        mcp_manager=mcp_manager,
         conversation_store=ConversationStore(north_home / "web.db"),
         web_runtime=WebRuntime(),
         codex_credentials_factory=codex_credentials_factory or _default_codex_credentials_factory,

@@ -12,6 +12,7 @@ This package is the north dashboard. It has two halves: FastAPI routes in `web/*
 | `extensions.py` | `router`, `start_flow_run`, `FlowRunRequest` | Skills, tools, flow definitions, flow runs and schedules, setup, and browser profiles. |
 | `views.py` | `router` | The Views page: opens a view from `views/`, reads its data, and runs a part's flow or tool call for the user. |
 | `secrets_panel.py` | `router` | The Secrets panel. It lists names and notes, and adds, replaces and removes values. No route returns a value. |
+| `mcp_servers.py` | `router` | The MCP servers panel. It lists each server with its state, its tools and the names of its keys, and adds, starts and removes a server. No route returns the value of a key. |
 | `updates.py` | `router`, `begin_update` | The Update button on the System page. It runs `north update --yes` as its own process. |
 | `conversations.py` | `ConversationStore`, `Conversation`, `Turn` | Durable sessions and their turns, in SQLite, shared by every interface. |
 | `browser_keys.py` | `remember_browser`, `known_browser`, `BROWSER_KEY_COOKIE` | Remembers the browsers that signed in, as hashed keys. |
@@ -27,7 +28,8 @@ This package is the north dashboard. It has two halves: FastAPI routes in `web/*
 | `src/views.tsx` | Draws a view that north made (A2UI v0.9 messages) with kit parts. |
 | `src/api.ts`, `src/hooks.ts` | `fetch` helpers with the CSRF header, and `useResource` for polled data. |
 | `src/pages/` | One file per page: `Dashboard` (Home), `Approvals` (the Inbox), `Chat` (Sessions), `Tasks`, `Flows`, `Artifacts` (Files), `Memory`, `Skills`, `Tools`, `Views`, `System`, `Settings`, `Setup`. Pure logic sits beside them (`flowsView.ts`, `liveSteps.ts`). |
-| Other `src/*.ts(x)` | The command palette, dialogs, notices, the Inbox count, schedule forms, connections, browser profiles, and music sync for lights (`listen.ts`, `music.ts`). |
+| `src/connections.tsx`, `src/browserProfiles.tsx`, `src/mcpServers.tsx` | One panel for each thing north connects to: AI providers, coding agents, Telegram, secrets, browser profiles and MCP servers. Each panel also exports a summary for its row. The Settings page lists the six as rows under **Connections**, and a row opens its panel in a `Modal`. Setup shows the same panels for its steps (providers, coding agents, browser profiles, Telegram). |
+| Other `src/*.ts(x)` | The command palette, dialogs, notices, the Inbox count, schedule forms, and music sync for lights (`listen.ts`, `music.ts`). |
 | `src/*.test.ts`, `src/pages/*.test.ts` | Vitest tests. |
 
 ## Build and run
@@ -62,6 +64,8 @@ In north's home: `web.db` (sessions and turns), `web_access.db` (hashed browser 
   through `confirmDelete`, Cancel before Save, `Notice` with `error` for failures.
 - If a view should use a new kit part, add it to `views/catalog.py` and to `src/views.tsx` together.
 - Give each concept one home page. Other pages link to it or reuse its component (CODING_STYLE §5.1).
+- A new kind of connection is one more row in `CONNECTIONS` (`src/pages/Settings.tsx`) with its panel and its
+  summary. Do not add a page for it, and do not put its forms on the Settings page itself.
 - Show a file with "Show in Finder". Never open it (CODING_STYLE §5.1).
 - Use one row of tabs per page and plain words in labels (CODING_STYLE §5.1).
 - Show times in the zone on the Settings page, with `formatDateTime` and `timeAgo` (CODING_STYLE §5.2.1).

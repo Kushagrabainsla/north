@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { post } from "../api";
-import { BrowserProfiles } from "../browserProfiles";
-import { CodingAgents, ProviderConnections, Secrets, TelegramConnection } from "../connections";
-import { configureDisplayTimezone, PageHeader, Panel, YoloBadge } from "../components";
+import { BrowserProfiles, browserProfilesSummary, type BrowserProfile } from "../browserProfiles";
+import {
+  CodingAgents, ProviderConnections, providersSummary, Secrets, secretsSummary, TelegramConnection, telegramSummary,
+  type SecretsList, type TelegramStatus,
+} from "../connections";
+import { configureDisplayTimezone, Modal, PageHeader, Panel, YoloBadge } from "../components";
 import { useResource } from "../hooks";
-import { Button, Field, ListRow, Loading, Notice, SectionHeader, Tabs, Note } from "../kit";
+import { Button, Field, ListRow, Loading, Notice, Status, Tabs, Note, type Tone } from "../kit";
+import { McpServers, serversSummary, type McpServerRow } from "../mcpServers";
 
 export interface ModeOption {
   value: string;
@@ -208,15 +212,67 @@ export function SettingsPage() {
             schedules and times without an explicit zone use this setting.
           </Note>
         </Panel>
-      </div>
-      <SectionHeader title="Connections" description="What North connects to. Setup walks through these same controls." />
-      <div className="settings-grid">
-        <ProviderConnections />
-        <CodingAgents />
-        <BrowserProfiles />
-        <TelegramConnection />
-        <Secrets />
+        <Connections />
       </div>
     </div>
+  );
+}
+
+type Summary = { label: string; tone: Tone };
+type ConnectionKey = "providers" | "agents" | "browsers" | "telegram" | "mcp" | "secrets";
+
+/** Each thing North connects to: one row in Settings, and its panel in a modal. */
+export const CONNECTIONS: { key: ConnectionKey; title: string; description: string }[] = [
+  { key: "providers", title: "AI providers", description: "The models North thinks with. North needs one." },
+  { key: "agents", title: "Coding agents", description: "The agents North hands coding to. North checks them when you open this." },
+  { key: "browsers", title: "Browser profiles", description: "The browsers North can use for a task." },
+  { key: "telegram", title: "Telegram", description: "Tasks and approvals from your phone." },
+  { key: "mcp", title: "MCP servers", description: "More tools from servers you add, such as mail or a calendar. North ships none." },
+  { key: "secrets", title: "Secrets", description: "Keys and passwords for the tools North makes for you." },
+];
+
+/** What North connects to, as a short list. A row opens the connection's own panel, the same one Setup shows. */
+export function Connections() {
+  // Read one time, and again when a modal closes: a row says where things stand, its panel keeps itself current.
+  const system = useResource<{ providers: any[] }>("/web/api/system");
+  const browsers = useResource<{ profiles: BrowserProfile[] }>("/web/api/browser/profiles");
+  const telegram = useResource<TelegramStatus>("/web/api/telegram");
+  // MCP servers start after North does, so this row is read again while the page is open.
+  const mcp = useResource<{ servers: McpServerRow[] }>("/web/api/mcp", 10000);
+  const secrets = useResource<SecretsList>("/web/api/secrets");
+  const [open, setOpen] = useState<ConnectionKey | "">("");
+  const summaries: Record<ConnectionKey, Summary | null> = {
+    providers: system.data && providersSummary(system.data.providers || []),
+    agents: null,
+    browsers: browsers.data && browserProfilesSummary(browsers.data.profiles || []),
+    telegram: telegram.data && telegramSummary(telegram.data),
+    mcp: mcp.data && serversSummary(mcp.data.servers || []),
+    secrets: secrets.data && secretsSummary(secrets.data),
+  };
+  const close = () => {
+    setOpen("");
+    for (const resource of [system, browsers, telegram, mcp, secrets]) void resource.reload();
+  };
+  const current = CONNECTIONS.find((connection) => connection.key === open);
+  return (
+    <>
+      <Panel title="Connections" className="connections-panel"
+        about="What North connects to. Open a row to add, change or remove a connection. Setup walks through the same controls.">
+        {CONNECTIONS.map((connection) => {
+          const summary = summaries[connection.key];
+          return <ListRow key={connection.key} title={connection.title} description={connection.description}
+            status={summary && <Status label={summary.label} tone={summary.tone}/>}
+            onOpen={() => setOpen(connection.key)}/>;
+        })}
+      </Panel>
+      <Modal open={Boolean(current)} title={current?.title || ""} eyebrow="Connection" className="connection-modal" onClose={close}>
+        {open === "providers" && <ProviderConnections />}
+        {open === "agents" && <CodingAgents />}
+        {open === "browsers" && <BrowserProfiles />}
+        {open === "telegram" && <TelegramConnection />}
+        {open === "mcp" && <McpServers />}
+        {open === "secrets" && <Secrets />}
+      </Modal>
+    </>
   );
 }

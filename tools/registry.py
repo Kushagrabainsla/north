@@ -406,6 +406,15 @@ class ToolRegistry:
             self._tools[name] = fallback
         return True
 
+    def unregister(self, name: str) -> bool:
+        """Take a tool out of the catalog, and the tool it replaced with it: a tool of an MCP server you removed.
+
+        `remove` puts the replaced tool back. A server's tools are registered two times at startup, so the
+        tool that `remove` puts back is the same server's tool.
+        """
+        self._fallbacks.pop(name, None)
+        return self._tools.pop(name, None) is not None
+
     def get(self, name: str) -> Tool:
         if name not in self._tools:
             raise ToolNotFoundError(f"No tool registered with name: {name}")

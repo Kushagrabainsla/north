@@ -63,7 +63,7 @@ These files connect the `coding_agents` package to north. `app.py` wires them in
 - `north start` (`cli/_server.py`) and the `Dockerfile` start `uvicorn orchestrator.app:app`.
 - The CLI (`cli/main.py`, `cli/tui.py`, `cli/_task_stream.py`), the dashboard (`web/src/`) and `gateways/telegram.py` call the `/orchestrator/...` REST routes.
 - `config/dependencies.py` builds `RunningTaskStore`, `AgentRunStore`, `PlanStore` and `EventStreamManager`. `app.py` builds the `Orchestrator` in `_build_orchestrator`.
-- `web/api.py`, `web/extensions.py`, `web/views.py`, `web/updates.py` and `web/secrets_panel.py` use `current_services` from `api_context.py`. `web/api.py` also uses `TaskRequest` and `Prompt`.
+- `web/api.py`, `web/extensions.py`, `web/views.py`, `web/updates.py`, `web/secrets_panel.py` and `web/mcp_servers.py` use `current_services` from `api_context.py`. `web/api.py` also uses `TaskRequest` and `Prompt`.
 - `app.py` uses `jobs` (scheduler and processor) and `flows` (registry and run store). See `jobs/README.md` and `flows/README.md`.
 - The public interface in `__init__.py` `__all__` is `AgentRun`, `AgentRunStore`, `EventStreamManager`, `FailureHandler`, `NorthStarChecker`, `NorthStarConflictError`, `Orchestrator`, `OrchestratorError`, `TaskRequest`, `TaskResponse`. Callers outside the package import the submodules directly today.
 

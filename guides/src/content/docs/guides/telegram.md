@@ -31,7 +31,7 @@ Use the numeric user id, not your @name. north does not accept an @name.
 ## 2. Connect the bot in the dashboard
 
 1. Open the dashboard with `north web`.
-2. Go to **Settings**. Find the **Telegram** panel under **Connections**.
+2. Go to **Settings**. Under **Connections**, click **Telegram**. The **Telegram** panel opens.
    You can also use step **4. Telegram** in Setup.
 3. Paste the token in **Bot token**.
 4. Type your user id in **Allowed user ids**.

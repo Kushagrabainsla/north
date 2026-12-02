@@ -64,6 +64,17 @@ export function providerStateTone(provider: any, configured: boolean, waiting = 
   return configured ? "good" : "neutral";
 }
 
+/** All providers in a few words, for their row in Settings. One that fails is said first. */
+export function providersSummary(providers: any[]): { label: string; tone: Tone } {
+  const failing = providers.filter(providerFailing).length;
+  // The embedder on this computer needs no key: it is not a connection you make.
+  const ready = providers.filter((provider) => provider.configured && !providerFailing(provider)
+    && (provider.env_key || provider.auth_kind === "oauth_pkce")).length;
+  if (failing) return { label: `${failing} not working`, tone: "bad" };
+  if (ready) return { label: `${ready} ready`, tone: "good" };
+  return { label: "Not connected", tone: "warn" };
+}
+
 export function ProviderConnections() {
   const dialog = useDialog();
   const overview = useResource<any>("/web/api/system", 8000);
@@ -315,6 +326,12 @@ export interface TelegramStatus {
   bot: string;
 }
 
+/** Telegram in a word, for its row in Settings. */
+export function telegramSummary(telegram: Pick<TelegramStatus, "configured" | "problem">): { label: string; tone: Tone } {
+  if (telegram.problem) return { label: "Not working", tone: "bad" };
+  return telegram.configured ? { label: "Ready", tone: "good" } : { label: "Optional", tone: "neutral" };
+}
+
 // Telegram runs tasks and answers approvals from your phone. North checks the
 // token with Telegram before saving, and the running server picks it up live.
 export function TelegramConnection() {
@@ -379,9 +396,15 @@ export interface SavedSecret {
   used_by: string[];
 }
 
-interface SecretsList {
+export interface SecretsList {
   secrets: SavedSecret[];
   missing: { name: string; used_by: string[] }[];
+}
+
+/** The secrets in a few words, for their row in Settings. One a tool still needs is said first. */
+export function secretsSummary(list: SecretsList): { label: string; tone: Tone } {
+  if (list.missing.length) return { label: `${list.missing.length} missing`, tone: "warn" };
+  return { label: list.secrets.length ? `${list.secrets.length} saved` : "None yet", tone: "neutral" };
 }
 
 const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;

@@ -34,7 +34,7 @@ Use a North-managed profile to keep north apart from your personal browsing.
 The **Browser profiles** panel is in two places:
 
 - In Setup, at step 3, **Browser profiles**.
-- In **Settings**, under **Connections**.
+- In **Settings**: under **Connections**, click **Browser profiles**.
 
 ## Add an existing profile
 
