@@ -84,9 +84,9 @@ async def test_the_record_survives_a_restart(tmp_path: Path) -> None:
     assert not again.success and after_restart.submitted == []
 
 
-async def test_a_reversible_action_may_repeat(tmp_path: Path) -> None:
+async def test_an_action_that_states_no_send_may_repeat_whatever_its_name(tmp_path: Path) -> None:
+    """The tool is still called `submit_application`: a word in a name is not a send."""
     tool = _bind(_Submit(reaches_third_party=False), tmp_path)
-    tool.name = "save_draft"
 
     await tool.execute(ToolInput(params={"job": "acme-123", "task_id": "run-1"}))
     await tool.execute(ToolInput(params={"job": "acme-123", "task_id": "run-1"}))
@@ -94,15 +94,16 @@ async def test_a_reversible_action_may_repeat(tmp_path: Path) -> None:
     assert tool.submitted == ["acme-123", "acme-123"]
 
 
-class _Reads(Tool):
-    """A shell command proved to change nothing, as `bash` describes one."""
+class _Shell(Tool):
+    """A shell command, as `bash` describes one: proved to change nothing, or not."""
 
     name = "bash"
     description = "Run."
     is_mutating = True
 
-    def __init__(self) -> None:
+    def __init__(self, *, read_only: bool) -> None:
         self.ran: list[str] = []
+        self._read_only = read_only
 
     async def describe(self, input: ToolInput) -> Request:
         command = str(input.params.get("command"))
@@ -111,8 +112,8 @@ class _Reads(Tool):
             kind=ActionKind.SHELL_COMMAND,
             summary=command,
             command=command,
-            read_only=True,
-            mutating=False,
+            read_only=self._read_only,
+            mutating=not self._read_only,
         )
         return Request(action=action, title="Shell Command", message=command)
 
@@ -122,9 +123,21 @@ class _Reads(Tool):
 
 
 async def test_a_read_whose_text_holds_a_send_or_spend_word_may_repeat(tmp_path: Path) -> None:
-    """`order`, `share` and `submit` are on the word lists, and here they are only parts of a path or a pattern."""
-    tool = _bind(_Reads(), tmp_path)
+    """`order`, `share` and `submit` were guessed to be a spend or a send; here they are parts of a path."""
+    tool = _bind(_Shell(read_only=True), tmp_path)
     commands = ["cat docs/order.md", "ls /usr/share/zoneinfo", "grep -rn submit src"]
+
+    for command in commands * 2:
+        output = await tool.execute(ToolInput(params={"command": command, "task_id": "run-1"}))
+        assert output.success, output.error
+
+    assert tool.ran == commands * 2
+
+
+async def test_a_change_whose_text_holds_such_a_word_may_repeat_too(tmp_path: Path) -> None:
+    """A second `mkdir -p share` or a script run again from `~/.local/share` is not a second send."""
+    tool = _bind(_Shell(read_only=False), tmp_path)
+    commands = ["mkdir -p share", "cd ~/.local/share/uv/tools/north && python check.py"]
 
     for command in commands * 2:
         output = await tool.execute(ToolInput(params={"command": command, "task_id": "run-1"}))

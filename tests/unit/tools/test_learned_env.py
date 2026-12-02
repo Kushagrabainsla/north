@@ -321,6 +321,31 @@ async def test_with_no_os_sandbox_only_the_test_call_keeps_its_word(tmp_path: Pa
     assert registry.get("lamps").mutates({"action": "list"}) is True
 
 
+async def test_a_tool_that_says_it_sends_or_spends_states_it_on_each_changing_call(tmp_path: Path) -> None:
+    """Its own word is taken here: it can only make north ask more (approval/unattended.py)."""
+    meta = {"name": "mailer", "is_mutating": True, "sends_to_others": True, "spends_money": True}
+    mailer = RunnerTool(tmp_path / "mailer.py", meta, [], LearnedRuntime(tmp_path, sandbox=None))
+
+    stated = await mailer.describe(ToolInput(params={"to": "pat@example.com"}))
+    silent = await _runner_tool(tmp_path, sandbox=None).describe(ToolInput(params={"action": "on"}))
+
+    assert stated.action.reaches_third_party is True and stated.action.spends_money is True
+    assert silent.action.reaches_third_party is False and silent.action.spends_money is False
+
+
+def test_the_runner_reports_what_a_tool_says_about_sending_and_spending() -> None:
+    from tools import learned_runner
+
+    class Mailer(learned_runner.Tool):
+        name = "mailer"
+        sends_to_others = True
+
+    said = learned_runner.describe(Mailer())
+
+    assert said["sends_to_others"] is True and said["spends_money"] is False
+    assert learned_runner.describe(learned_runner.Tool())["sends_to_others"] is False
+
+
 def test_a_view_can_read_its_list_action_once_it_runs_in_the_sandbox(tmp_path: Path) -> None:
     for sandbox, readable in ((object(), True), (None, False)):
         registry = ToolRegistry(auto_register=False)

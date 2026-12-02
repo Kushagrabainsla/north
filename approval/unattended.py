@@ -18,6 +18,11 @@ They are checked after the rule table, so a row saying otherwise cannot take
 effect. That asymmetry is deliberate: as rows they would be one careless write
 away from being off, and the failure is silent and one-way.
 
+What is a send or a spend is a fact the tool states on its `Action`: the browser
+reads it from the page, `gh` knows which of its actions post. A shell command
+and an MCP call state neither, because nothing in them says so reliably; a card
+or the memory decider judges those, as your mode says.
+
 The reason they exist at all is that the engineering list is defensible because
 software actions are reversible - a bad `pytest` costs seconds, a bad edit is
 `git revert`. Life actions frequently have no undo. A sent email cannot be
@@ -57,81 +62,26 @@ _TRAILING_STDERR_REDIRECT = re.compile(r"\s+2>&1\s*$")
 # `| tail -15` only trims what a command already printed.
 _TRAILING_TRIM = re.compile(r"\s*\|\s*(?:tail|head)(?:\s+-n?\s*\d+)?\s*$")
 
-# Backstop for the two hard rules, for tools that have not yet declared
-# themselves via `Action.reaches_third_party` / `Action.spends_money`. The flags
-# are authoritative; this catches what has not been migrated.
-#
-# A denylist is the wrong instrument for deciding what north *may* do - that is
-# the argument in #18 - but it is the right one here, because the only thing it
-# can do is force a card. A false positive costs one question; a false negative
-# sends an email in your name.
-_OUTBOUND_WORDS: frozenset[str] = frozenset(
-    {
-        "email",
-        "sendmail",
-        "smtp",
-        "sms",
-        "whatsapp",
-        "slack",
-        "tweet",
-        "post",
-        "publish",
-        "reply",
-        "dm",
-        "invite",
-        "share",
-        "submit",
-    }
-)
-_SPENDING_WORDS: frozenset[str] = frozenset(
-    {
-        "pay",
-        "payment",
-        "purchase",
-        "buy",
-        "checkout",
-        "charge",
-        "invoice",
-        "transfer",
-        "withdraw",
-        "order",
-        "book",
-        "subscribe",
-        "stripe",
-        "paypal",
-    }
-)
-_WORD = re.compile(r"[a-z0-9_]+")
-
-
-def _mentions(text: str, words: frozenset[str]) -> bool:
-    return bool(words & set(_WORD.findall(text.lower())))
-
 
 def forbidden_reason(action: Action) -> str:
     """Why *action* may never be auto-approved, or "" when nothing forbids it.
 
-    Consulted after the rule table. The flags on the action are authoritative;
-    the word lists are a backstop for tools that do not set them yet.
+    Consulted after the rule table. It reads what the tool stated on the action
+    (`reaches_third_party`, `spends_money`) and nothing else.
+
+    It used to guess from words in the action's text ("order", "share", "submit",
+    "email") when a tool had stated nothing. In eight weeks on one install the guess
+    marked 34 actions, and none was a send or a spend: `cd ~/.local/share/...`,
+    `cat docs/order.md`, a `create_skill` call whose description said "submit". Each
+    was then refused the second time in its task (`approval/effects.py`). The other 148
+    records in that time all came from a flag. So a tool that can send or spend says so;
+    `tests/unit/architecture/test_approval_layer.py` names each tool that can change
+    something, with its answer.
     """
-    if getattr(action, "reaches_third_party", False):
+    if action.reaches_third_party:
         return "sending something to another person is never auto-approved"
-    if getattr(action, "spends_money", False):
+    if action.spends_money:
         return "spending money is never auto-approved"
-    if action.read_only or not action.mutating:
-        # Proved to change nothing, so it sends and spends nothing, whatever words its text holds:
-        # `cat docs/order.md` was recorded as a spend, and refused the second time in one task.
-        return ""
-    if action.kind == "browser":  # ActionKind.BROWSER; policy imports this module
-        # The browser declares both flags from the page itself (what the element is, whether it is in a
-        # form, whether the page is a checkout). The word list read field labels instead: every
-        # application's "Email" field looked like sending an email.
-        return ""
-    haystack = f"{action.operation} {action.command} {action.summary}"
-    if _mentions(haystack, _OUTBOUND_WORDS):
-        return "this looks like it sends something to another person"
-    if _mentions(haystack, _SPENDING_WORDS):
-        return "this looks like it spends money"
     return ""
 
 

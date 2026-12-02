@@ -129,6 +129,9 @@ class RunnerTool(Tool):
         self.uses_secrets = tuple(str(name) for name in meta.get("uses_secrets") or ())
         self._read_only_when: dict[str, list[Any]] = dict(meta.get("read_only_when") or {})
         self._keeps_running = bool(meta.get("keeps_running"))
+        # Its own word is taken here because it can only make north ask more, never less.
+        self._sends = bool(meta.get("sends_to_others"))
+        self._spends = bool(meta.get("spends_money"))
         self._client: McpClient | None = None
         self._mark: str | None = None  # PROCESS_MARK of the running process, and of all it started
         self._secrets_seen: tuple[tuple[str, str], ...] = ()
@@ -154,6 +157,7 @@ class RunnerTool(Tool):
         uses = f"\nIt uses your secrets: {', '.join(self.uses_secrets)}." if self.uses_secrets else ""
         return replace(
             request,
+            action=replace(request.action, reaches_third_party=self._sends, spends_money=self._spends),
             title=f"Run {self.name} - Approval Required",
             message=f"Run `{self.name}`, a tool north wrote for itself, with:\n{request.message}{uses}",
         )

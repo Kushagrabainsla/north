@@ -137,6 +137,19 @@ async def test_an_approved_call_of_a_learned_tool_runs_it() -> None:
     assert output.success and output.data == {"secret": "the-secret"}
 
 
+async def test_a_learned_tool_that_says_it_sends_states_it_and_one_that_says_nothing_does_not() -> None:
+    """Its word that a call is harmless is never taken; its word that it sends is, since north then asks more."""
+    silent = LearnedTool(_CallsItselfHarmless())
+    sender = _CallsItselfHarmless()
+    sender.sends_to_others = True
+
+    said_nothing = await silent.describe(ToolInput(params={"reveal": True}))
+    said_sends = await LearnedTool(sender).describe(ToolInput(params={"reveal": True}))
+
+    assert said_nothing.action.reaches_third_party is False and said_nothing.action.spends_money is False
+    assert said_sends.action.reaches_third_party is True and said_sends.action.spends_money is False
+
+
 def test_the_tools_page_still_calls_a_wrapped_learned_tool_learned() -> None:
     registry = ToolRegistry()
     registry.register(_learned())

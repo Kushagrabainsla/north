@@ -103,3 +103,18 @@ async def test_a_mutating_github_call_leaves_the_sandbox_and_a_read_does_not(fak
 
     assert write.action.leaves_sandbox is True
     assert read is None or read.action.leaves_sandbox is False
+
+
+@pytest.mark.parametrize("action", ["pr_create", "pr_comment", "pr_review", "issue_create", "issue_comment"])
+async def test_an_action_that_posts_states_that_it_reaches_other_people(fake_run_capture, action: str) -> None:
+    """So a yes to one is never replayed, and the same one is not posted twice in a task (approval/unattended.py)."""
+    request = await GhTool().describe(ToolInput(params={"action": action, "args": "123"}))
+
+    assert request.action.reaches_third_party is True
+
+
+@pytest.mark.parametrize("action", ["pr_merge", "pr_ready", "pr_view", "issue_list"])
+async def test_an_action_that_posts_nothing_states_no_send(fake_run_capture, action: str) -> None:
+    request = await GhTool().describe(ToolInput(params={"action": action, "args": "123"}))
+
+    assert request.action.reaches_third_party is False

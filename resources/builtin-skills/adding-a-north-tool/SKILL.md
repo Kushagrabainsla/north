@@ -44,6 +44,13 @@ A tool whose calls are mixed names the ones that change nothing. North trusts th
     read_only_when = {"action": ["status", "list"]}  # reading the status or the list changes nothing
 ```
 
+A tool that sends something to a person other than the user (an email, a message, a post), or that spends money, says so. North then asks about each such call, never reuses an earlier yes for one, and does not repeat the same one in a task:
+
+```python
+    is_mutating = True
+    sends_to_others = True  # or: spends_money = True
+```
+
 A tool that needs a key declares it, and reads it inside `run`. North gives the tool only the secrets it declares, names them on the approval card, and hides their values from anything the tool returns:
 
 ```python
@@ -135,6 +142,7 @@ class GetWeatherTool(Tool):
 - A package imported but not named in `packages`, or named without one exact version: the check says which.
 - Importing more of north than `tools.base`, `tools.models` and `config.secret_store`: the rest is not in the tool's environment.
 - A tool that sends, writes or switches something without `is_mutating = True`: north would run it without asking.
+- A tool that emails, messages or posts to other people, or pays, without `sends_to_others = True` or `spends_money = True`: north could send the same thing twice.
 - Returning a whole API response: pick the fields that answer the question.
 - A key asked for in chat, written into the code, or read from `os.environ`: it is a secret the user adds on the dashboard, and the tool reads it with `secret(name)`.
 - A test call that changes something real when a reading call would prove the same.

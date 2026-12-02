@@ -83,6 +83,10 @@ class Tool:
     read_only_when: dict[str, list[Any]] = {}
     # True for a tool that runs a job between calls (music sync): north does not stop its process when idle.
     keeps_running = False
+    # True for a tool whose changing calls send something to a person other than the user, or spend money.
+    # North then asks about each such call, never replays a yes to one, and does not repeat one in a task.
+    sends_to_others = False
+    spends_money = False
 
     def format_output(self, data: dict[str, Any]) -> str:
         return json.dumps(data, default=str)
@@ -137,6 +141,8 @@ def describe(tool: Tool) -> dict[str, Any]:
         "is_mutating": bool(tool.is_mutating),
         "read_only_when": tool.read_only_when or {},
         "keeps_running": bool(getattr(tool, "keeps_running", False)),
+        "sends_to_others": bool(getattr(tool, "sends_to_others", False)),
+        "spends_money": bool(getattr(tool, "spends_money", False)),
         "uses_secrets": [declared] if isinstance(declared, str) else list(declared),
     }
 
