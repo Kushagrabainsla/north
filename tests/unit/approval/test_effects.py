@@ -94,6 +94,45 @@ async def test_a_reversible_action_may_repeat(tmp_path: Path) -> None:
     assert tool.submitted == ["acme-123", "acme-123"]
 
 
+class _Reads(Tool):
+    """A shell command proved to change nothing, as `bash` describes one."""
+
+    name = "bash"
+    description = "Run."
+    is_mutating = True
+
+    def __init__(self) -> None:
+        self.ran: list[str] = []
+
+    async def describe(self, input: ToolInput) -> Request:
+        command = str(input.params.get("command"))
+        action = Action(
+            agent=self.name,
+            kind=ActionKind.SHELL_COMMAND,
+            summary=command,
+            command=command,
+            read_only=True,
+            mutating=False,
+        )
+        return Request(action=action, title="Shell Command", message=command)
+
+    async def run(self, input: ToolInput) -> ToolOutput:
+        self.ran.append(str(input.params.get("command")))
+        return ToolOutput(success=True)
+
+
+async def test_a_read_whose_text_holds_a_send_or_spend_word_may_repeat(tmp_path: Path) -> None:
+    """`order`, `share` and `submit` are on the word lists, and here they are only parts of a path or a pattern."""
+    tool = _bind(_Reads(), tmp_path)
+    commands = ["cat docs/order.md", "ls /usr/share/zoneinfo", "grep -rn submit src"]
+
+    for command in commands * 2:
+        output = await tool.execute(ToolInput(params={"command": command, "task_id": "run-1"}))
+        assert output.success, output.error
+
+    assert tool.ran == commands * 2
+
+
 async def test_a_failed_submit_is_not_recorded_so_it_can_be_retried(tmp_path: Path) -> None:
     class _Fails(_Submit):
         async def run(self, input: ToolInput) -> ToolOutput:

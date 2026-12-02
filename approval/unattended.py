@@ -118,6 +118,10 @@ def forbidden_reason(action: Action) -> str:
         return "sending something to another person is never auto-approved"
     if getattr(action, "spends_money", False):
         return "spending money is never auto-approved"
+    if action.read_only or not action.mutating:
+        # Proved to change nothing, so it sends and spends nothing, whatever words its text holds:
+        # `cat docs/order.md` was recorded as a spend, and refused the second time in one task.
+        return ""
     if action.kind == "browser":  # ActionKind.BROWSER; policy imports this module
         # The browser declares both flags from the page itself (what the element is, whether it is in a
         # form, whether the page is a checkout). The word list read field labels instead: every

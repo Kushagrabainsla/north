@@ -186,6 +186,27 @@ def test_spending_money_is_never_auto_approved(store, summary: str) -> None:
     assert forbidden_reason(action)
 
 
+@pytest.mark.parametrize("command", ["cat docs/order.md", "ls /usr/share/zoneinfo", "grep -rn submit src"])
+def test_a_word_in_a_proved_read_is_not_a_send_or_a_spend(command: str) -> None:
+    """The word lists guess for an action that changes something; a proved read changes nothing."""
+    read = Action(
+        agent="bash", kind=ActionKind.SHELL_COMMAND, summary=command, command=command, read_only=True, mutating=False
+    )
+    change = Action(agent="bash", kind=ActionKind.SHELL_COMMAND, summary=command, command=command)
+
+    assert forbidden_reason(read) == ""
+    assert forbidden_reason(change)
+
+
+def test_a_read_that_states_it_sends_is_still_a_send() -> None:
+    """The flags are facts a tool stated, so they hold whatever else the action says."""
+    action = Action(
+        agent="mail", kind=ActionKind.OTHER, summary="mail", read_only=True, mutating=False, reaches_third_party=True
+    )
+
+    assert forbidden_reason(action)
+
+
 @pytest.mark.asyncio
 async def test_a_rule_in_the_table_cannot_authorise_a_send(store) -> None:
     """The load-bearing test for making the list editable at all.
