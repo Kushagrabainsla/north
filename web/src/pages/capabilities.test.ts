@@ -62,5 +62,25 @@ describe("an MCP tool on the Tools page", () => {
     expect(html).toContain("Search Gmail messages.");
     expect(html).toContain("<b>gmail</b>");
     expect(html).not.toContain("textarea");
+    expect(html).not.toContain("checkbox");
+  });
+
+  // North reads each changing tool one time. You see the answer, and you can correct it.
+  it("shows if one call sends or spends, who said so, and two boxes to correct it", async () => {
+    const { McpToolDetail, readingSource } = await import("./Tools");
+    const reading = { sends: true, spends: false, reason: "Sends an email to the recipients.", by: "north" };
+    const html = renderToStaticMarkup(createElement(McpToolDetail, {
+      tool: { name: "mcp__gmail__send_message", description: "Send an email.", source: "MCP: gmail", status: "active", mutating: true, reading },
+      server: "gmail",
+      onCorrect: () => undefined,
+    }));
+    expect(html).toContain("Sends something to another person");
+    expect(html).toContain("Spends money");
+    expect(html).toContain("Sends an email to the recipients.");
+    expect(html.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(html.match(/checked=""/g)).toHaveLength(1);
+    expect(readingSource(reading)).toBe("North read this from the tool's description. Sends an email to the recipients.");
+    expect(readingSource({ ...reading, by: "you" })).toBe("You set this.");
+    expect(readingSource({ ...reading, by: "" })).toBe("North has not read this tool yet, so it counts as one that sends.");
   });
 });

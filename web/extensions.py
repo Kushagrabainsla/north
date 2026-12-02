@@ -80,6 +80,13 @@ class ToolUpdate(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
 
 
+class ToolReadingUpdate(BaseModel):
+    """Your own answer to "does one call of this MCP tool send or spend?"."""
+
+    sends: bool
+    spends: bool
+
+
 class FlowUpdate(BaseModel):
     content: str | None = Field(default=None, max_length=100_000)
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -363,6 +370,14 @@ def _tool_source(tool: Any) -> str:
     return "learned" if is_learned_tool(tool) else "built-in"
 
 
+def _tool_reading(tool: Any) -> dict[str, Any] | None:
+    """Whether one call of an MCP tool sends or spends, and who said so; None for every other tool."""
+    reading = getattr(tool, "reading", None)
+    if reading is None:
+        return None
+    return {"sends": reading.sends, "spends": reading.spends, "reason": reading.reason, "by": reading.by}
+
+
 @router.get("/tools")
 async def list_tools() -> list[dict[str, Any]]:
     registry = current_services().require("tool_registry")
@@ -376,6 +391,7 @@ async def list_tools() -> list[dict[str, Any]]:
             "source": _tool_source(tool),
             "status": "active",
             "mutating": tool.is_mutating,
+            "reading": _tool_reading(tool),
         }
         for tool in registry.available_tools()
     }
@@ -449,6 +465,23 @@ async def get_tool(name: str) -> dict[str, Any]:
         "content": content,
         "mutating": bool(active and active.is_mutating),
     }
+
+
+@router.put("/tools/{name}/reading")
+async def correct_tool_reading(name: str, body: ToolReadingUpdate) -> dict[str, Any]:
+    """Store your answer for an MCP tool that makes changes. North then keeps it and does not read the tool again."""
+    registry = current_services().require("tool_registry")
+    try:
+        tool = registry.get(name)
+    except Exception:
+        raise HTTPException(status_code=404, detail=f"Tool {name!r} was not found") from None
+    if _tool_reading(tool) is None:
+        raise HTTPException(status_code=422, detail="Only an MCP tool that makes changes has this setting")
+    try:
+        await asyncio.to_thread(tool.correct_reading, sends=body.sends, spends=body.spends)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return _tool_reading(tool) or {}
 
 
 @router.put("/tools/{name}")

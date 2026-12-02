@@ -45,7 +45,7 @@ SENDS_OR_SPENDS = {
     "tools/learned_remote.py": "a tool north wrote states what its code declares (`sends_to_others`, `spends_money`)",
     "tools/registry.py": "the same, for a tool north wrote that still runs inside north",
     "tools/specialized/bash.py": "states neither: a command's text does not say; a card or the decider judges",
-    "tools/specialized/mcp_tool.py": "states neither: MCP has no hint for it; a card or the decider judges",
+    "tools/specialized/mcp_tool.py": "states both, from north's one-time reading of the tool (mcp_readings.py)",
     "tools/specialized/coding_agent.py": "never: it starts a coding agent, whose own actions are ruled on one by one",
     "tools/specialized/north_config.py": "never: it changes north's own settings (`changes_north`)",
     "tools/specialized/screen_brightness.py": "never: it sets this Mac's screen",

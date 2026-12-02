@@ -99,6 +99,7 @@ from tools.specialized._sandbox import SandboxConfig
 from tools.specialized.bash import BashTool
 from tools.specialized.coding_agent import CodingAgentTool
 from tools.specialized.coding_shell import BashShell
+from tools.specialized.mcp_readings import ToolReadings
 from tools.tool_index import ToolIndex
 from tools.universal.browser_accounts import BrowserAccounts
 from tools.universal.create_flow import CreateFlowTool
@@ -1063,7 +1064,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Started once north is serving (below); closed at shutdown either way. Only the user's own
     # ~/.north/mcp.json (workspace_root=None): an mcp.json inside a cloned repository is not
     # loaded, because starting a server runs whatever command that file names.
-    deps.mcp_manager = McpManager(workspace_root=None)
+    # North reads each changing tool one time, to know which ones send or spend (tools.specialized.mcp_readings).
+    deps.mcp_manager = McpManager(
+        workspace_root=None,
+        readings=ToolReadings(settings.north_home / "tools.db", deps.cost_tracker),
+    )
     flow_store = FlowRunStore(settings.north_home / "flow_runs.db")
     if cut_off := flow_store.pause_interrupted():
         logger.info("Paused %d flow run(s) cut off by the last shutdown; they can be resumed", cut_off)

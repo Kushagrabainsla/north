@@ -4,7 +4,7 @@ import { api, del, post } from "../api";
 import { Modal, PageHeader } from "../components";
 import { useResource } from "../hooks";
 import { useDialog } from "../dialog";
-import { Button, confirmDelete, EntityForm, EntityTable, Field, Loading, Notice, ResourceView, PaneLabel } from "../kit";
+import { Button, confirmDelete, EntityForm, EntityTable, Field, Loading, Notice, ResourceView, PaneLabel, Stack } from "../kit";
 import {
   CapabilityName,
   CapabilityStatus,
@@ -15,13 +15,25 @@ import {
   sourceLabel,
   type PageMessage,
   type ToolDetail,
+  type ToolReading,
   type ToolSummary,
 } from "./capabilities";
 
 const TOOL_COLUMNS = capabilityColumns("Tool", "Operation");
 
+/** Who answered "does one call send or spend?" for an MCP tool, and why, in plain words. */
+export const readingSource = (reading: ToolReading): string =>
+  reading.by === "you" ? "You set this."
+    : reading.by === "north" ? `North read this from the tool's description. ${reading.reason}`.trim()
+    : "North has not read this tool yet, so it counts as one that sends.";
+
 /** An MCP tool: what it does and which server runs it. Its code is the server's, so it is not shown or edited. */
-export function McpToolDetail({ tool, server }: { tool: ToolSummary; server: string }) {
+export function McpToolDetail({ tool, server, onCorrect }: {
+  tool: ToolSummary;
+  server: string;
+  onCorrect?: (reading: Pick<ToolReading, "sends" | "spends">) => void;
+}) {
+  const reading = tool.reading;
   return (
     <section className="mcp-tool-detail">
       <p>{tool.description}</p>
@@ -29,6 +41,32 @@ export function McpToolDetail({ tool, server }: { tool: ToolSummary; server: str
         {tool.mutating ? "Makes changes" : "Read-only"} · provided by the MCP server <b>{server}</b>. Its code runs
         in that server, so north cannot show or edit it here.
       </p>
+      {reading && (
+        <Field
+          label="What one call does"
+          wide
+          hint={<>{readingSource(reading)} North always asks before a send or a spend, and never repeats one in a task. Change a box only if it is wrong.</>}
+        >
+          <Stack gap="sm">
+            <label>
+              <input
+                type="checkbox"
+                checked={reading.sends}
+                disabled={!onCorrect}
+                onChange={(event) => onCorrect?.({ sends: event.target.checked, spends: reading.spends })}
+              /> Sends something to another person
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={reading.spends}
+                disabled={!onCorrect}
+                onChange={(event) => onCorrect?.({ sends: reading.sends, spends: event.target.checked })}
+              /> Spends money
+            </label>
+          </Stack>
+        </Field>
+      )}
     </section>
   );
 }
@@ -106,6 +144,18 @@ export function Tools() {
       setMessage({
         tone: "success",
         text: "Tool saved as a candidate. Validate and test it before activation.",
+      });
+      await tools.reload();
+    } catch (error) {
+      setMessage(failure(error));
+    }
+  };
+  const correctReading = async (reading: Pick<ToolReading, "sends" | "spends">) => {
+    if (!selected) return;
+    try {
+      await api(`/web/api/tools/${encodeURIComponent(selected)}/reading`, {
+        method: "PUT",
+        body: JSON.stringify(reading),
       });
       await tools.reload();
     } catch (error) {
@@ -219,7 +269,7 @@ export function Tools() {
       >
         {selected && <ViewsAbout kind="tool" name={selected}/>}
         {server && selectedTool ? (
-          <McpToolDetail tool={selectedTool} server={server}/>
+          <McpToolDetail tool={selectedTool} server={server} onCorrect={(reading) => void correctReading(reading)}/>
         ) : detailLoading ? (
           <Loading />
         ) : (

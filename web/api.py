@@ -70,6 +70,7 @@ FlowScheduleCreate = _extensions.FlowScheduleCreate
 FlowScheduleUpdate = _extensions.FlowScheduleUpdate
 ToolCreate = _extensions.ToolCreate
 ToolUpdate = _extensions.ToolUpdate
+ToolReadingUpdate = _extensions.ToolReadingUpdate
 create_skill = _extensions.create_skill
 delete_skill = _extensions.delete_skill
 get_skill = _extensions.get_skill
@@ -91,6 +92,7 @@ delete_tool = _extensions.delete_tool
 get_tool = _extensions.get_tool
 list_tools = _extensions.list_tools
 update_tool = _extensions.update_tool
+correct_tool_reading = _extensions.correct_tool_reading
 extensions_router = _extensions.router
 
 if TYPE_CHECKING:

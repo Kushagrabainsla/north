@@ -9,6 +9,7 @@ from mcp_client.client import McpClient, McpError
 from mcp_client.models import McpToolDefinition
 from tools.base import Tool
 from tools.models import ToolInput, ToolOutput
+from tools.specialized.mcp_readings import BY_YOU, NOT_READ, Reading, ToolReadings
 
 if TYPE_CHECKING:
     from approval.approvals import Request
@@ -19,11 +20,18 @@ _NORTH_CONTEXT_PARAMS = frozenset({"workspace", "task_id"})
 class McpTool(Tool):
     """Wraps an external tool exposed by an MCP server."""
 
-    def __init__(self, server_name: str, client: McpClient, tool_def: McpToolDefinition) -> None:
+    def __init__(
+        self,
+        server_name: str,
+        client: McpClient,
+        tool_def: McpToolDefinition,
+        readings: ToolReadings | None = None,
+    ) -> None:
         self.server_name = server_name
         self.client = client
         self.tool_def = tool_def
         self._original_name = tool_def.name
+        self._readings = readings
 
         self.name = f"mcp__{server_name}__{tool_def.name}"
         self.description = tool_def.description or f"MCP tool '{tool_def.name}' from '{server_name}' server"
@@ -32,6 +40,24 @@ class McpTool(Tool):
         # configured, so its read-only hint is trusted; without it, every call is
         # treated as a change and goes to the approval layer.
         self.is_mutating = not tool_def.annotations.read_only_hint
+
+    @property
+    def reading(self) -> Reading | None:
+        """Whether one call sends or spends, as north read it or you set it; None for a tool that only reads.
+
+        A tool nobody has read counts as one that sends (`tools.specialized.mcp_readings`).
+        """
+        if not self.is_mutating:
+            return None
+        if self._readings is None:
+            return NOT_READ
+        return self._readings.of(self.server_name, self.tool_def)
+
+    def correct_reading(self, *, sends: bool, spends: bool) -> Reading:
+        """Store your own answer for this tool, from the Tools page."""
+        if self._readings is None or not self.is_mutating:
+            raise ValueError(f"{self.name} has no reading to correct")
+        return self._readings.correct(self.server_name, self.tool_def, sends=sends, spends=spends)
 
     def _arguments(self, input: ToolInput) -> dict[str, Any]:
         # Runtime context belongs to North, not a strict external tool signature.
@@ -42,25 +68,30 @@ class McpTool(Tool):
         }
 
     async def describe(self, input: ToolInput) -> Request:
-        """The call as facts: which server and tool, its arguments, and what the server says it does."""
+        """The call as facts: which server and tool, its arguments, what the server says it does, and whether
+        it sends or spends."""
         from approval.approvals import Request
         from approval.policy import Action, ActionKind
 
         args = json.dumps(self._arguments(input), sort_keys=True, default=str)
         hints = self.tool_def.annotations
+        # MCP has no hint for a send or a spend, so the two facts are north's one-time reading of the tool.
+        reading = self.reading or Reading(sends=False, spends=False)
+        who = "You said" if reading.by == BY_YOU else "North read that"
         said = [
             line
             for line, present in (
                 ("The server says it may delete or overwrite things.", hints.destructive_hint),
                 ("The server says it reaches outside your machine.", hints.open_world_hint),
+                (reading.reason, reading is NOT_READ),
+                (f"{who} it sends something to another person.", reading.by and reading.sends),
+                (f"{who} it spends money.", reading.by and reading.spends),
             )
             if present
         ]
         name = hints.title or self._original_name
         message = "\n".join([f"**{name}** on MCP server `{self.server_name}`", f"```json\n{args}\n```", *said])
         return Request(
-            # No send or spend is stated: MCP has no hint for either. "Reaches outside your machine" is
-            # true of a search as much as of a sent email, and it is the default for a tool with no hints.
             action=Action(
                 agent=self.name,
                 kind=ActionKind.MCP,
@@ -69,6 +100,8 @@ class McpTool(Tool):
                 command=self.server_name,
                 args=args,
                 details="\n".join(said),
+                reaches_third_party=reading.sends,
+                spends_money=reading.spends,
             ),
             title=f"{name} ({self.server_name}) - Approval Required",
             message=message,

@@ -10,7 +10,7 @@ connects to the hosted MCP servers that `mcp.json` names, and it gives their too
 |---|---|---|
 | `models.py` | `McpServerConfig`, `McpConfigFile`, `McpToolDefinition`, `McpToolAnnotations`, `McpCallResult` | Pydantic models for `mcp.json`, a tool that a server offers, and the result of a tool call. |
 | `client.py` | `McpClient`, `McpError` | One connection to one server. `start`, `refresh_tools`, `tools`, `call_tool`, `close`. |
-| `manager.py` | `McpManager`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, and registers their tools. |
+| `manager.py` | `McpManager`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, has north read each new changing tool one time (`tools/specialized/mcp_readings.py`), and registers the tools. |
 
 `McpServerConfig` holds one server. A server has a `command` (a local process over stdio) or a `url` (a hosted
 server over Streamable HTTP), but not both. A `url` must use `https://`, or `http://` on `127.0.0.1` or `localhost`.
@@ -52,5 +52,6 @@ file in its home. A file in a cloned repository could name any command to run.
   `return_exceptions=True` and depends on this catch (compare CODING_STYLE §10.5).
 - Send the version from `utils.version.NORTH_VERSION` in `client_info`. Do not write a version number here
   (CODING_STYLE §21.5).
-- A tool states facts (`readOnlyHint`). The approval layer decides if a call asks (CODING_STYLE §7.3, §7.5).
+- A tool states facts (`readOnlyHint`, and north's one-time reading of whether one call sends or spends). The approval layer decides if a call asks (CODING_STYLE §7.3, §7.5).
+- MCP has no hint for a send or a spend. Do not add a setting for it: north reads each changing tool one time, and a tool it could not read counts as one that sends.
 - Wrap SDK and transport errors in `McpError` at this boundary (CODING_STYLE §13.4).
