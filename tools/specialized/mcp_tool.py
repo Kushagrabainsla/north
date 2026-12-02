@@ -59,6 +59,8 @@ class McpTool(Tool):
         name = hints.title or self._original_name
         message = "\n".join([f"**{name}** on MCP server `{self.server_name}`", f"```json\n{args}\n```", *said])
         return Request(
+            # No send or spend is stated: MCP has no hint for either. "Reaches outside your machine" is
+            # true of a search as much as of a sent email, and it is the default for a tool with no hints.
             action=Action(
                 agent=self.name,
                 kind=ActionKind.MCP,

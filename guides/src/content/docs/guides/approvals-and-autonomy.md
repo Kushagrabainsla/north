@@ -106,7 +106,8 @@ Below `yolo`, these limits apply:
 
 To see what north may do without asking in safe and autonomous mode, open **Memory** and click the **Safe actions** tab.
 Add an action with **Add a safe action**, or click **Disable** on a row.
-A send to another person and a spend are never on this list.
+An action that a tool knows is a send to another person or a spend never runs from this list, for example a click on a Send button or a comment on GitHub.
+A shell command is different: north cannot know what a command does from its text. If you add a command to the list, north runs it without asking, so add only commands that you know.
 
 ## Choose a mode
 

@@ -105,9 +105,9 @@ class Action:
     obviously_destructive: bool = False
     # Sends something to a person other than the operator, or spends money.
     # Never auto-approved below autonomous, whatever the rule table says: a sent
-    # email cannot be unsent, and a payment cannot be taken back. Tools that know
-    # set these; `forbidden_reason` has a word-list backstop for those that
-    # do not yet.
+    # email cannot be unsent, and a payment cannot be taken back. The tool that
+    # knows sets these; nothing guesses them from the action's text
+    # (`forbidden_reason`).
     reaches_third_party: bool = False
     spends_money: bool = False
     # Reaches past the sandbox and the workspace: a push, a host the agent was not

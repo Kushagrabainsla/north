@@ -209,8 +209,15 @@ class LearnedTool(Tool):
         if request is None:
             return None
         uses = f"\nIt uses your secrets: {', '.join(self.uses_secrets)}." if self.uses_secrets else ""
+        # The tool's own word that it sends or spends is taken: it can only make north ask more.
+        stated = replace(
+            request.action,
+            reaches_third_party=bool(getattr(self.inner, "sends_to_others", False)),
+            spends_money=bool(getattr(self.inner, "spends_money", False)),
+        )
         return replace(
             request,
+            action=stated,
             title=f"Run {self.name} - Approval Required",
             message=f"Run `{self.name}`, a tool north wrote for itself, with:\n{request.message}{uses}",
         )

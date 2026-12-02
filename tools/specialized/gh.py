@@ -59,6 +59,9 @@ _ACTIONS: dict[str, list[str]] = {
 _MUTATING_ACTIONS: frozenset[str] = frozenset(
     {"pr_create", "pr_ready", "pr_comment", "pr_merge", "pr_review", "issue_create", "issue_comment"}
 )
+# Actions that put your words in front of other people. A pull request, a review or a comment
+# cannot be unsent, so a yes to one is never replayed and the same one is not posted twice in a task.
+_POSTING_ACTIONS: frozenset[str] = frozenset({"pr_create", "pr_comment", "pr_review", "issue_create", "issue_comment"})
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,7 @@ class GhTool(Tool):
                 mutating=call.action in _MUTATING_ACTIONS,
                 read_only=call.action not in _MUTATING_ACTIONS,
                 leaves_sandbox=call.action in _MUTATING_ACTIONS,
+                reaches_third_party=call.action in _POSTING_ACTIONS,
             ),
             title="GitHub Operation - Approval Required",
             message=f"```\n{' '.join(call.cmd)}\n```",

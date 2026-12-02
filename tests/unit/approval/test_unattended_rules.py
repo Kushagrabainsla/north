@@ -171,31 +171,43 @@ def _policy(store) -> ApprovalPolicy:
     )
 
 
+def test_a_stated_send_or_spend_is_never_auto_approved() -> None:
+    send = Action(agent="mail", kind=ActionKind.OTHER, summary="tell the team", reaches_third_party=True)
+    spend = Action(agent="shop", kind=ActionKind.OTHER, summary="renew the plan", spends_money=True)
+
+    assert forbidden_reason(send)
+    assert forbidden_reason(spend)
+
+
 @pytest.mark.parametrize(
-    "summary",
-    ["send an email to the hiring manager", "post a reply on slack", "submit the application form"],
+    "text",
+    [
+        "cat docs/order.md",
+        "ls /usr/share/zoneinfo",
+        "grep -rn submit src",
+        "mkdir share",
+        "python post_process.py",
+        "send an email to the hiring manager",
+        "pay the invoice",
+    ],
 )
-def test_sending_to_another_person_is_never_auto_approved(store, summary: str) -> None:
-    action = Action(agent="general", kind=ActionKind.OTHER, summary=summary, command="notify_user", mutating=True)
-    assert forbidden_reason(action)
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_word_in_an_actions_text_is_not_a_send_or_a_spend(text: str, read_only: bool) -> None:
+    """North guessed from "order", "share", "submit", "post", "email" and "pay" when a tool stated nothing.
 
-
-@pytest.mark.parametrize("summary", ["pay the invoice", "book the flight", "purchase the licence"])
-def test_spending_money_is_never_auto_approved(store, summary: str) -> None:
-    action = Action(agent="general", kind=ActionKind.OTHER, summary=summary, command="notify_user", mutating=True)
-    assert forbidden_reason(action)
-
-
-@pytest.mark.parametrize("command", ["cat docs/order.md", "ls /usr/share/zoneinfo", "grep -rn submit src"])
-def test_a_word_in_a_proved_read_is_not_a_send_or_a_spend(command: str) -> None:
-    """The word lists guess for an action that changes something; a proved read changes nothing."""
-    read = Action(
-        agent="bash", kind=ActionKind.SHELL_COMMAND, summary=command, command=command, read_only=True, mutating=False
+    On one install every one of the 34 guesses was wrong, and each made the action impossible to repeat
+    in its task. What a tool does is a fact the tool states, not a word in a path or a description.
+    """
+    action = Action(
+        agent="bash",
+        kind=ActionKind.SHELL_COMMAND,
+        summary=text,
+        command=text,
+        read_only=read_only,
+        mutating=not read_only,
     )
-    change = Action(agent="bash", kind=ActionKind.SHELL_COMMAND, summary=command, command=command)
 
-    assert forbidden_reason(read) == ""
-    assert forbidden_reason(change)
+    assert forbidden_reason(action) == ""
 
 
 def test_a_read_that_states_it_sends_is_still_a_send() -> None:
@@ -208,20 +220,22 @@ def test_a_read_that_states_it_sends_is_still_a_send() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rule_in_the_table_cannot_authorise_a_send(store) -> None:
+@pytest.mark.parametrize("stated", [{"reaches_third_party": True}, {"spends_money": True}])
+async def test_a_rule_in_the_table_cannot_authorise_a_send_or_a_spend(store, stated: dict[str, bool]) -> None:
     """The load-bearing test for making the list editable at all.
 
     The table decides what is safe. It does not get to decide what is unsafe -
     otherwise one careless write, or one model with reach into the settings API,
     turns off a rule whose failure is silent and one-way.
     """
-    store.add("command", "sendmail")
+    store.add("command", "deliver")
     action = Action(
         agent="general",
         kind=ActionKind.SHELL_COMMAND,
-        summary="mail the report",
-        command="sendmail",
+        summary="run the thing",
+        command="deliver",
         mutating=True,
+        **stated,
     )
 
     ruling = await _policy(store).rule(action)
@@ -231,19 +245,12 @@ async def test_a_rule_in_the_table_cannot_authorise_a_send(store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_flags_beat_an_innocuous_looking_command(store) -> None:
-    """A tool that knows it reaches a third party is believed over the word list."""
-    store.add("command", "deliver")
-    action = Action(
-        agent="general",
-        kind=ActionKind.SHELL_COMMAND,
-        summary="run the thing",
-        command="deliver",
-        mutating=True,
-        reaches_third_party=True,
-    )
+async def test_a_command_you_put_on_the_list_runs_whatever_its_name(store) -> None:
+    """A shell command states no send: its text does not say what it does. A row for one is your own word."""
+    store.add("command", "sendmail")
+    action = Action(agent="bash", kind=ActionKind.SHELL_COMMAND, summary="sendmail", command="sendmail", mutating=True)
 
-    assert (await _policy(store).rule(action)).verdict is Verdict.ASK
+    assert (await _policy(store).rule(action)).verdict is Verdict.ALLOW
 
 
 @pytest.mark.asyncio

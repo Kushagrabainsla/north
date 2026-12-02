@@ -49,6 +49,13 @@ All notable changes to north are documented here.
   - Telegram names what to save and where, says not to send it there, and offers Done and Not now. The guides and the draft check now point to `request_secret`.
 
 ### Changed
+- **A send or a spend is what a tool states, never a guess from words** (`approval/unattended.py`, `tools/specialized/gh.py`, `tools/learned_remote.py`, `tools/learned_runner.py`, `tools/registry.py`, the `adding-a-north-tool` skill). When a tool had not stated that an action sends or spends, north guessed from words in its text ("order", "share", "submit", "post", "email", "pay"). The guess decided three things: the safe list, the replay of your yes, and the rule that a send is not repeated in one task. On the live install, in eight weeks, the guess marked 34 actions and none was a send or a spend; the other 148 records all came from a flag the browser stated. The word lists are deleted. Now:
+  - `forbidden_reason` reads only what the tool stated (`reaches_third_party`, `spends_money`).
+  - `gh` states a send for the actions that post: `pr_create`, `pr_comment`, `pr_review`, `issue_create`, `issue_comment`. A yes to one is never replayed, and the same one is not posted twice in a task.
+  - A tool north writes can declare `sends_to_others = True` or `spends_money = True`. Its word is taken because it can only make north ask more.
+  - A shell command and an MCP call state neither: a command's text does not say what it does, and MCP has no hint for a send. A card or the memory decider judges them, as before. So a command with such a word can be on the safe list, its yes can replay, and it can run twice in a task. This is also true for one that does send, such as an MCP `send_message` call: your yes to it can stand for the next identical call, and north does not stop the identical call later in the task.
+  - A command you add to the **Safe actions** list runs without asking whatever its name; before, a row such as `sendmail` could not take effect. The approvals guide says so.
+  - An architecture test names each of the 18 tool modules that can change something, with how it answers; a new tool fails it until it has an answer.
 - **Facts that tasks use rank a little higher** (#91; `memory/facts.py`, `memory/gateway.py`, `memory/use_store.py`). Recall ranked facts by similarity alone, and 34% of the facts that replayed tasks needed ranked outside the top 15.
   - Recall now adds 0.1 × (use rate − 0.5) to each fact's similarity. The use rate is (used + 1) / (loaded + 2), from the counts of #85.
   - Recall asks twice as many candidates, so a used fact just past the top can move in.

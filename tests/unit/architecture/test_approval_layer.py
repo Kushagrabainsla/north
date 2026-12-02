@@ -36,6 +36,31 @@ RAW_TOOL_RUNS = {
 }
 
 
+# Every module with a tool whose calls can change something, and how its actions say whether they send
+# something to another person or spend money. Nothing guesses that from an action's text any more
+# (`approval.unattended.forbidden_reason`), so a new tool gets its answer here before it ships.
+SENDS_OR_SPENDS = {
+    "tools/universal/browser.py": "states both for each call, from the page (`browser_describe`)",
+    "tools/specialized/gh.py": "states a send for each action that posts (`_POSTING_ACTIONS`)",
+    "tools/learned_remote.py": "a tool north wrote states what its code declares (`sends_to_others`, `spends_money`)",
+    "tools/registry.py": "the same, for a tool north wrote that still runs inside north",
+    "tools/specialized/bash.py": "states neither: a command's text does not say; a card or the decider judges",
+    "tools/specialized/mcp_tool.py": "states neither: MCP has no hint for it; a card or the decider judges",
+    "tools/specialized/coding_agent.py": "never: it starts a coding agent, whose own actions are ruled on one by one",
+    "tools/specialized/north_config.py": "never: it changes north's own settings (`changes_north`)",
+    "tools/specialized/screen_brightness.py": "never: it sets this Mac's screen",
+    "tools/universal/create_flow.py": "never: it writes a flow in north's home; its steps are ruled on as they run",
+    "tools/universal/create_skill.py": "never: it writes a skill in north's home",
+    "tools/universal/create_tool.py": "never: it writes a tool in north's home; its calls are ruled on as they run",
+    "tools/universal/create_view.py": "never: it writes a panel in north's home",
+    "tools/universal/forget.py": "never: it removes facts from north's own memory",
+    "tools/universal/remember.py": "never: it writes facts to north's own memory",
+    "tools/universal/run_flow.py": "never: it starts a flow, whose steps are ruled on one by one",
+    "tools/universal/take_photo.py": "never: it saves a photo on this Mac",
+    "tools/universal/write_file.py": "never: it writes a file on this Mac",
+}
+
+
 def _sources() -> Iterator[tuple[str, ast.Module]]:
     for path in sorted(ROOT.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -69,6 +94,22 @@ def _runs_a_tool_raw(node: ast.AST) -> bool:
     return "tool" in receiver or "toolinput" in argument or "tool_input" in argument
 
 
+def _has_a_tool_that_can_change_something(node: ast.AST) -> bool:
+    """A class that sets `is_mutating` to anything but False, or answers `mutates()` itself."""
+    if not isinstance(node, ast.ClassDef):
+        return False
+    if any(isinstance(member, ast.FunctionDef) and member.name == "mutates" for member in node.body):
+        return True
+    on_the_class = [(member, "is_mutating") for member in node.body]
+    on_the_instance = [(inner, "self.is_mutating") for inner in ast.walk(node)]
+    return any(
+        isinstance(assigned, ast.Assign)
+        and any(ast.unparse(target) == name for target in assigned.targets)
+        and not (isinstance(assigned.value, ast.Constant) and assigned.value.value is False)
+        for assigned, name in on_the_class + on_the_instance
+    )
+
+
 def test_only_the_approval_layer_reads_the_mode() -> None:
     assert _modules_where(_names_the_mode, outside=("approval/", "config/")) == set(MODE_READERS)
 
@@ -79,3 +120,7 @@ def test_only_the_approval_layer_builds_the_card_channel() -> None:
 
 def test_tools_act_only_through_execute() -> None:
     assert _modules_where(_runs_a_tool_raw, outside=("tools/base.py",)) == set(RAW_TOOL_RUNS)
+
+
+def test_every_tool_that_can_change_something_says_whether_it_sends_or_spends() -> None:
+    assert _modules_where(_has_a_tool_that_can_change_something, outside=("tools/base.py",)) == set(SENDS_OR_SPENDS)

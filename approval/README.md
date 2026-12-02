@@ -16,7 +16,7 @@ This package is **Protected** in `docs/MODULES.md`. Do not change it without exp
 | `models.py` | `Card`, `CardField`, `CardType`, `ApprovalDecision`, `DecidedBy`, `MemoryRef`, `action_fingerprint` | Card data and enums. `DecidedBy` names who decided each card. |
 | `approval_memory.py`, `decisions.py` | `ApprovalMemory`, `ensure_decisions_table` | Your approve, reject and answer decisions, one row each in the `decisions` table. `recall()` replays only your own decisions for the exact action. |
 | `standing_rules.py` | `offer`, `digest`, `offer_morning_digest` | Makes your answer to one card a rule for one kind of action, in all of north. |
-| `unattended.py` | `UnattendedPolicy`, `forbidden_reason` | The safe-action subset (test, lint and build commands, device toggles, messages to you, edits in the workspace, and browser field fills, which ship turned off). The two hard rules are in code here: a send to another person and a spend are never auto-approved. |
+| `unattended.py` | `UnattendedPolicy`, `forbidden_reason` | The safe-action subset (test, lint and build commands, device toggles, messages to you, edits in the workspace, and browser field fills, which ship turned off). The two hard rules are in code here: a send to another person and a spend are never auto-approved. What is a send or a spend is what the tool stated on the action. |
 | `unattended_rules.py` | `UnattendedRuleStore`, `UnattendedRule` | The safe-action list as rows you edit on the web UI. Shipped rules are seeded as rows. |
 | `effects.py` | `EffectLog` | Records each send or spend that succeeded, per task and per flow, so a resumed step does not do it again. |
 | `rejections.py` | `RejectionLog` | Records the paths you said no to in a task, so the "no" covers later reads too. |
@@ -60,6 +60,7 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 - Decide whether north acts without asking only in `ApprovalPolicy.rule()`. No other code may branch on the mode for this (CODING_STYLE §7.3).
 - A tool states facts on an `Action`. It does not read the mode, keep an allowlist or give a verdict (CODING_STYLE §7.3, §7.5).
 - Rules use facts, never an agent's name (CODING_STYLE §7.3).
+- A send or a spend is a fact a tool states (`reaches_third_party`, `spends_money`). Never guess it from words in an action's text. A new tool that can change something gets its answer in `tests/unit/architecture/test_approval_layer.py`.
 - Every ruling names its rule, and every decided card names who decided it (`DecidedBy`).
 - A card never expires. Park the waiting task instead (CODING_STYLE §13.5).
 - Keep the two hard rules in `unattended.py`, not in the rule table. A row can be turned off; code cannot.
