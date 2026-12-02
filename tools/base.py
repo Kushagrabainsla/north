@@ -57,7 +57,8 @@ class Tool(ABC):
     model_reads_formatted: bool = False
     # Text that starts a view of something that changes, such as a page, in this tool's results. A newer view
     # makes the older ones wrong, yet every turn sent them all again: 54,000 characters of old browser page
-    # views by turn 74 of one run (2026-11-23). The agent loop cuts each older view out (`outdated_view`).
+    # views by turn 74 of one run (2026-11-23). The agent loop takes the view out of each result and sends
+    # only the newest, in a note after the conversation (`_take_view` in agents/agentic_llm_agent.py).
     view_markers: tuple[str, ...] = ()
     # The names of your secrets this tool reads with `secret(name)` (CODING_STYLE §7.6). North gives a call
     # only these, and its approval card names them.

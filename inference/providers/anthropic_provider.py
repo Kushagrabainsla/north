@@ -71,6 +71,8 @@ _CACHED: dict[str, str] = {"type": "ephemeral"}
 # Writing costs 2x input. A longer entry must come before a shorter one, so the
 # conversation's 5-minute marker stays after it.
 _CACHED_LONG: dict[str, str] = {"type": "ephemeral", "ttl": "1h"}
+# The kinds of block that can hold a cache marker. A thinking block and an empty text block cannot.
+_HOLDS_CACHE_MARKER = frozenset({"text", "image", "document", "tool_use", "tool_result"})
 
 # Asked for on every agent step of a model that takes it. Without `display`, current
 # models return thinking blocks with empty text, and there is nothing to show.
@@ -286,6 +288,29 @@ def _to_anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             continue
         logger.debug("Anthropic provider: dropping message with unrecognised role %r", role)
     return "\n\n".join(p for p in system_parts if p), out
+
+
+def _conversation_cache(messages: list[dict], uncached_tail: int) -> dict[str, Any]:
+    """Mark where the cached conversation ends; returns the request fields that say so.
+
+    With no *uncached_tail*, the top-level marker: the API caches up to the last message. The last
+    *uncached_tail* messages are new text on every call (`ToolCallRequest.uncached_tail`), and Claude reads
+    a cached conversation only up to where an earlier call ended it. An entry that ends after such a message
+    is written at 1.25x input and never read, and the next call reads nothing of the conversation. The
+    marker then goes on the last block before those messages that can hold one.
+    """
+    if not uncached_tail:
+        return {"cache_control": _CACHED}
+    for message in reversed(messages[: len(messages) - uncached_tail]):
+        content = message["content"]
+        # A new list and a new block: a turn north kept (`_with_kept_thinking`) is sent again as it is.
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+        for index in reversed(range(len(blocks))):
+            if blocks[index]["type"] in _HOLDS_CACHE_MARKER and blocks[index].get("text") != "":
+                blocks[index] = {**blocks[index], "cache_control": _CACHED}
+                message["content"] = blocks
+                return {}
+    return {}
 
 
 def _to_anthropic_tools(tools: list[dict]) -> list[dict]:
@@ -580,9 +605,9 @@ class AnthropicProvider:
         # from cache: 851 calls in the issue #76 test, 0 cached tokens, and a
         # "17 x 23" cost 27.6k input tokens a step. The marker on the system
         # prompt caches tools and system for an hour, for every step and every
-        # task; the top-level marker caches the conversation up to its last
-        # message for 5 minutes, and moves with it.
-        kwargs: dict[str, Any] = {"cache_control": _CACHED}
+        # task; the conversation's marker caches it for 5 minutes, and moves
+        # with it (see `_conversation_cache`).
+        kwargs: dict[str, Any] = {}
         if system:
             kwargs["system"] = [{"type": "text", "text": system, "cache_control": _CACHED_LONG}]
         if request.tools:
@@ -591,6 +616,8 @@ class AnthropicProvider:
             kwargs["thinking"] = _THINKING
         tools = kwargs.get("tools")
         key, kept = self._with_kept_thinking(model_id, system, tools, messages)
+        # After the turns are matched: a marker inside a message would change what each turn is kept under.
+        kwargs.update(_conversation_cache(messages, request.uncached_tail))
         try:
             try:
                 message = await self._stream_turn(model_id, messages, kwargs, token_callback)
@@ -604,6 +631,7 @@ class AnthropicProvider:
                     self._kept_turns.pop(used, None)
                 _, messages = _to_anthropic_messages(request.messages)
                 key, _ = self._with_kept_thinking(model_id, system, tools, messages)
+                kwargs.update(_conversation_cache(messages, request.uncached_tail))
                 message = await self._stream_turn(model_id, messages, kwargs, token_callback)
         except anthropic.APIError as e:
             _reraise_as_north_error(e, model_id, self.name)

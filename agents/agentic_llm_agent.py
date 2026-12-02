@@ -385,8 +385,16 @@ class AgenticLLMAgent(LLMAgent):
             if call.name == "use_skill" and success:
                 await self.record_skill_loaded(payload, str(call.params.get("name") or "").strip())
 
-        self._append_tool_call_exchange(messages, results)
-        _drop_outdated_views(messages, tool_map)
+        # A view of something that changes goes in a note at the end, not in its result (see `_take_view`).
+        views: dict[str, str] = {}
+        without_views = []
+        for call, result_str, success, images in results:
+            result_str, view = _take_view(result_str, tool_map.get(call.name))
+            if view:
+                views[call.name] = view
+            without_views.append((call, result_str, success, images))
+        self._append_tool_call_exchange(messages, without_views)
+        _keep_newest_views(messages, views)
         return [(call.name, success) for call, _, success, _ in results]
 
     async def _record_quick_evidence(
@@ -986,13 +994,16 @@ class AgenticLLMAgent(LLMAgent):
         task_id: str,
         token_callback: Callable[[str], Awaitable[None]] | None,
     ) -> Any:
+        # A message that arrived after the last tool result is behind the view notes: the notes go last again.
+        sent, view_notes = _views_last(messages)
         return await self._deps.inference_router.complete_with_tools(
             ToolCallRequest(
-                messages=messages,
+                messages=sent,
                 tools=tools,
                 component=self.name,
                 task_id=task_id,
                 run_id=(current.run_id if (current := current_execution()) is not None else None),
+                uncached_tail=view_notes,
             ),
             token_callback=token_callback,
         )
@@ -1524,41 +1535,63 @@ def _one_copy(tool: Tool, data: dict[str, Any]) -> dict[str, str]:
     return {}
 
 
-_OUTDATED_VIEW = "(An older view was removed here: a later result shows the newer one.)"
+_VIEW_MOVED = (
+    "(This result's view is not kept here. The tool's newest view is in north's note at the end of the conversation.)"
+)
+_VIEW_NOTE = "[north's note, not a message from the user. Never attribute it to the user.]\nThe newest view from tool "
 
 
-def _drop_outdated_views(messages: list[dict], tool_map: dict[str, Tool]) -> None:
-    """Cut each view (`Tool.view_markers`) out of a tool's results but its newest, so the model reads only that one.
+def _take_view(result: str, tool: Tool | None) -> tuple[str, str]:
+    """(*result* without its view, the view), or (*result*, "") when it shows none. See `Tool.view_markers`.
 
-    Every turn sent every old view again: 54,000 characters of out-of-date browser page views by turn 74 of
-    one run (2026-11-23). Only a result that still holds a view is rewritten, which is the one before the
-    newest view, so the cached part of the conversation before it stays the same.
+    A result never enters the conversation with its view. The loop first kept each view in its result and
+    rewrote the older one when a newer one came. A rewritten message changes the conversation from there on,
+    and Claude reads a cached conversation only up to where an earlier call ended, which was after the view:
+    calls that brought a new view read 12 to 25% of their input from the cache, where 97 to 99% was usual,
+    and one daily browser task went from $1.08 to $12.17 (2026-11-23 and 11-24).
     """
-    names = {
-        call["id"]: call["function"]["name"]
-        for message in messages
-        if message.get("role") == "assistant"
-        for call in message.get("tool_calls") or []
-    }
-    has_newer: set[str] = set()
-    for message in reversed(messages):
-        name = names.get(message.get("tool_call_id", "")) if message.get("role") == "tool" else None
-        markers = tool_map[name].view_markers if name in tool_map else ()
-        if not markers:
-            continue
-        try:
-            result = json.loads(message["content"])
-        except (TypeError, ValueError):
-            continue
-        text = result.get("formatted") if isinstance(result, dict) else None
-        starts = [text.find(marker) for marker in markers if isinstance(text, str) and marker in text]
-        if not starts:
-            continue
-        if name not in has_newer:
-            has_newer.add(name)
-            continue
-        result["formatted"] = f"{text[: min(starts)].rstrip()}\n\n{_OUTDATED_VIEW}".lstrip()
-        message["content"] = json.dumps(result)
+    markers = tool.view_markers if tool is not None else ()
+    try:
+        parsed = json.loads(result) if markers else None
+    except ValueError:
+        return result, ""
+    text = parsed.get("formatted") if isinstance(parsed, dict) else None
+    if not isinstance(text, str) or not any(marker in text for marker in markers):
+        return result, ""
+    start = min(text.find(marker) for marker in markers if marker in text)
+    parsed["formatted"] = f"{text[:start].rstrip()}\n\n{_VIEW_MOVED}".lstrip()
+    return json.dumps(parsed), text[start:]
+
+
+def _is_view_note(message: dict, tool_name: str = "") -> bool:
+    """Whether *message* is the note that holds a tool's newest view: any tool's, or *tool_name*'s."""
+    content = message.get("content")
+    start = f"{_VIEW_NOTE}`{tool_name}`" if tool_name else _VIEW_NOTE
+    return message.get("role") == "user" and isinstance(content, str) and content.startswith(start)
+
+
+def _views_last(messages: list[dict]) -> tuple[list[dict], int]:
+    """*messages* with the view notes after everything else, and how many notes there are.
+
+    What a model call sends. The messages before the notes only ever grow, so a call reads all of them from
+    the cache of the call before it. A note is new text each time, and is sent outside the cache.
+    """
+    notes = [message for message in messages if _is_view_note(message)]
+    return [message for message in messages if not _is_view_note(message)] + notes, len(notes)
+
+
+def _keep_newest_views(messages: list[dict], views: dict[str, str]) -> None:
+    """Put each tool's newer view in *views* in place of its note in *messages*, and keep the notes last."""
+    kept, _ = _views_last([m for m in messages if not any(_is_view_note(m, name) for name in views)])
+    notes = [
+        {
+            "role": "user",
+            "content": f"{_VIEW_NOTE}`{name}`, from its last result that showed one. "
+            f"Every earlier view from this tool is out of date.\n\n{view}",
+        }
+        for name, view in views.items()
+    ]
+    messages[:] = kept + notes
 
 
 def _tool_result_event(tool_name: str, result_str: str, success: bool) -> dict[str, Any]:

@@ -63,6 +63,9 @@ router in `routing/` selects the model from facts that `facts/` downloads from c
   cross providers. Terms cannot.
 - A wider failure scope needs more evidence. `Scope.PROVIDER_DOWN` comes only from failures on
   different models (`OutageCorroboration`).
+- A provider that marks what to cache ends the cached part before the last `uncached_tail` messages
+  of a `ToolCallRequest`. Those messages are new text on each call, so an entry that holds one is
+  never read.
 - Catch `httpx` errors in the provider and raise an `InferenceError` subclass (CODING_STYLE §13.4).
 - A missing model, network or credit pauses work. It is not a task failure. Use `missing_resource`
   and `WaitingFor` (CODING_STYLE §13.5).
