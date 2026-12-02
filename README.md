@@ -4,10 +4,6 @@
 
 <p align="center"><b>A digital version of you.</b> An open-source assistant that runs on your computer. It works on your tasks, asks before it changes anything, and learns how you decide, so you can let it decide more.</p>
 
-<p align="center">
-  <img src="site/assets/screens/home.webp" alt="north's Home page: what needs you, what changed since your last visit, and what is broken, beside the grouped sidebar and the search box." width="100%">
-</p>
-
 ## What north does
 
 - **Works on your tasks:** research, writing, files, the web, your browser, and code through Claude Code or Codex.
