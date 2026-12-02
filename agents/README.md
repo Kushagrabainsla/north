@@ -41,6 +41,7 @@ The `agents` package is the agent layer of north. North has one agent, `NorthAge
 - An agent returns an `AgentResult` (CODING_STYLE §15.3).
 - Read context only through the memory gateway (`Agent._memory()`). It applies the gate on what the agent may read.
 - Keep the start tool set (`_ESSENTIAL_TOOL_NAMES` in `base.py`) the same for every task. A different set on each task breaks the prompt cache. A flow step's `allowed_tools` replaces the set.
+- Do not change a message after a model call has sent it. Only add messages; only compaction may rewrite. A changed message breaks the prompt cache from there on. Text that is new on each call, such as a page view, goes in a note after the conversation (`_take_view`, `ToolCallRequest.uncached_tail`).
 - Do not decide approvals in the agent. A tool call goes to `Tool.execute()`, and the approval layer decides (CODING_STYLE §7.3).
 - Save a checkpoint after each step, so a paused or interrupted task continues where it stopped (CODING_STYLE §15.5).
 - A run with no model available ends as `paused`, not `failed`, so the task continues later (CODING_STYLE §13.5).

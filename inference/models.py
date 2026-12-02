@@ -161,6 +161,10 @@ class ToolCallRequest(BaseModel):
     run_id: str | None = None
     # See CompletionRequest.exclude_models - forces an independent model choice.
     exclude_models: list[str] = Field(default_factory=list)
+    # How many user messages at the end of `messages` are new text on every call, such as the newest view of a
+    # page. A provider that marks what to cache ends the cached part before them: a cache entry that holds one
+    # can never be read again.
+    uncached_tail: int = 0
 
 
 class ToolCall(BaseModel):
