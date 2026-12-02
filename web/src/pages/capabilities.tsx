@@ -63,12 +63,22 @@ export function ContentTextarea({
   );
 }
 
+/** Whether one call of an MCP tool sends something to another person, or spends money. */
+export interface ToolReading {
+  sends: boolean;
+  spends: boolean;
+  reason: string;
+  /** "north" read the tool, "you" set it, or "" when nobody has read it yet. */
+  by: string;
+}
 export interface ToolSummary {
   name: string;
   description: string;
   source: string;
   status: string;
   mutating: boolean;
+  /** Only for an MCP tool that makes changes. */
+  reading?: ToolReading | null;
 }
 export interface ToolDetail extends ToolSummary {
   content: string;

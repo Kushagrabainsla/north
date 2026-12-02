@@ -109,6 +109,10 @@ Add an action with **Add a safe action**, or click **Disable** on a row.
 An action that a tool knows is a send to another person or a spend never runs from this list, for example a click on a Send button or a comment on GitHub.
 A shell command is different: north cannot know what a command does from its text. If you add a command to the list, north runs it without asking, so add only commands that you know.
 
+For a tool from an MCP server, north reads the tool's description one time and decides if one call sends something to another person or spends money. You do nothing.
+To see the answer, open **Tools** and click the tool. If the answer is wrong, change the **Sends something to another person** or **Spends money** box.
+A tool that north could not read counts as one that sends, so north asks you about each call.
+
 ## Choose a mode
 
 Start in `ask`. When most of your answers repeat, move to `safe`.

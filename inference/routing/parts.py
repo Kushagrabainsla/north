@@ -101,6 +101,9 @@ DEFAULT_PART_PROFILES: dict[str, PartProfile] = {
     # Decides for the user in autonomous mode. Small JSON, but it acts in their
     # place, so it is ranked on judgement rather than drawn from the cheap group.
     "approval_decider": PartProfile("approval_decider", frozenset({STRUCTURED}), 0, Order.INTELLIGENCE),
+    # Reads an MCP tool one time and says whether it sends or spends. The approval layer then
+    # relies on that answer for every call of the tool, so it is ranked on judgement too.
+    "mcp_tool_reader": PartProfile("mcp_tool_reader", frozenset({STRUCTURED}), 0, Order.INTELLIGENCE),
 }
 DEFAULT_PART_PROFILES.update(
     {
@@ -156,6 +159,7 @@ _KINDS: dict[str, WorkKind] = {
     "critic": WorkKind.CHECKS,
     "north_star_checker": WorkKind.CHECKS,
     "approval_decider": WorkKind.APPROVALS,
+    "mcp_tool_reader": WorkKind.APPROVALS,
     **dict.fromkeys(
         (
             *_BACKGROUND_PARTS,

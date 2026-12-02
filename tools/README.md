@@ -42,6 +42,7 @@ Integration and execution tools.
 - `coding_agent.py` (`CodingAgentTool`): gives a coding task to the installed Claude Code or Codex. `coding_shell.py` (`BashShell`) runs the coding runner's test commands through `bash`.
 - `gh.py` (`GhTool`), with `_subprocess.py`.
 - `mcp_tool.py` (`McpTool`): one tool of an MCP server.
+- `mcp_readings.py` (`ToolReadings`, `Reading`): whether one call of a changing MCP tool sends something to another person or spends money. A model reads each tool's definition one time; `McpTool` states the stored answer on each call.
 - `north_config.py` (`NorthConfigTool`), `screen_brightness.py` (`ScreenBrightnessTool`, with `_display.py` and `_mac_display.py`).
 - `fitness_api.py`, `interview_prep.py`.
 

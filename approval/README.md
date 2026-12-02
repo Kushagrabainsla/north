@@ -60,7 +60,7 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 - Decide whether north acts without asking only in `ApprovalPolicy.rule()`. No other code may branch on the mode for this (CODING_STYLE §7.3).
 - A tool states facts on an `Action`. It does not read the mode, keep an allowlist or give a verdict (CODING_STYLE §7.3, §7.5).
 - Rules use facts, never an agent's name (CODING_STYLE §7.3).
-- A send or a spend is a fact a tool states (`reaches_third_party`, `spends_money`). Never guess it from words in an action's text. A new tool that can change something gets its answer in `tests/unit/architecture/test_approval_layer.py`.
+- A send or a spend is a fact a tool states (`reaches_third_party`, `spends_money`). Never guess it from words in an action's text. An MCP tool states what north read one time from its definition (`tools/specialized/mcp_readings.py`). A new tool that can change something gets its answer in `tests/unit/architecture/test_approval_layer.py`.
 - Every ruling names its rule, and every decided card names who decided it (`DecidedBy`).
 - A card never expires. Park the waiting task instead (CODING_STYLE §13.5).
 - Keep the two hard rules in `unattended.py`, not in the rule table. A row can be turned off; code cannot.

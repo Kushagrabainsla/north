@@ -17,6 +17,8 @@ from inference.routing.parts import DEFAULT_PART_PROFILES, kind_of
         ("critic", WorkKind.CHECKS),
         ("north_star_checker", WorkKind.CHECKS),
         ("approval_decider", WorkKind.APPROVALS),
+        # Its answer decides how the approval layer treats every call of an MCP tool.
+        ("mcp_tool_reader", WorkKind.APPROVALS),
         ("extraction_pipeline", WorkKind.BACKGROUND),
         ("extraction_pipeline:dedup", WorkKind.BACKGROUND),
         ("episode_consolidator", WorkKind.BACKGROUND),

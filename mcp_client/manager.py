@@ -15,6 +15,7 @@ from tools.specialized.mcp_tool import McpTool
 
 if TYPE_CHECKING:
     from tools.registry import ToolRegistry
+    from tools.specialized.mcp_readings import ToolReadings
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,10 @@ def _why(exc: BaseException, config: McpServerConfig) -> str:
 class McpManager:
     """Discovers MCP server configurations and manages their client instances."""
 
-    def __init__(self, workspace_root: Path | None = None) -> None:
+    def __init__(self, workspace_root: Path | None = None, readings: ToolReadings | None = None) -> None:
         self.workspace_root = workspace_root
+        # What each changing tool sends or spends. Without it, each such tool counts as one that sends.
+        self._readings = readings
         self._clients: dict[str, McpClient] = {}
 
     def find_config_files(self) -> list[Path]:
@@ -102,17 +105,33 @@ class McpManager:
             return
         self._clients[name] = client
         logger.info("Started MCP server %r with %d tools", name, len(client.tools))
+        await self._read(name, client)
         if registry is not None:
             registry.clear_unavailable(f"{UNAVAILABLE_PREFIX}{name}")
             for tool_def in client.tools:
-                registry.register(McpTool(name, client, tool_def))
+                registry.register(McpTool(name, client, tool_def, self._readings))
+
+    async def _read(self, name: str, client: McpClient) -> None:
+        """Read which of the server's new or changed tools send or spend, before any of them is offered.
+
+        One model call for a server's tools, the first time north sees them. A failure is never a reason
+        to withhold the tools: one that was not read counts as one that sends.
+        """
+        if self._readings is None:
+            return
+        try:
+            await self._readings.read(name, client.tools)
+        except Exception:
+            logger.warning(
+                "Could not read the tools of MCP server %r; each counts as one that sends", name, exc_info=True
+            )
 
     def register_tools(self, registry: ToolRegistry) -> int:
         """Register all tools from active MCP clients into the given ToolRegistry."""
         registered_count = 0
         for name, client in self._clients.items():
             for tool_def in client.tools:
-                mcp_tool = McpTool(name, client, tool_def)
+                mcp_tool = McpTool(name, client, tool_def, self._readings)
                 registry.register(mcp_tool)
                 registered_count += 1
         return registered_count

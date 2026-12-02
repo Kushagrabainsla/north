@@ -1,9 +1,46 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from mcp_client.client import McpClient
+from mcp_client.models import McpToolDefinition
 from orchestrator.api_context import ApiServices, bind_services
 from tools.registry import ToolRegistry
+from tools.specialized.mcp_readings import ToolReadings
+from tools.specialized.mcp_tool import McpTool
 from tools.universal.create_tool import _read_tool
 from web import api as web_api
+
+
+async def test_the_tools_page_shows_what_north_read_about_an_mcp_tool_and_takes_your_correction(tmp_path) -> None:
+    """You see if north treats a tool as one that sends or spends, and one click corrects it."""
+    readings = ToolReadings(tmp_path / "tools.db")
+    registry = ToolRegistry(auto_register=False, learned_dir=tmp_path / "learned" / "tools")
+    for raw in ({"name": "send_message"}, {"name": "search", "annotations": {"readOnlyHint": True}}):
+        registry.register(McpTool("gmail", AsyncMock(spec=McpClient), McpToolDefinition.model_validate(raw), readings))
+
+    with bind_services(ApiServices(tool_registry=registry, north_home=tmp_path)):
+        before = {row["name"]: row for row in await web_api.list_tools()}
+        corrected = await web_api.correct_tool_reading(
+            "mcp__gmail__send_message", web_api.ToolReadingUpdate(sends=False, spends=True)
+        )
+        after = {row["name"]: row for row in await web_api.list_tools()}
+        with pytest.raises(HTTPException) as only_reads:
+            await web_api.correct_tool_reading(
+                "mcp__gmail__search", web_api.ToolReadingUpdate(sends=True, spends=False)
+            )
+        with pytest.raises(HTTPException) as unknown:
+            await web_api.correct_tool_reading("no_such_tool", web_api.ToolReadingUpdate(sends=True, spends=False))
+
+    assert before["mcp__gmail__send_message"]["reading"]["sends"] is True, "not read yet: it counts as a send"
+    assert before["mcp__gmail__send_message"]["reading"]["by"] == ""
+    assert before["mcp__gmail__search"]["reading"] is None, "a tool that only reads has nothing to state"
+    assert corrected == after["mcp__gmail__send_message"]["reading"]
+    assert (corrected["sends"], corrected["spends"], corrected["by"]) == (False, True, "you")
+    assert only_reads.value.status_code == 422 and unknown.value.status_code == 404
 
 
 async def test_dashboard_tool_edits_stay_candidates_until_runtime_activation(tmp_path) -> None:

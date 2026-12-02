@@ -19,9 +19,11 @@ effect. That asymmetry is deliberate: as rows they would be one careless write
 away from being off, and the failure is silent and one-way.
 
 What is a send or a spend is a fact the tool states on its `Action`: the browser
-reads it from the page, `gh` knows which of its actions post. A shell command
-and an MCP call state neither, because nothing in them says so reliably; a card
-or the memory decider judges those, as your mode says.
+reads it from the page, `gh` knows which of its actions post, and an MCP tool
+states what north read one time from its definition
+(`tools/specialized/mcp_readings.py`). A shell command states neither, because
+nothing in its text says so reliably; a card or the memory decider judges it,
+as your mode says.
 
 The reason they exist at all is that the engineering list is defensible because
 software actions are reversible - a bad `pytest` costs seconds, a bad edit is
