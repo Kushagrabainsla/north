@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# The nightly smoke run: is north still working end to end?
+# The nightly smoke run: does north still work with the real things around it?
 #
-# Runs lint, the whole suite, and - with SMOKE_LIVE=1 - the live tests against the
-# installed `claude` and `codex` (they spend a little of the plan). Each stage's
-# output goes to one dated report; the last line of the report is the verdict.
+# Runs the live tests (tests/live) against the installed `claude` and `codex`, a real
+# model and your own Chrome. They spend a little of the plan. These things change with
+# no commit in north - an agent update, an account out of credit, a web page - and no
+# test with a fake can see that.
+#
+# It does not run lint or the suite. CI runs both on every pull request. Run here too,
+# the suite failed the same 25 tests every night from Nov 28 for a cause in the check
+# itself, and the one real problem (an account out of credit) was lost among them.
+#
+# The output goes to one dated report; the last line of the report is the verdict.
 # A failure raises a macOS notification, so a broken night is not found a week later.
 #
-#   scripts/smoke.sh                 # lint + suite
-#   SMOKE_LIVE=1 scripts/smoke.sh    # and the live coding-agent tests
+#   scripts/smoke.sh
 #
-# Scheduled by scripts/install_smoke_schedule.sh. Exit code: 0 all passed, 1 a stage failed.
+# Scheduled by scripts/install_smoke_schedule.sh. Exit code: 0 passed, 1 a stage failed.
 
 set -u
 
@@ -44,17 +50,9 @@ stage() {
 echo "north smoke run $(date '+%Y-%m-%d %H:%M') at $(git rev-parse --short HEAD) on $(git branch --show-current)" >"$report"
 git status --short >>"$report"
 
-stage "lint" "$repo/.venv/bin/ruff" check .
-# The suite is what CI runs. The live tests run only in their own stage: the nightly check
-# switches them on for the whole script, and in the suite they ran twice and changed the
-# logging that later tests read.
-stage "suite" "$python" -m pytest -q --tb=short -m "not integration" -p no:cacheprovider --ignore=tests/live \
-    --junitxml "$(junit suite)"
-if [ "${SMOKE_LIVE:-0}" = "1" ]; then
-    # The nightly check sets an agent's variable to 0 when the agent cannot take a run tonight.
-    stage "live coding agents" env NORTH_LIVE_CLAUDE="${NORTH_LIVE_CLAUDE:-1}" NORTH_LIVE_CODEX="${NORTH_LIVE_CODEX:-1}" \
-        "$python" -m pytest tests/live -q --tb=short -p no:cacheprovider --junitxml "$(junit "live coding agents")"
-fi
+# The nightly check sets an agent's variable to 0 when the agent cannot take a run tonight.
+stage "live coding agents" env NORTH_LIVE_CLAUDE="${NORTH_LIVE_CLAUDE:-1}" NORTH_LIVE_CODEX="${NORTH_LIVE_CODEX:-1}" \
+    "$python" -m pytest tests/live -q --tb=short -p no:cacheprovider --junitxml "$(junit "live coding agents")"
 
 if [ ${#failed[@]} -eq 0 ]; then
     echo "VERDICT: passed" >>"$report"

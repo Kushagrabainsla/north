@@ -144,9 +144,9 @@ async def test_a_copy_is_made_at_exactly_that_commit(
 
 @pytest.mark.asyncio
 async def test_a_pass_says_so_with_the_report(tmp_path: Path, home: Path) -> None:
-    _project(tmp_path, home, 'echo "lint ok"\necho "smoke passed: $NORTH_HOME/smoke/r.log live=$SMOKE_LIVE"\n')
+    _project(tmp_path, home, 'echo "44 passed"\necho "smoke passed: $NORTH_HOME/smoke/r.log"\n')
 
-    assert await nightly.nightly_check() == f"The nightly check passed: {home}/smoke/r.log live=1"
+    assert await nightly.nightly_check() == f"The nightly check passed: {home}/smoke/r.log"
 
 
 @pytest.mark.asyncio
@@ -165,9 +165,6 @@ _LOGGED_OUT = "BackendUnavailableError: claude: Claude Code is not logged in; ru
 
 _FAILED_LIVE_RUN = f"""
 cat >"$SMOKE_REPORT" <<'REPORT'
-=== lint (03:30:00)
-All checks passed!
---- lint: passed
 === live coding agents (03:31:00)
 FFF.
 --- live coding agents: FAILED
@@ -286,6 +283,22 @@ async def test_a_failure_names_the_commits_since_the_last_pass(tmp_path: Path, h
 
 
 @pytest.mark.asyncio
+async def test_a_failure_with_no_commit_since_the_last_pass_points_outside_north(tmp_path: Path, home: Path) -> None:
+    """The live tests can fail with north's code unchanged: an agent updated, or an account ran out of credit."""
+    folder = _git_project(tmp_path, home, 'echo "smoke passed: x"\n')
+    assert "passed" in await nightly.nightly_check()
+    passed = subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True).stdout.strip()
+    (folder / "scripts" / "smoke.sh").write_text("#!/usr/bin/env bash\n" + _FAILED_LIVE_RUN, encoding="utf-8")
+
+    with pytest.raises(nightly.NightlyCheckFailed) as failure:
+        await nightly.nightly_check()
+
+    fix = failure.value.problems[0].fix
+    assert fix.startswith(f"North's code is the same as at the last pass ({passed[:7]}, ")
+    assert "the cause is outside north" in fix and "A change in north" not in fix
+
+
+@pytest.mark.asyncio
 async def test_a_check_cut_off_before_its_verdict_waits_and_runs_again(tmp_path: Path, home: Path) -> None:
     """North stopped mid-check on Oct 20, and the cut-off check was recorded as a failure with no cause."""
     _project(tmp_path, home, 'echo "=== live coding agents" >"$SMOKE_REPORT"\nkill -TERM $$\n')
@@ -302,15 +315,17 @@ async def test_a_stage_without_test_results_shows_the_start_of_its_output(tmp_pa
     _project(
         tmp_path,
         home,
-        'printf "=== lint (03:30:00)\\nF401 unused import os\\n  --> a.py:1:8\\n\\n'
-        '--- lint: FAILED\\n" >"$SMOKE_REPORT"\n'
-        'echo "smoke failed: lint - $SMOKE_REPORT"\nexit 1\n',
+        'printf "=== live coding agents (03:30:00)\\nImportError while loading conftest\\n'
+        '  tests/live/conftest.py\\n\\n--- live coding agents: FAILED\\n" >"$SMOKE_REPORT"\n'
+        'echo "smoke failed: live coding agents - $SMOKE_REPORT"\nexit 1\n',
     )
 
     with pytest.raises(RuntimeError) as failure:
         await nightly.nightly_check()
 
-    assert "Problem: lint failed: F401 unused import os / --> a.py:1:8" in str(failure.value)
+    assert "Problem: live coding agents failed: ImportError while loading conftest / tests/live/conftest.py" in str(
+        failure.value
+    )
 
 
 @pytest.mark.asyncio

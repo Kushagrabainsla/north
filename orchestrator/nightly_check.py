@@ -1,4 +1,9 @@
-"""The nightly check - lint, the whole suite, the live coding-agent tests - run by north on itself.
+"""The nightly check - the live tests - run by north on itself.
+
+It tests what changes with no commit in north: the installed coding agents, the model
+accounts and your own Chrome. CI tests north's code, with lint and the suite, on every
+pull request. The check ran both too until Dec 3: from Nov 28 the suite failed the same
+25 tests every night for a cause in the check itself, and hid the one real problem.
 
 launchd used to start scripts/smoke.sh at 03:30. macOS keeps background jobs out
 of the Desktop, Documents and Downloads folders, and north's project sat on the
@@ -154,7 +159,7 @@ def registered_checkout() -> Path | None:
 
 
 async def nightly_check() -> str:
-    """Run scripts/smoke.sh with the live tests; the summary on a pass, each problem with its fix otherwise."""
+    """Run scripts/smoke.sh, the live tests; the summary on a pass, each problem with its fix otherwise."""
     # A closed laptop wakes for seconds at a time; the check takes minutes and
     # would be cut off. It waits for a real wake instead, and runs then.
     if not fully_awake():
@@ -182,7 +187,6 @@ async def nightly_check() -> str:
         env={
             **os.environ,
             **live,
-            "SMOKE_LIVE": "1",
             "NORTH_HOME": str(settings.north_home),
             "SMOKE_REPORT": str(report),
         },
@@ -211,8 +215,8 @@ async def nightly_check() -> str:
         )
     problems = [_agent_problem(agent) for agent in agents if not agent.ready]
     if broken:
-        since = await asyncio.to_thread(_since_last_pass, folder)
-        problems += [_code_problem(failure, folder, since) for failure in broken]
+        look = await asyncio.to_thread(_where_to_look, folder)
+        problems += [_test_problem(failure, folder, look) for failure in broken]
     elif failed:
         problems.append(Problem(f"The nightly check {last.removeprefix('smoke ') or 'failed'}.", _READ_REPORT))
     if silent:
@@ -256,11 +260,10 @@ def _agent_problem(agent: Readiness) -> Problem:
     return Problem(f"{skipped}.", f"{agent.detail}.")
 
 
-def _code_problem(failure: Failure, folder: Path, since: str) -> Problem:
-    """Tests that failed for one cause: north's own code broke, and how to see it."""
-    broke = f"A change in north broke it{since}."
+def _test_problem(failure: Failure, folder: Path, look: str) -> Problem:
+    """Tests that failed for one cause: where to look for it, and how to see it."""
     if not failure.tests:
-        return Problem(f"{failure.stage} failed: {failure.cause}", f"{broke} {_READ_REPORT}")
+        return Problem(f"{failure.stage} failed: {failure.cause}", f"{look} {_READ_REPORT}")
     count = len(failure.tests)
     test = failure.tests[0]
     live = ""
@@ -271,7 +274,7 @@ def _code_problem(failure: Failure, folder: Path, since: str) -> Problem:
     issue = f"{'1 test' if count == 1 else f'{count} tests'} in {failure.stage} failed: {failure.cause}"
     return Problem(
         f"{issue} (for example {test}).",
-        f"{broke} In {folder}, run `{live}.venv/bin/python -m pytest {test}`.",
+        f"{look} In {folder}, run `{live}.venv/bin/python -m pytest {test}`.",
     )
 
 
@@ -310,19 +313,25 @@ def _record_pass(folder: Path) -> None:
         _last_pass_file().write_text(json.dumps(record), encoding="utf-8")
 
 
-def _since_last_pass(folder: Path) -> str:
-    """Which commits could have broken the check, as words to follow "broke it"."""
+def _where_to_look(folder: Path) -> str:
+    """Where the cause of a failure is: in the commits since the last pass, or outside north when there are none."""
     try:
         record = json.loads(_last_pass_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return " (no passing check is on record yet)"
+        return "A change in north broke it (no passing check is on record yet)."
     commit, at = str(record.get("commit", "")), str(record.get("at", ""))
     when = format_local(datetime.datetime.fromisoformat(at), "%b %d") if at else "an earlier night"
+    last_pass = f"the last pass ({commit[:7]}, {when})"
     count = _git(folder, "rev-list", "--count", f"{commit}..HEAD")
     if not count:
-        return f" after the last pass ({commit[:7]}, {when})"
+        return f"A change in north broke it after {last_pass}."
+    if count == "0":
+        return (
+            f"North's code is the same as at {last_pass}, so the cause is outside north: "
+            "a coding agent, a model account or a web page changed."
+        )
     commits = "the one commit" if count == "1" else f"one of the {count} commits"
-    return f" in {commits} since the last pass ({commit[:7]}, {when})"
+    return f"A change in north broke it in {commits} since {last_pass}."
 
 
 def _take_results(report: Path, failed: bool, cut_off: bool = False) -> tuple[list[Failure], list[str]]:

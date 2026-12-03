@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Turn on north's nightly check of itself, run in this project folder: lint, the
-# whole suite, and the live Claude Code and Codex tests (scripts/smoke.sh).
+# Turn on north's nightly check of itself, run in this project folder: the live
+# tests of Claude Code, Codex, a real model and your Chrome (scripts/smoke.sh).
 #
 #   scripts/install_smoke_schedule.sh            # turn on, or point it at this folder
 #   scripts/install_smoke_schedule.sh --remove   # turn off

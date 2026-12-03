@@ -1,4 +1,4 @@
-"""The nightly smoke script runs each test once, in its own stage."""
+"""The nightly smoke script runs the live tests, and nothing that CI already runs."""
 
 from __future__ import annotations
 
@@ -26,19 +26,14 @@ def copy(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_with_the_live_switches_on_the_live_tests_run_only_in_their_own_stage(copy: Path) -> None:
-    env = {
-        **os.environ,
-        "SMOKE_LIVE": "1",
-        "NORTH_LIVE_CLAUDE": "1",
-        "NORTH_LIVE_CODEX": "1",
-        "NORTH_HOME": str(copy / "home"),
-        "PATH": "/usr/bin:/bin",
-    }
+def test_it_runs_the_live_tests_and_not_the_lint_or_the_suite_that_ci_runs(copy: Path) -> None:
+    """From Nov 28 the suite failed 25 tests in every nightly run, for a cause in the check, and hid a real one."""
+    report = copy / "home" / "smoke" / "r.log"
+    # Its own report, whatever run this test is part of.
+    env = {**os.environ, "NORTH_HOME": str(copy / "home"), "SMOKE_REPORT": str(report), "PATH": "/usr/bin:/bin"}
 
     subprocess.run(["bash", str(copy / "scripts" / "smoke.sh")], env=env, check=True, capture_output=True)
 
-    pytest_calls = [line for line in (copy / "calls").read_text().splitlines() if " pytest " in line]
-    suite, live = pytest_calls
-    assert "--ignore=tests/live" in suite.split()
-    assert "tests/live" in live.split()
+    [call] = (copy / "calls").read_text().splitlines()
+    assert call.startswith("python -m pytest tests/live ")
+    assert report.read_text().splitlines()[-1] == "VERDICT: passed"
