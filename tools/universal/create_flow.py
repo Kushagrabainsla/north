@@ -52,7 +52,9 @@ class CreateFlowTool(Tool):
         "one-time, or recurring timing (never assume), reuse capabilities, take the timezone only from North "
         "settings (never ask for it or declare a timezone input), and provide an executable skill, instructions, "
         "inputs, and approval mode for every step. create, update and activate are each asked about once; the flow "
-        "is then run once as a test (pass test_inputs for the smallest safe case) and is live if the test completes. "
+        "is then run once as a test and is live if the test completes. A value that is the same for each run is a "
+        "literal in the step's inputs; ${inputs.key} is only for a value a person gives new with each run, and "
+        "test_inputs gives only those values to the test. "
         "A failing new flow stays a draft; a failing edit goes back to the live version. Agents and tools belong to "
         "skill contracts. A schedule is a property of a flow: list and read show each flow's schedules and next "
         "runs; collecting timing does not install a schedule or authorize activation, so schedule a flow only "
@@ -114,7 +116,10 @@ class CreateFlowTool(Tool):
             },
             "test_inputs": {
                 "type": "object",
-                "description": "Inputs for the one test run, as ${inputs.key}: the smallest safe case.",
+                "description": (
+                    "Only for ${inputs.key} values a person gives new with each run: their values for the one "
+                    "test run. A value that is the same for each run goes in the step's inputs, not here."
+                ),
             },
             "test_run_id": {
                 "type": "string",
