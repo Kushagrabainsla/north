@@ -46,7 +46,7 @@ class _Queue:
         job.status = JobStatus.CANCELLED
 
 
-def _flows(tmp_path, flows: dict[str, str]):
+def _flows(tmp_path, flows: dict[str, str], step: str = "Do it."):
     """A registry of instruction-only flows, name -> status, whose description is derived from the name."""
     from flows.registry import FlowRegistry
 
@@ -55,7 +55,7 @@ def _flows(tmp_path, flows: dict[str, str]):
         directory.mkdir(parents=True)
         (directory / "FLOW.yaml").write_text(
             f"name: {name}\ndescription: Compile the {name}\nstatus: {status}\n"
-            "steps:\n  - name: go\n    instructions: Do it.\n    approval: never\n",
+            f"steps:\n  - name: go\n    instructions: {step}\n    approval: never\n",
             encoding="utf-8",
         )
     return FlowRegistry(tmp_path / "flows")
@@ -71,8 +71,10 @@ def queue() -> _Queue:
     return _Queue()
 
 
-def _tool(tmp_path, queue, store, flows: dict[str, str] | None = None, **schedules) -> CreateFlowTool:
-    registry = _flows(tmp_path, flows or {})
+def _tool(
+    tmp_path, queue, store, flows: dict[str, str] | None = None, step: str = "Do it.", **schedules
+) -> CreateFlowTool:
+    registry = _flows(tmp_path, flows or {}, step)
     checked = {"flow_registry": registry} if flows is not None else {}
     return CreateFlowTool(
         registry,
@@ -385,6 +387,38 @@ async def test_a_draft_flow_cannot_be_scheduled_before_activation(tmp_path, queu
 
     assert not result.success
     assert "not active" in result.error
+
+
+async def test_a_flow_that_reads_inputs_is_refused_a_schedule_and_told_what_to_change(tmp_path, queue, store) -> None:
+    """A scheduled run gets no inputs: daily-email-summary stopped at every firing for want of two."""
+    tool = _tool(tmp_path, queue, store, {"email-summary": "active"}, step="Summarize ${inputs.window}.")
+
+    recurring = await schedule(tool, name="email-summary", hour=9)
+    once = await schedule(tool, name="email-summary", run_at="2030-01-01T09:00")
+
+    for result in (recurring, once):
+        assert not result.success
+        assert "no value for its inputs: window" in result.error
+        assert "write these values in its steps" in result.error
+    assert await store.list() == [] and queue.jobs == []
+
+
+async def test_a_scheduled_flow_cannot_be_updated_to_read_inputs(tmp_path, queue, store) -> None:
+    tool = _tool(tmp_path, queue, store, {"briefing": "active", "by-hand": "active"})
+    await schedule(tool, name="briefing", hour=7)
+    reads_an_input = {
+        "description": "Compile it",
+        "steps": [{"name": "go", "instructions": "Summarize ${inputs.window}.", "approval": "never"}],
+        "test_inputs": {"window": "newer_than:1d"},
+    }
+
+    scheduled = await call(tool, action="update", name="briefing", **reads_an_input)
+    by_hand = await call(tool, action="update", name="by-hand", **reads_an_input)
+
+    assert not scheduled.success
+    assert "is on a schedule" in scheduled.error and "inputs: window" in scheduled.error
+    # A flow with no schedule may read inputs: it goes on to its test, which this tool has no runner for.
+    assert by_hand.error == "Flow testing is unavailable, so nothing changed."
 
 
 async def test_the_old_weekday_spelling_still_works(tool) -> None:

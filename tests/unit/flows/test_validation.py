@@ -6,7 +6,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from flows.models import Flow, FlowStep
-from flows.validation import validate_flow_capabilities
+from flows.validation import missing_inputs_error, needed_inputs, schedulable_flow_error, validate_flow_capabilities
 from skills.models import Skill, SkillExecution
 
 
@@ -147,3 +147,51 @@ def test_validation_resolves_legacy_dynamic_tool_without_wildcard(tmp_path):
     )
 
     assert report.valid
+
+
+# ---- the inputs a run must be given ----
+
+
+def _reading(tmp_path, *, inputs=None, instructions="Execute the contract."):
+    """An active flow of one inline step, which needs no skill registry to check."""
+    flow = _flow(tmp_path, inputs=inputs, skill="")
+    return replace(flow, steps=(replace(flow.steps[0], instructions=instructions),))
+
+
+def test_needed_inputs_are_the_run_inputs_the_steps_read(tmp_path):
+    flow = _reading(
+        tmp_path,
+        inputs={
+            "window": "${inputs.window}",
+            "filters": {"cap": "${inputs.detail_cap}", "labels": ["${inputs.labels.first}"]},
+            "earlier": "${steps.fetch.summary}",
+            "written": "newer_than:1d",
+        },
+        instructions="Save to ${inputs.folder} what ${steps.fetch.summary} lists.",
+    )
+
+    assert needed_inputs(flow) == ("detail_cap", "folder", "labels", "window")
+
+
+def test_a_flow_with_its_values_written_in_its_steps_needs_no_inputs(tmp_path):
+    flow = _reading(tmp_path, inputs={"window": "newer_than:1d", "detail_cap": 40})
+
+    assert needed_inputs(flow) == ()
+    assert schedulable_flow_error(flow) == ""
+
+
+def test_a_flow_that_reads_inputs_cannot_go_on_a_schedule(tmp_path):
+    """daily-email-summary: tested with inputs, scheduled with none, stopped at every firing."""
+    flow = _reading(tmp_path, inputs={"window": "${inputs.window}", "detail_cap": "${inputs.detail_cap}"})
+
+    problem = schedulable_flow_error(flow)
+
+    assert "detail_cap, window" in problem
+    assert "write these values in its steps" in problem
+
+
+def test_a_run_by_hand_needs_only_the_inputs_it_was_not_given(tmp_path):
+    flow = _reading(tmp_path, inputs={"window": "${inputs.window}", "detail_cap": "${inputs.detail_cap}"})
+
+    assert schedulable_flow_error(flow, given_inputs={"window": "1d", "detail_cap": 40}) == ""
+    assert "its inputs: detail_cap." in missing_inputs_error(flow, given_inputs={"window": "1d"})

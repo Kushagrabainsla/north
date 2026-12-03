@@ -17,7 +17,7 @@ import yaml
 
 from flows.models import FlowSource
 from flows.registry import parse_flow_document
-from flows.validation import validate_flow_capabilities
+from flows.validation import missing_inputs_error, validate_flow_capabilities
 from policies.self_edit import SelfEditPolicy
 from skills.models import SkillIntent
 from skills.registry import SkillRegistry, parse_execution_contract
@@ -237,4 +237,5 @@ def test_the_flow_guides_example_runs_the_skill_guides_example(tmp_path) -> None
     report = validate_flow_capabilities(flow, skill_registry=skills, tool_registry=ToolRegistry(auto_register=True))
 
     assert report.errors == ()
-    assert call["test_inputs"]
+    # The example runs "every Sunday evening", and a scheduled run gets no inputs.
+    assert missing_inputs_error(flow) == ""

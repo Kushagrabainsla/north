@@ -11,7 +11,7 @@ The runner is `FlowRunner` in `tools/universal/flow_runner.py`.
 |---|---|---|
 | `models.py` | `Flow`, `FlowStep`, `FlowSource`, `FLOW_FILENAME`, `flow_fingerprint` | Frozen value objects for one flow and one step. `flow_fingerprint` hashes the flow and the skills it uses. |
 | `registry.py` | `FlowRegistry`, `parse_flow_document` | Reads every `<dir>/FLOW.yaml` from the built-in folder, then from the learned folder. A learned flow replaces a built-in flow with the same name. `require` hides a flow while this machine lacks something it needs. |
-| `validation.py` | `validate_flow_capabilities`, `schedulable_flow_error`, `step_tools`, `STEP_TOOLS`, `resolve_execution_tools`, `schema_errors`, `FlowValidationReport` | Checks that each step can run: the skill exists and is active, the inputs match the skill contract, the approval is not below the skill's minimum, and each tool exists. |
+| `validation.py` | `validate_flow_capabilities`, `schedulable_flow_error`, `needed_inputs`, `missing_inputs_error`, `REFERENCE`, `step_tools`, `STEP_TOOLS`, `resolve_execution_tools`, `schema_errors`, `FlowValidationReport` | Checks that each step can run: the skill exists and is active, the inputs match the skill contract, the approval is not below the skill's minimum, and each tool exists. Lists the run inputs a flow reads (`${inputs.name}`). |
 | `store.py` | `FlowRunStore`, `FlowRun` | SQLite checkpoints of flow runs (table `flow_runs`): status, current step, inputs and step outputs. It never runs code. |
 | `exceptions.py` | `FlowError`, `FlowNotFoundError`, `FlowParseError` | Registry errors. |
 
@@ -50,6 +50,7 @@ steps:                         # a non-empty list; step names are unique
 - A step's `approval` is a floor set by the skill. A step can make it stricter, never weaker.
 - Only built-in flows may use `action`. The parser refuses it in a learned flow.
 - A schedule runs with nobody watching. So a flow must be active, unchanged since activation (same `flow_fingerprint`) and valid before it goes on a schedule. Ask `schedulable_flow_error`; do not copy its checks.
+- A scheduled run gets no inputs. Only the built-in reminder flow gets some: its message. So a flow that reads `${inputs.name}` cannot go on a schedule, and a flow on a schedule cannot be changed to read one. A door that starts a run by hand passes `given_inputs`.
 - A step that fails pauses the run at that step with its error and earlier outputs. Resume runs that step again, so make steps safe to run again. A missing model or network sets `waiting`, not `failed` (CODING_STYLE §13.5).
 - `prune` deletes only finished runs. A running, paused or waiting run is the only copy of its progress.
 - The store owns its schema and adds columns with guarded `ALTER TABLE` (CODING_STYLE §11.4).

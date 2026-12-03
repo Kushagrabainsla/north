@@ -345,6 +345,73 @@ async def test_a_tested_candidate_can_be_activated_and_then_scheduled(env) -> No
     assert scheduled["flow"] == "draft"
 
 
+# ---- a scheduled run gets no inputs ----
+#
+# daily-email-summary read ${inputs.window} and ${inputs.detail_cap}. Its test run was
+# given both, so it went live, and it was put on a schedule. A schedule gives no
+# inputs: the run stopped at 9:00 every day with "Missing input reference".
+
+_READS = {"window": "${inputs.window}", "detail_cap": "${inputs.detail_cap}"}
+_GIVEN = {"window": "newer_than:1d", "detail_cap": 40}
+
+
+def _make_it_read_inputs(env, name: str) -> None:
+    """Rewrite the flow *name* so that its step reads two run inputs. Its status stays as it is."""
+    path = env.flows.get(name).directory / "FLOW.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["steps"][0]["inputs"] = dict(_READS)
+    data.pop("activation_fingerprint", None)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    env.flows.reload()
+
+
+async def test_a_flow_that_reads_inputs_goes_live_and_is_refused_a_schedule(env) -> None:
+    _make_it_read_inputs(env, "draft")
+    started = await web_api.start_flow_run("draft", web_api.FlowRunRequest(mode="test", inputs=_GIVEN))
+    await drain()
+    await web_api.activate_flow("draft", web_api.FlowActivation(test_run_id=started["run_id"]))
+
+    with pytest.raises(HTTPException) as refused:
+        await web_api.create_flow_schedule("draft", web_api.FlowScheduleCreate(hour=9))
+
+    assert refused.value.status_code == 422
+    assert "detail_cap, window" in refused.value.detail
+    assert "write these values in its steps" in refused.value.detail
+    assert await env.cron.list() == []
+
+
+async def test_a_flow_that_reads_inputs_runs_by_hand_only_when_it_is_given_them(env) -> None:
+    _make_it_read_inputs(env, "draft")
+    started = await web_api.start_flow_run("draft", web_api.FlowRunRequest(mode="test", inputs=_GIVEN))
+    await drain()
+    await web_api.activate_flow("draft", web_api.FlowActivation(test_run_id=started["run_id"]))
+
+    with pytest.raises(HTTPException) as refused:
+        await web_api.start_flow_run("draft", web_api.FlowRunRequest(mode="execute", inputs={"window": "1d"}))
+    assert refused.value.status_code == 422 and "detail_cap" in refused.value.detail
+
+    run = await web_api.start_flow_run("draft", web_api.FlowRunRequest(mode="execute", inputs=_GIVEN))
+    await drain()
+    assert env.store.get(run["run_id"]).status == "completed"
+
+
+async def test_a_scheduled_flow_edited_to_read_inputs_is_not_switched_on(env) -> None:
+    await web_api.create_flow_schedule("live", web_api.FlowScheduleCreate(hour=9))
+    _make_it_read_inputs(env, "live")
+    path = env.flows.get("live").directory / "FLOW.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("status: active", "status: candidate"), encoding="utf-8")
+    env.flows.reload()
+    started = await web_api.start_flow_run("live", web_api.FlowRunRequest(mode="test", inputs=_GIVEN))
+    await drain()
+
+    with pytest.raises(HTTPException) as refused:
+        await web_api.activate_flow("live", web_api.FlowActivation(test_run_id=started["run_id"]))
+
+    assert refused.value.status_code == 422
+    assert "is on a schedule" in refused.value.detail and "detail_cap, window" in refused.value.detail
+    assert env.flows.get("live").status == "candidate"
+
+
 async def test_activation_without_a_matching_test_is_refused(env) -> None:
     with pytest.raises(HTTPException) as refused:
         await web_api.activate_flow("draft", web_api.FlowActivation(test_run_id="not-a-run"))

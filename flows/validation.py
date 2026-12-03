@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +18,51 @@ _APPROVAL_RANK = {"never": 0, "on_mutation": 1, "before_step": 2}
 # not, and the research briefing failed that call in all 4 runs (issue #82, item 4).
 # It only reads what the step's own tools returned.
 STEP_TOOLS: tuple[str, ...] = ("read_tool_output",)
+
+# How a step names a value it gets when it runs: one of the run's inputs, or what
+# an earlier step returned. The runner fills these; `needed_inputs` lists them.
+REFERENCE = re.compile(r"\$\{(?:inputs|steps)\.[A-Za-z0-9_.-]+\}")
+_RUN_INPUT = "${inputs."
+
+
+def needed_inputs(flow) -> tuple[str, ...]:
+    """The names of the run inputs *flow*'s steps read, as ``${inputs.name}``.
+
+    A run that does not give one of them stops at the step that reads it. A
+    schedule gives none: daily-email-summary read ``${inputs.window}``, passed its
+    test with test inputs, went on a schedule, and stopped at 9:00 each day.
+    """
+    names: set[str] = set()
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
+            if value.startswith(_RUN_INPUT) and value.endswith("}"):
+                names.add(value[len(_RUN_INPUT) : -1].split(".")[0])
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    for step in flow.steps:
+        collect(step.inputs)
+        collect(REFERENCE.findall(step.instructions or ""))
+    return tuple(sorted(names))
+
+
+def missing_inputs_error(flow, given_inputs: Collection[str] = ()) -> str:
+    """Why *flow* cannot run with only *given_inputs*, or "" when it can.
+
+    The default is a run that gets no inputs: a schedule's.
+    """
+    missing = [name for name in needed_inputs(flow) if name not in given_inputs]
+    if not missing:
+        return ""
+    return (
+        f"Flow '{flow.name}' has no value for its inputs: {', '.join(missing)}. A scheduled run gets no "
+        "inputs, so update the flow to write these values in its steps; a manual run can pass them."
+    )
 
 
 def step_tools(execution, inputs: dict[str, Any]) -> tuple[str, ...]:
@@ -245,12 +292,14 @@ def schedulable_flow_error(
     skill_registry=None,
     agent_registry=None,
     tool_registry=None,
+    given_inputs: Collection[str] = (),
 ) -> str:
     """Why *flow* cannot be put on a schedule right now, or "" when it can.
 
     A schedule promises a run nobody is watching, so the flow has to be active,
-    unchanged since it was tested, and still executable. Every door that creates
-    or retargets a schedule asks this one question.
+    unchanged since it was tested, still executable, and in need of no input the
+    run will not get. Every door that creates or retargets a schedule asks this
+    one question. A door that starts a run by hand passes the inputs it was given.
     """
     if flow.status != "active":
         return f"Flow '{flow.name}' is {flow.status}, not active."
@@ -268,4 +317,4 @@ def schedulable_flow_error(
     )
     if not report.valid:
         return f"Flow '{flow.name}' is no longer executable: {'; '.join(report.errors)}"
-    return ""
+    return missing_inputs_error(flow, given_inputs)

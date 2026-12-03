@@ -21,6 +21,7 @@ from flows.models import FlowSource, flow_fingerprint
 from flows.registry import FlowRegistry
 from flows.store import FlowRun, FlowRunStore
 from flows.validation import (
+    REFERENCE,
     schema_errors,
     step_tools,
     validate_flow_capabilities,
@@ -873,9 +874,6 @@ def _contract_output(result, schema: dict[str, Any]) -> dict[str, Any]:
     return parsed if parsed is not None else data
 
 
-_PLACEHOLDER = re.compile(r"\$\{(?:inputs|steps)\.[A-Za-z0-9_.-]+\}")
-
-
 def _fill_placeholders(instructions: str, flow_inputs: dict[str, Any], outputs: list[dict[str, Any]]) -> str:
     """*instructions* with each ``${inputs.x}`` / ``${steps.s.x}`` replaced by its value.
 
@@ -888,7 +886,7 @@ def _fill_placeholders(instructions: str, flow_inputs: dict[str, Any], outputs: 
         resolved = _resolve_inputs({"_": match.group(0)}, flow_inputs, outputs)["_"]
         return resolved if isinstance(resolved, str) else json.dumps(resolved, default=str)
 
-    return _PLACEHOLDER.sub(value, instructions or "")
+    return REFERENCE.sub(value, instructions or "")
 
 
 def _resolve_inputs(

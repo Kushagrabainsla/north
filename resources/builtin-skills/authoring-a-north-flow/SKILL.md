@@ -17,7 +17,7 @@ Complete the setup checklist below before calling `create_flow:create`. Find out
 
 ### Setup checklist
 - **Outcome and evidence**: what each run achieves and what proves it.
-- **Inputs and preferences**: the sources, files, accounts and filters it needs; which are saved choices and which come with each run. Never invent personal facts; an open per-run value can stay a required input if the user chose that.
+- **Inputs and preferences**: the sources, files, accounts and filters it needs; which are saved choices and which come with each run. Never invent personal facts; an open per-run value can stay a required input if the user chose that, and only in a flow the user starts by hand.
 - **Outputs and delivery**: what it produces, where it goes, and whether it is shown in chat, saved to files, or sent somewhere the user allowed.
 - **Scope and safety**: how much per run, how duplicates are handled, what needs the user's review, and what must never happen.
 - **Timing**: a required choice even when the request only says "create a flow". If it was not supplied, call `ask_user`: "When should this flow run?" offering "Manual only", "Once at a specific time", and "Recurring" (one of the `questions` in the same call as any other open choice). Do not silently default to manual, and do not read "automate" as daily.
@@ -30,10 +30,10 @@ Complete the setup checklist below before calling `create_flow:create`. Find out
 Select an enabled `profile_id` for each browser tool call from the saved profiles, using the task and each profile's purpose. If that leaves it unclear, ask which browser profile to use. Profiles belong to tool calls, never to flow definitions or inputs. Never silently switch profiles or copy cookies as a fallback. If the site shows the expected account already signed in, reuse that session; saved passwords alone do not prove a login. Ask for sign-in help only when the site needs it (expired session, MFA, a locked password manager), with `ask_user` and `requires_user_action=true` as its own call, offering "Done". Never read or export passwords or ask for them in chat. After any answer, inspect and assert the expected account or state on the page before continuing: an automatic answer is not proof of login. A connection failure is a setup problem, not a login problem.
 
 ## Build it
-- Every step names a `skill` with an execution contract, gives concrete `instructions`, and binds its `inputs` (`${inputs.folder}` takes a value from the run's inputs). Agents and tools belong to the skill's contract, never to a step.
+- Every step names a `skill` with an execution contract, gives concrete `instructions`, and gives its `inputs`: a value written in the step, or `${inputs.folder}` for a value that each manual run gives. Agents and tools belong to the skill's contract, never to a step.
 - Safety is the step's `approval`, because a sentence in the instructions does not stop a tool: `never` refuses changes, `on_mutation` asks before each change, `before_step` asks once before the step starts. A step's approval can be stricter than its skill's minimum, never looser.
 - Bound every step: limits, timeouts, and duplicate handling. Never "all" without a maximum.
-- Keep user-specific paths and preferences in inputs, not in the steps.
+- A scheduled run gets no inputs. In a flow that will run on a schedule, write every value in its steps: `create_flow` refuses to schedule a flow that reads `${inputs.name}`. Use `${inputs.name}` only for a value the user gives each time they start the flow by hand.
 
 ## A complete example (a call to `create_flow`)
 
@@ -46,16 +46,15 @@ steps:
     skill: summarizing-saved-articles
     instructions: Summarize the articles saved in the last 7 days, newest first, and write the digest file.
     inputs:
-      folder: ${inputs.folder}
-      digest_path: ${inputs.digest_path}
+      folder: ~/Reading
+      digest_path: ~/Reading/digests/weekly-digest.md
     approval: on_mutation
-test_inputs:
-  folder: ~/Reading
-  digest_path: ~/Reading/digests/test-digest.md
 ```
 
+This flow runs on a schedule, so its values are in the step. A flow the user starts by hand can read `${inputs.folder}` instead; pass `test_inputs` with its smallest safe case for the test run.
+
 ## Test, switch on, schedule
-1. Call `create_flow` (or `update` when a flow already owns the process) with `test_inputs` for the smallest safe case. The user is asked once; the flow then runs once as a real test (each step still asks as its approval says) and is live if it completes. A failing new flow stays a draft; a failing edit goes back to the live version. Read the error, fix it, call again. A draft that already exists goes live with `action='activate'`.
+1. Call `create_flow` (or `update` when a flow already owns the process); if the flow reads inputs, pass `test_inputs` for the smallest safe case. The user is asked once; the flow then runs once as a real test (each step still asks as its approval says) and is live if it completes. A failing new flow stays a draft; a failing edit goes back to the live version. Read the error, fix it, call again. A draft that already exists goes live with `action='activate'`.
 2. Check the test run's record, not just the call's return: the expected output exists, nothing prohibited happened.
 3. Only when the flow is live and the user confirmed installation, create the schedule with `create_flow` action `schedule`, read it back, and check its next run. Manual-only flows need none. If installation was deferred, report the timing as pending, not installed.
 4. When updating a flow, read its definition and its schedules (`create_flow` action `read`) first, and preserve existing timing (cadence and local clock time) unless the user asks to change it.

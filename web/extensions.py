@@ -835,6 +835,7 @@ async def start_flow_run(name: str, body: FlowRunRequest) -> dict[str, Any]:
             skill_registry=skills,
             agent_registry=services.agent_registry,
             tool_registry=services.tool_registry,
+            given_inputs=body.inputs,
         )
     if problem:
         raise HTTPException(status_code=422, detail=problem)
@@ -957,6 +958,7 @@ async def activate_flow(name: str, body: FlowActivation) -> dict[str, Any]:
         skill_registry=services.skill_registry,
         agent_registry=services.agent_registry,
         flow_store=services.flow_store,
+        schedules=_schedules(),
     )
     result = await _as_user(tool, {"action": "activate", "name": name, "test_run_id": body.test_run_id})
     if not result.success:

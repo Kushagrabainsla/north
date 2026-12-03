@@ -19,7 +19,7 @@ import yaml
 from flows.models import FLOW_FILENAME, FlowSource, flow_fingerprint
 from flows.registry import FlowRegistry, parse_flow_document
 from flows.store import FlowRun, FlowRunStore
-from flows.validation import validate_flow_capabilities
+from flows.validation import missing_inputs_error, validate_flow_capabilities
 from policies.self_edit import SelfEditPolicy
 from tools.base import Tool
 from tools.models import ToolInput, ToolOutput
@@ -114,7 +114,10 @@ class CreateFlowTool(Tool):
             },
             "test_inputs": {
                 "type": "object",
-                "description": "Inputs for the one test run, as ${inputs.key}: the smallest safe case.",
+                "description": (
+                    "Inputs for the one test run, as ${inputs.key}: the smallest safe case. Only a flow that is "
+                    "started by hand reads inputs: a scheduled run gets none, so its values are in its steps."
+                ),
             },
             "test_run_id": {
                 "type": "string",
@@ -228,6 +231,18 @@ class CreateFlowTool(Tool):
             return await self._schedules.change(params)
         return await self._schedules.remove(params)
 
+    async def _scheduled_run_problem(self, flow) -> str:
+        """Why *flow*, as it is now written, would stop its own schedule's runs ("" when it would not).
+
+        The schedule door refuses a flow that needs inputs. This is the same rule
+        for a flow that is on a schedule already and is then edited to need one.
+        """
+        schedules = await self._schedules_by_flow()
+        if not schedules or not schedules.get(flow.name):
+            return ""
+        problem = missing_inputs_error(flow)
+        return f"Flow '{flow.name}' is on a schedule. {problem}" if problem else ""
+
     async def _write_and_prove(self, input: ToolInput, action: str) -> ToolOutput:
         """Write the flow, test it once, and switch it on; on failure keep what was live."""
         raw_name = str(input.params.get("name") or "").strip()
@@ -288,6 +303,8 @@ class CreateFlowTool(Tool):
             return ToolOutput(
                 success=False, error="Flow is not executable: " + "; ".join(report.errors), data=report.as_dict()
             )
+        if problem := await self._scheduled_run_problem(flow):
+            return ToolOutput(success=False, error=problem)
         if self._runner is None:
             return ToolOutput(success=False, error="Flow testing is unavailable, so nothing changed.")
 
@@ -349,6 +366,8 @@ class CreateFlowTool(Tool):
         )
         if not report.valid:
             return ToolOutput(success=False, error="Flow is not executable: " + "; ".join(report.errors))
+        if problem := await self._scheduled_run_problem(flow):
+            return ToolOutput(success=False, error=problem)
         if test_run_id := str(input.params.get("test_run_id") or "").strip():
             if self._flow_store is None:
                 return ToolOutput(success=False, error="Flow test evidence is unavailable.")
