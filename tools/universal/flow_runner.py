@@ -514,12 +514,18 @@ class FlowRunner:
                 continue
             skill = self._skills.get(step.skill) if step.skill else None
             execution = skill.execution if skill else None
+            # A run input with no value does not stop a step that a model runs (issue #130).
+            # The input is left out, and the step's prompt tells the model which ones have no value.
+            left_out: dict[str, str] = {}
             try:
-                step_inputs = _resolve_inputs(step.inputs, run.inputs, outputs)
+                step_inputs = _resolve_inputs(step.inputs, run.inputs, outputs, left_out)
+                not_given = {f"{place} is required" for place in left_out}
                 input_errors = schema_errors(step_inputs, execution.inputs, path="inputs") if execution else []
+                input_errors = [error for error in input_errors if error not in not_given]
                 if input_errors:
                     raise ValueError("; ".join(input_errors))
-                instructions = _fill_placeholders(step.instructions, run.inputs, outputs)
+                no_value = list(dict.fromkeys(left_out.values()))
+                instructions = _fill_placeholders(step.instructions, run.inputs, outputs, no_value)
             except ValueError as exc:
                 return self._store.update(
                     run.run_id,
@@ -596,6 +602,7 @@ class FlowRunner:
                                 output_schema,
                                 resumed_error=resumed_error if index == resume_at and not failed_checks else "",
                                 failed_checks=failed_checks,
+                                no_value=no_value,
                             ),
                             workspace=folder,
                             # Chosen for the flow, or the run's own folder: the server grants it.
@@ -798,8 +805,17 @@ def _step_prompt(
     *,
     resumed_error: str = "",
     failed_checks: str = "",
+    no_value: list[str] | tuple[str, ...] = (),
 ) -> str:
     previous = {item["step"]: item.get("data", {}) for item in outputs}
+    # The model decides what to do about an input with no value. North does not stop the run (issue #130).
+    not_given = (
+        f"No value was given for: {', '.join(no_value)}. These are not in the resolved inputs. "
+        "For each one: if the skill or the step instructions state a default, use it. "
+        "If not, ask with ask_user. Do not invent a value.\n\n"
+        if no_value
+        else ""
+    )
     criteria = "\n".join(f"- {item}" for item in success_criteria)
     resumed = (
         f"This step is running again after it stopped with: {resumed_error}\n"
@@ -820,6 +836,7 @@ def _step_prompt(
         f"{resumed}{checked}"
         f"Step instructions:\n{instructions}\n\n"
         f"Resolved inputs:\n{json.dumps(inputs, indent=2, default=str)}\n\n"
+        f"{not_given}"
         f"Previous step outputs:\n{json.dumps(previous, indent=2, default=str)}\n\n"
         f"Required success criteria:\n{criteria}\n\n"
         "Complete only this step. Your final response must be one JSON object matching this output schema:\n"
@@ -876,41 +893,69 @@ def _contract_output(result, schema: dict[str, Any]) -> dict[str, Any]:
 _PLACEHOLDER = re.compile(r"\$\{(?:inputs|steps)\.[A-Za-z0-9_.-]+\}")
 
 
-def _fill_placeholders(instructions: str, flow_inputs: dict[str, Any], outputs: list[dict[str, Any]]) -> str:
+def _fill_placeholders(
+    instructions: str, flow_inputs: dict[str, Any], outputs: list[dict[str, Any]], no_value: list[str]
+) -> str:
     """*instructions* with each ``${inputs.x}`` / ``${steps.s.x}`` replaced by its value.
 
-    Raises ValueError naming one that has no value. A step was handed a literal
+    The model never gets a placeholder as it is written. A step was handed a literal
     ``${inputs.journal_path}``, could do nothing with it, and the run was still
-    recorded "completed" (issue #76, finding M15); it now stops asking for the input.
+    recorded "completed" (issue #76, finding M15). A ``${inputs.x}`` with no value
+    becomes plain words that say so, and its name goes in *no_value* for the step's
+    prompt (issue #130). A ``${steps.s.x}`` with no value raises ValueError.
     """
 
     def value(match: re.Match[str]) -> str:
-        resolved = _resolve_inputs({"_": match.group(0)}, flow_inputs, outputs)["_"]
-        return resolved if isinstance(resolved, str) else json.dumps(resolved, default=str)
+        left_out: dict[str, str] = {}
+        resolved = _resolve_inputs({"_": match.group(0)}, flow_inputs, outputs, left_out)
+        if left_out:
+            (name,) = left_out.values()
+            if name not in no_value:
+                no_value.append(name)
+            return f"[no value was given for '{name}']"
+        return resolved["_"] if isinstance(resolved["_"], str) else json.dumps(resolved["_"], default=str)
 
     return _PLACEHOLDER.sub(value, instructions or "")
+
+
+_LEFT_OUT = object()
+_RUN_INPUT = "${inputs."
 
 
 def _resolve_inputs(
     inputs: dict[str, Any],
     flow_inputs: dict[str, Any],
     outputs: list[dict[str, Any]],
+    left_out: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Resolve the small, explicit reference syntax supported by skill inputs."""
+    """Resolve the small, explicit reference syntax supported by skill inputs.
+
+    A reference with no value raises ValueError. With *left_out* given, a ``${inputs.x}``
+    with no value does not: the input is left out of the result, and *left_out* gets its
+    place in the step's inputs (``inputs.folder``) with the name of the run input (``x``).
+    A step that a model runs uses this, because the model can use a default or ask
+    (issue #130). A ``${steps.s.x}`` with no value always raises: an earlier step did
+    not give its output.
+    """
     values = {"inputs": flow_inputs, "steps": {item["step"]: item.get("data", {}) for item in outputs}}
 
-    def resolve(value: Any) -> Any:
+    def resolve(value: Any, place: str) -> Any:
         if isinstance(value, str) and value.startswith("${") and value.endswith("}"):
             current: Any = values
             for part in value[2:-1].split("."):
                 if not isinstance(current, dict) or part not in current:
-                    raise ValueError(f"Missing input reference {value}")
+                    if left_out is None or not value.startswith(_RUN_INPUT):
+                        raise ValueError(f"Missing input reference {value}")
+                    left_out[place] = value[len(_RUN_INPUT) : -1]
+                    return _LEFT_OUT
                 current = current[part]
             return current
         if isinstance(value, dict):
-            return {key: resolve(item) for key, item in value.items()}
+            items = {key: resolve(item, f"{place}.{key}") for key, item in value.items()}
+            return {key: item for key, item in items.items() if item is not _LEFT_OUT}
         if isinstance(value, list):
-            return [resolve(item) for item in value]
+            items = [resolve(item, f"{place}[{index}]") for index, item in enumerate(value)]
+            return [item for item in items if item is not _LEFT_OUT]
         return value
 
-    return {key: resolve(value) for key, value in inputs.items()}
+    return resolve(inputs, "inputs")

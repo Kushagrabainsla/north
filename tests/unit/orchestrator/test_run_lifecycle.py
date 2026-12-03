@@ -90,7 +90,8 @@ steps:
 """
 
 
-async def test_a_step_missing_an_input_its_instructions_name_stops_before_it_runs(tmp_path: Path) -> None:
+async def test_a_step_missing_an_input_its_instructions_name_is_told_so_in_plain_words(tmp_path: Path) -> None:
+    # The step runs, and its model uses a default or asks (issue #130). It never gets the placeholder (M15).
     agent = FakeAgent()
     runner = FlowRunner(
         _users_flow(tmp_path, _ONE_STEP), FakeAgents(agent), _skills(tmp_path), FlowRunStore(tmp_path / "r.db")
@@ -98,9 +99,11 @@ async def test_a_step_missing_an_input_its_instructions_name_stops_before_it_run
 
     run = await runner.run("demo", trigger="test", test_mode=True)
 
-    assert run.status == "paused"
-    assert "${inputs.journal_path}" in run.error
-    assert agent.payloads == []
+    assert run.status == "completed"
+    prompt = agent.payloads[0].prompt
+    assert "${inputs.journal_path}" not in prompt
+    assert "Append \"day done\" to [no value was given for 'journal_path']." in prompt
+    assert "No value was given for: journal_path." in prompt
 
 
 async def test_a_steps_instructions_carry_the_inputs_given(tmp_path: Path) -> None:

@@ -237,4 +237,16 @@ def test_the_flow_guides_example_runs_the_skill_guides_example(tmp_path) -> None
     report = validate_flow_capabilities(flow, skill_registry=skills, tool_registry=ToolRegistry(auto_register=True))
 
     assert report.errors == ()
-    assert call["test_inputs"]
+    # The example is a scheduled flow, and a schedule gives a run no inputs. Each value is in the step.
+    # A value that is only in `test_inputs` is there for the test run and for no other run (issue #130).
+    assert "test_inputs" not in call
+    assert "${inputs." not in yaml.safe_dump(call["steps"])
+    assert all(step["inputs"] for step in call["steps"])
+
+
+def test_the_flow_guide_keeps_run_inputs_for_values_a_person_gives_each_run() -> None:
+    guide = _guide("authoring-a-north-flow")
+    assert "A saved choice (a folder, a list, a limit) is a literal value in the step's `inputs`" in guide
+    assert "`${inputs.x}` is only for a value that a person gives new for each run" in guide
+    assert "Pass `test_inputs` only for the `${inputs.x}` values that a person gives with each run" in guide
+    assert "in inputs, not in the steps" not in guide

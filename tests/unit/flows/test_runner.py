@@ -15,7 +15,7 @@ from flows.registry import FlowRegistry
 from flows.store import FlowRunStore
 from skills.registry import SkillRegistry
 from tools.models import ToolInput
-from tools.universal.flow_runner import FlowRunner
+from tools.universal.flow_runner import FlowRunner, _resolve_inputs
 from tools.universal.run_flow import RunFlowTool
 from utils.time import localnow
 
@@ -58,7 +58,89 @@ class ApprovingInteraction:
         return ApprovalDecision.APPROVED
 
 
-async def test_missing_runtime_input_pauses_before_approval_or_agent_work(tmp_path):
+# Issue #130: a run input with no value stopped the run before the model started. A schedule gives a
+# run no inputs, so a flow that kept its folder in `${inputs.folder}` passed its test and stopped each day.
+_ONE_RUN_INPUT = """name: demo
+description: One bounded review
+steps:
+  - name: first
+    skill: review-item
+    instructions: Review the item.
+    approval: before_step
+    inputs:
+      value: ${inputs.value}
+      limit: 5
+"""
+
+
+def _with_inputs(skills: SkillRegistry, schema: dict) -> SkillRegistry:
+    """*skills* with the review skill's input schema replaced by *schema*."""
+    skill = skills.get("review-item")
+    skills._skills[skill.name] = replace(skill, execution=replace(skill.execution, inputs=schema))
+    return skills
+
+
+async def test_a_run_input_with_no_value_does_not_stop_the_step(tmp_path):
+    agent = FakeAgent()
+    store = FlowRunStore(tmp_path / "runs.db")
+    runner = FlowRunner(
+        _flow(tmp_path, _ONE_RUN_INPUT), FakeAgents(agent), _skills(tmp_path), store, ApprovingInteraction()
+    )
+
+    run = await runner.run("demo", inputs={})
+
+    assert run.status == "completed"
+    prompt = agent.payloads[0].prompt
+    # The input is left out, and the model is told to use the skill's default or to ask.
+    assert 'Resolved inputs:\n{\n  "limit": 5\n}\n\n' in prompt
+    assert "No value was given for: value." in prompt
+    assert "state a default, use it" in prompt
+    assert "ask with ask_user" in prompt
+    assert "Do not invent a value." in prompt
+    assert "${inputs.value}" not in prompt
+
+
+async def test_a_required_input_with_no_value_does_not_stop_the_step(tmp_path):
+    skills = _with_inputs(
+        _skills(tmp_path),
+        {
+            "type": "object",
+            "properties": {"value": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["value", "limit"],
+            "additionalProperties": False,
+        },
+    )
+    agent = FakeAgent()
+    store = FlowRunStore(tmp_path / "runs.db")
+    runner = FlowRunner(_flow(tmp_path, _ONE_RUN_INPUT), FakeAgents(agent), skills, store, ApprovingInteraction())
+
+    run = await runner.run("demo", inputs={}, test_mode=True)
+
+    assert run.status == "completed"
+    assert "No value was given for: value." in agent.payloads[0].prompt
+
+
+async def test_a_step_with_every_value_is_told_nothing_about_missing_values(tmp_path):
+    agent = FakeAgent()
+    store = FlowRunStore(tmp_path / "runs.db")
+    runner = FlowRunner(
+        _flow(tmp_path, _ONE_RUN_INPUT), FakeAgents(agent), _skills(tmp_path), store, ApprovingInteraction()
+    )
+
+    await runner.run("demo", inputs={"value": "one item"}, test_mode=True)
+
+    assert "No value was given" not in agent.payloads[0].prompt
+    assert '"value": "one item"' in agent.payloads[0].prompt
+
+
+@pytest.mark.parametrize(
+    ("given", "problem"),
+    [
+        ({"limit": "five"}, "inputs.limit must be integer"),
+        ({"item": {"url": "https://example.com", "extra": 1}}, "inputs.item.extra is not declared"),
+    ],
+)
+async def test_a_wrong_value_still_stops_the_step_when_another_value_is_missing(tmp_path, given, problem):
     registry = _flow(
         tmp_path,
         """name: demo
@@ -66,27 +148,72 @@ description: One bounded review
 steps:
   - name: first
     skill: review-item
-    approval: before_step
     inputs:
       value: ${inputs.value}
+      limit: ${inputs.limit}
+      item: ${inputs.item}
 """,
     )
-    skills = _skills(tmp_path)
+    skills = _with_inputs(
+        _skills(tmp_path),
+        {
+            "type": "object",
+            "properties": {
+                "value": {"type": "string"},
+                "limit": {"type": "integer"},
+                "item": {"type": "object", "properties": {"url": {"type": "string"}}, "additionalProperties": False},
+            },
+            "required": ["value"],
+        },
+    )
     agent = FakeAgent()
+    runner = FlowRunner(registry, FakeAgents(agent), skills, FlowRunStore(tmp_path / "runs.db"))
 
-    class NoUnexpectedApproval:
-        async def request_approval_status(self, **kwargs):
-            raise AssertionError("input validation must happen before approval")
-
-    store = FlowRunStore(tmp_path / "runs.db")
-    runner = FlowRunner(registry, FakeAgents(agent), skills, store, NoUnexpectedApproval())
-
-    run = await runner.run("demo", inputs={})
+    run = await runner.run("demo", inputs=given, test_mode=True)
 
     assert run.status == "paused"
-    assert "inputs.value" in run.error
+    assert problem in run.error
+    assert "is required" not in run.error  # `value` has no value, and that is not the error
     assert agent.payloads == []
-    assert store.get(run.run_id).error == run.error
+
+
+@pytest.mark.parametrize(
+    "step_text",
+    [
+        "    inputs:\n      value: ${steps.earlier.result.value}\n",
+        "    instructions: Review ${steps.earlier.result.value}.\n",
+    ],
+)
+async def test_a_missing_output_of_an_earlier_step_still_stops_the_step(tmp_path, step_text):
+    head = "name: demo\ndescription: One bounded review\nsteps:\n  - name: first\n    skill: review-item\n"
+    registry = _flow(tmp_path, head + step_text)
+    agent = FakeAgent()
+    runner = FlowRunner(registry, FakeAgents(agent), _skills(tmp_path), FlowRunStore(tmp_path / "runs.db"))
+
+    run = await runner.run("demo", inputs={}, test_mode=True)
+
+    assert run.status == "paused"
+    assert "Missing input reference ${steps.earlier.result.value}" in run.error
+    assert agent.payloads == []
+
+
+def test_an_input_with_no_value_is_left_out_at_any_depth():
+    left_out: dict[str, str] = {}
+
+    resolved = _resolve_inputs(
+        {
+            "folder": "${inputs.folder}",
+            "filter": {"since": "${inputs.since}", "max": 5},
+            "sources": ["${inputs.feed}", "saved"],
+            "topic": "${inputs.topic}",
+        },
+        {"topic": "sleep"},
+        [],
+        left_out,
+    )
+
+    assert resolved == {"filter": {"max": 5}, "sources": ["saved"], "topic": "sleep"}
+    assert left_out == {"inputs.folder": "folder", "inputs.filter.since": "since", "inputs.sources[0]": "feed"}
 
 
 async def test_resolved_runtime_inputs_are_checked_against_the_skill_schema(tmp_path):
@@ -669,6 +796,28 @@ async def test_a_system_action_step_runs_the_registered_job_with_no_agent(tmp_pa
     assert run.status == "completed" and run.trigger == "schedule"
     assert run.outputs[0]["data"]["summary"] == "removed 3 stale rows"
     assert run.outputs[0]["agent"] == "system"
+
+
+async def test_a_system_action_with_a_run_input_that_has_no_value_still_stops(tmp_path):
+    # No model reads an action step's inputs, so nothing can use a default or ask (issue #130).
+    flow = _CLEANUP_FLOW + "    inputs:\n      message: ${inputs.message}\n"
+    store = FlowRunStore(tmp_path / "runs.db")
+    runner = FlowRunner(_builtin_flow(tmp_path, flow), FakeAgents(FakeAgent()), _skills(tmp_path), store)
+    calls = []
+
+    async def cleanup(inputs: dict) -> str:
+        calls.append(inputs)
+        return "done"
+
+    runner.register_action("task_context_cleanup", cleanup)
+
+    out = await RunFlowTool(runner).run_scheduled("demo", "job-1")
+
+    assert not out.success
+    run = store.get(out.data["run_id"])
+    assert run.status == "paused"
+    assert "Missing input reference ${inputs.message}" in run.error
+    assert calls == []
 
 
 async def test_a_system_action_that_is_not_registered_pauses_the_run_by_name(tmp_path):
