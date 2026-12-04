@@ -83,6 +83,18 @@ class UserInteraction:
         """Whether a card of *task_id* still waits for your answer, such as work handed over to you."""
         return any(card.task_id == task_id for card in self._store.pending())
 
+    def blocked_on_you(self, task_id: str) -> bool:
+        """Whether *task_id* waits in a card for your answer: a question it asked, or an approval it needs.
+
+        Work left for you does not count, and neither does a report of what stopped. Those cards
+        outlive their task, and the task does not wait in them.
+        """
+        return any(card.task_id == task_id and not card.outlives_task for card in self._store.pending())
+
+    def release(self, task_id: str) -> None:
+        """Close the cards *task_id* waited in. It ended, so an answer to them could do nothing."""
+        self._store.cancel_for_task(task_id)
+
     async def request_approval_status(
         self,
         *,
