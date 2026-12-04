@@ -13,7 +13,7 @@ from agents.models import AgentConfig, AgentDependencies, AgentPayload, AgentRes
 from context.repo_instructions import load_repo_instructions
 from context.repo_map import build_repo_map
 from context.repo_revision import repository_identity
-from inference.exceptions import is_model_unavailable_error
+from inference.exceptions import missing_resource
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
 from memory import LocalMemoryGateway, MemoryGateway
 from memory.memory_use import judge_later
@@ -134,9 +134,10 @@ class Agent(ABC):
                 raise
             except Exception as exc:
                 if store is not None:
-                    # No model could take the next step: the run's work stands, and the task, queued until a
-                    # model is back, continues it. Recorded as failed, it started over and forgot what it did.
-                    status = "paused" if is_model_unavailable_error(exc) else "failed"
+                    # A resource the next step needs is missing (a model, the network): the run's work stands,
+                    # and the task, queued until it is back, continues it. Recorded as failed, it started over
+                    # and forgot what it did.
+                    status = "paused" if missing_resource(exc) else "failed"
                     await store.finish_with_error(payload.run_id, status, str(exc))
                 raise
             finally:

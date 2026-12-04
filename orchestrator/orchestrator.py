@@ -942,30 +942,51 @@ class Orchestrator:
 
     async def _report_task_failure(self, task_id: str, task_start: float, error: Exception) -> None:
         error_type = classify_error(error)
-        if not missing_resource(error):
+        resource = missing_resource(error)
+        if not resource:
             logger.error("Task %s failed: %s", task_id, error, exc_info=True)
             await self._stream_manager.emit(task_id, "task_failed", {"error": str(error), "error_type": error_type})
             await self._record_task_failure(task_id, task_start, str(error), LedgerStatus.FAILED, error_type)
             await self._stream_manager.emit_done(task_id)
             return
+        # The failure came from outside north's run, so no run stopped at a step that it can continue.
+        await self._wait_for_resource(
+            task_id,
+            resource,
+            error,
+            error_type=error_type,
+            run_continues=False,
+            duration_ms=int((time.monotonic() - task_start) * 1000),
+        )
 
-        acted = await self._has_acted(task_id)
+    async def _wait_for_resource(
+        self,
+        task_id: str,
+        resource: str,
+        error: Exception,
+        *,
+        error_type: str,
+        run_continues: bool,
+        duration_ms: int | None = None,
+    ) -> None:
+        """The one path for a task that *resource* is missing for: it waits in the queue and runs again.
+
+        Every failure of a task comes here when `missing_resource` names a resource (issue #131).
+        *run_continues* says that north's run stopped at a step and continues there when the task
+        runs again (`Agent.run`). A task that acted and whose run does not continue would do it all
+        again, so it stops and says so. So does a task with no queue to wait in.
+        """
+        acted = not run_continues and await self._has_acted(task_id)
         if not acted and await self._queue_for_model_recovery(task_id, error):
             return
-
         reason = (
             f"{_MODEL_SCARCITY_MESSAGE}. This task had already acted, so north stopped rather than run it "
             "again and repeat what it did. Send it again if you want it re-run."
             if acted
             else f"{_MODEL_SCARCITY_MESSAGE}; no queue to wait in"
         )
-        logger.error("Task %s needs attention: %s: %s", task_id, reason, error)
-        await self._record_task_needs_attention(
-            task_id,
-            reason,
-            error_type=error_type,
-            duration_ms=int((time.monotonic() - task_start) * 1000),
-        )
+        logger.error("Task %s needs attention (%s is missing): %s: %s", task_id, resource, reason, error)
+        await self._record_task_needs_attention(task_id, reason, error_type=error_type, duration_ms=duration_ms)
 
     async def _has_acted(self, task_id: str) -> bool:
         """Whether *task_id* has begun to change something, so running it again could repeat that."""
@@ -1181,22 +1202,22 @@ class Orchestrator:
     async def _finish_task(self, task_id: str, *, failure: AgentFailure | None = None) -> None:
         """Write the terminal ledger entry and emit done events.
 
-        A model that was not available queues the task to run again; any other
-        failure ends it FAILED, with the reason.
+        A missing resource (a model, the network) queues the task to run again; any
+        other failure ends it FAILED, with the reason.
         """
         request = self._requests.get(task_id)
-        scarcity = failure is not None and failure.error_type == "model_unavailable"
-        if not scarcity and request is not None and self._inbox.take_unread(task_id):
+        waits_for = failure.waits_for if failure is not None else ""
+        if not waits_for and request is not None and self._inbox.take_unread(task_id):
             await self._answer_late_messages(task_id, request)
             return
-        if scarcity:
-            unavailable = RuntimeError(_MODEL_SCARCITY_MESSAGE)
-            if await self._queue_for_model_recovery(task_id, unavailable):
-                return
-            await self._record_task_needs_attention(
+        if failure is not None and waits_for:
+            # North's run is recorded as paused, and it continues at its step when the task runs again.
+            await self._wait_for_resource(
                 task_id,
-                f"{unavailable}; no queue to wait in",
-                error_type="model_unavailable",
+                waits_for,
+                RuntimeError(failure.reason),
+                error_type=failure.error_type or "model_unavailable",
+                run_continues=True,
             )
             return
         task_cost_usd = self._tracked_router.pop_task_cost(task_id) if self._tracked_router else 0.0
@@ -1302,7 +1323,7 @@ class Orchestrator:
                     error_type=error_type,
                 )
             )
-            return AgentFailure(str(exc), error_type)
+            return AgentFailure(str(exc), error_type, waits_for=missing_resource(exc))
         await self._handle_agent_result(task_id, self._agent, result, payload)
         return None
 

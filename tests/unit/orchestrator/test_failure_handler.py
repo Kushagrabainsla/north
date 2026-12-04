@@ -168,19 +168,52 @@ def test_classify_error_tags_model_pool_exhaustion_as_model_unavailable() -> Non
     assert classify_error(TimeoutError("slow")) == "timeout"
 
 
-def test_model_unavailable_is_non_retryable() -> None:
-    assert "model_unavailable" in _NON_RETRYABLE_ERROR_TYPES
+def test_a_tag_does_not_decide_what_waits() -> None:
+    """Issue #131: the one rule is `missing_resource`. The tag is a label for the ledger."""
+    assert frozenset({"config_error"}) == _NON_RETRYABLE_ERROR_TYPES
+
+
+def _missing() -> list[Exception]:
+    from inference.exceptions import (
+        AllModelsRateLimitedError,
+        ModelRateLimitedError,
+        PaymentRequiredError,
+        ProviderAuthError,
+        ProviderUnavailableError,
+        WaitingFor,
+    )
+
+    return [
+        AllModelsRateLimitedError("No completion models are available"),
+        PaymentRequiredError("claude", "anthropic"),
+        ProviderAuthError("the key was rejected"),
+        ModelRateLimitedError("claude", "anthropic"),
+        ProviderUnavailableError("502 from the provider"),
+        ConnectionError("network is unreachable"),
+        WaitingFor("an awake laptop", "The laptop is asleep."),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_handle_failure_does_not_retry_model_unavailable(tmp_path: Path) -> None:
-    """The dispatcher already walked the whole pool; re-running the agent just
-    hits the same wall, so a model-unavailable failure must not be retried."""
-    from inference.exceptions import AllModelsRateLimitedError
+@pytest.mark.parametrize("error", _missing(), ids=lambda error: type(error).__name__)
+async def test_a_missing_resource_is_not_tried_again_in_place(tmp_path: Path, error: Exception) -> None:
+    """The task waits in the queue for it, and its run continues where it stopped.
 
+    A new attempt here starts from the first step. A rate limit, a provider that was down and a
+    network error were tried 3 times in 6 seconds and then failed the task (issue #131).
+    """
     handler = _make_handler(tmp_path, max_retries=3, base_cooldown_seconds=0.0)
 
-    should_retry = await handler.handle_failure(
-        "t1", "reviewer", AllModelsRateLimitedError("No completion models are available")
-    )
-    assert should_retry is False, "model-unavailable must be terminal on the first attempt (no retry)"
+    assert await handler.handle_failure("t1", "north", error) is False
+    assert ("t1", "north") not in handler._retry_counts
+
+
+def test_each_error_that_means_no_model_has_the_same_tag() -> None:
+    from inference.exceptions import ModelRateLimitedError, ProviderAuthError, ProviderUnavailableError
+
+    for error in (
+        ModelRateLimitedError("claude", "anthropic"),
+        ProviderUnavailableError("502 from the provider"),
+        ProviderAuthError("the key was rejected"),
+    ):
+        assert classify_error(error) == "model_unavailable"

@@ -10,7 +10,7 @@ import pytest
 
 from approval.interaction import UserInteraction
 from approval.store import ApprovalStore
-from inference.exceptions import AllModelsRateLimitedError
+from inference.exceptions import AllModelsRateLimitedError, ModelRateLimitedError, ProviderUnavailableError
 from ledger import LedgerEntry, LedgerSource, LedgerStatus
 from orchestrator.models import TaskRequest
 from orchestrator.orchestrator import Orchestrator
@@ -131,11 +131,56 @@ async def test_north_failing_for_want_of_a_model_queues_the_task(running_task_st
 
     from orchestrator.model_scarcity import AgentFailure
 
-    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable"))
+    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable", waits_for="a model"))
 
     assert (await running_task_store.get("t1")).status == "queued"
     assert writes[-1].action == "task_queued"
     assert all(entry.action != "task_completed" for entry in writes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelRateLimitedError("claude", "anthropic"),
+        ProviderUnavailableError("502 from the provider"),
+        ConnectionError("network is unreachable"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_north_failing_for_any_missing_resource_queues_the_task(
+    running_task_store: RunningTaskStore, error: Exception
+) -> None:
+    """Issue #131: these failed the task after 3 tries, while the same error before north's run queued it."""
+    orch = _orch(running_task_store)
+    _record_writes(orch)
+    orch._heartbeat = AsyncMock()
+    req = TaskRequest(prompt="research it", source=LedgerSource.PROMPT)
+    await running_task_store.mark_running("t1", req)
+    orch._run_agent_with_retry = AsyncMock(side_effect=error)
+
+    await orch._run_north("t1", "research it", "/tmp", "", None)
+
+    assert (await running_task_store.get("t1")).status == "queued"
+    assert "task_failed" not in _emitted_events(orch)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_acted_waits_too_when_its_run_stopped_at_a_step(
+    running_task_store: RunningTaskStore,
+) -> None:
+    """Its run is paused and continues at that step, so nothing is done again."""
+    orch = _orch(running_task_store)
+    _record_writes(orch)
+    req = TaskRequest(prompt="send it", source=LedgerSource.PROMPT)
+    await running_task_store.mark_running("t1", req)
+    await running_task_store.mark_side_effect("t1")
+
+    from orchestrator.model_scarcity import AgentFailure
+
+    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable", waits_for="a model"))
+
+    assert (await running_task_store.get("t1")).status == "queued"
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from inference.exceptions import is_model_unavailable_error
+from inference.exceptions import A_MODEL, missing_resource
 
 if TYPE_CHECKING:
     from orchestrator.stream import EventStreamManager
@@ -17,9 +17,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Error types where a retry cannot succeed: the failure is deterministic
-# (missing prompt file, bad pool name) or the model pool is exhausted, so
-# retrying just burns time and cost.
-_NON_RETRYABLE_ERROR_TYPES = frozenset({"config_error", "model_unavailable"})
+# (missing prompt file, bad pool name), so retrying just burns time and cost.
+_NON_RETRYABLE_ERROR_TYPES = frozenset({"config_error"})
 
 
 def classify_error(exc: Exception) -> str:
@@ -29,8 +28,11 @@ def classify_error(exc: Exception) -> str:
     operators can filter and alert on specific failure categories without parsing
     free-form error strings.
 
+    A tag is a label for the ledger. It decides nothing: whether work waits or
+    fails is `inference.exceptions.missing_resource`, in every caller (issue #131).
+
     Categories (mutually exclusive, checked in priority order):
-      model_unavailable - the whole model pool is exhausted / quota dead
+      model_unavailable - no model could answer (`missing_resource` says "a model")
       rate_limit      - provider returned HTTP 429 or equivalent
       context_overflow - model context window exceeded
       timeout         - network or asyncio timeout
@@ -39,11 +41,9 @@ def classify_error(exc: Exception) -> str:
       config_error    - misconfigured agent (missing prompt, bad pool name)
       logic_error     - everything else (programming error, assertion, etc.)
     """
-    # Model scarcity first: the dispatcher exhausted the pool (or hit a dead
-    # quota). Walk the cause/context chain so a wrapped scarcity error - one
-    # re-raised inside OrchestratorError, NorthStarConflictError, etc. - is still
-    # recognised rather than falling through to logic_error.
-    if is_model_unavailable_error(exc):
+    # A missing model first, by the one rule. It walks the cause chain, so an error
+    # wrapped in OrchestratorError and the like is still recognised.
+    if missing_resource(exc) == A_MODEL:
         return "model_unavailable"
 
     msg = str(exc).lower()
@@ -118,7 +118,10 @@ class FailureHandler:
         attempt = self.increment_retry_count(task_id, agent_name)
 
         error_type = classify_error(exception)
-        retryable = error_type not in _NON_RETRYABLE_ERROR_TYPES
+        # A missing model or network is not tried again here. The task waits in the queue for it,
+        # and its run continues where it stopped: a new attempt would start from the first step.
+        resource = missing_resource(exception)
+        retryable = not resource and error_type not in _NON_RETRYABLE_ERROR_TYPES
 
         # Emit failure event
         if self._stream_manager:
@@ -134,6 +137,17 @@ class FailureHandler:
                     "will_retry": retryable and attempt < self.max_retries,
                 },
             )
+
+        if resource:
+            logger.warning(
+                "Agent '%s' stopped in task '%s' - %s is missing, so the task waits: %s",
+                agent_name,
+                task_id,
+                resource,
+                exception,
+            )
+            self.clear_retry_count(task_id, agent_name)
+            return False
 
         if not retryable:
             logger.error(

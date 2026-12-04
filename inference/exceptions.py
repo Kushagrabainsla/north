@@ -251,29 +251,20 @@ class TranscriptionError(InferenceError):
     """Audio transcription failed."""
 
 
-_MODEL_UNAVAILABLE_EXCEPTIONS = (AllModelsRateLimitedError, PaymentRequiredError, ProviderAuthError)
-
-
-def is_model_unavailable_error(exc: BaseException) -> bool:
-    """Recognize exhausted model access through ordinary exception wrapping."""
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, _MODEL_UNAVAILABLE_EXCEPTIONS):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
 # Resources whose absence freezes work rather than failing it (CODING_STYLE §13.5,
-# #34). They come back by themselves - a cooldown ends, a provider recovers, the
-# network returns - so work waiting on them resumes rather than dying.
+# #34). They come back - a cooldown ends, an account gets credit, a provider
+# recovers, the network returns - so work waiting on them resumes rather than dying.
 _WAITING_FOR_A_MODEL = (
-    *_MODEL_UNAVAILABLE_EXCEPTIONS,
+    AllModelsRateLimitedError,
+    PaymentRequiredError,
+    ProviderAuthError,
     ModelRateLimitedError,
     ProviderUnavailableError,
 )
+
+# What `missing_resource` names for the two resources it finds from an error's type.
+A_MODEL = "a model"
+THE_NETWORK = "the network"
 
 
 class WaitingFor(Exception):
@@ -297,19 +288,24 @@ _NETWORK_ERROR_NAMES = frozenset({"ConnectError", "ConnectTimeout", "NetworkErro
 def missing_resource(exc: BaseException) -> str:
     """What missing resource stopped this work ("a model", "the network"), or "" for a real failure.
 
-    Walks the cause chain like `is_model_unavailable_error`, so a wrapped error
-    is recognised. A pinned model the catalog does not know is not in here: that
-    is a setting to fix, not a resource that will come back.
+    The one rule for a failure, in all of north (issue #131): work whose resource is
+    missing waits and is tried again, and any other failure fails with its error. No
+    caller decides this by itself, from an error's class or its words: seven places
+    did, and they did not agree (`tests/unit/architecture/test_missing_resource.py`).
+
+    Walks the cause chain, so a wrapped error is recognised. A pinned model the
+    catalog does not know is not in here: that is a setting to fix, not a resource
+    that will come back.
     """
     current: BaseException | None = exc
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, _WAITING_FOR_A_MODEL):
-            return "a model"
+            return A_MODEL
         if isinstance(current, WaitingFor):
             return current.resource
         if isinstance(current, ConnectionError) or type(current).__name__ in _NETWORK_ERROR_NAMES:
-            return "the network"
+            return THE_NETWORK
         current = current.__cause__ or current.__context__
     return ""

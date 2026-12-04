@@ -45,7 +45,7 @@ from approval.interaction import CardEvent
 from approval.models import SECRET_SAVED, Card, CardField, CardFieldType, CardType, DecidedBy
 from config import secret_store
 from inference.cache_stats import CacheWasteTracker
-from inference.exceptions import AllModelsRateLimitedError, ContextTooLargeError, is_model_unavailable_error
+from inference.exceptions import A_MODEL, AllModelsRateLimitedError, ContextTooLargeError, missing_resource
 from inference.models import ToolCall, ToolCallRequest, ToolCallResponse
 from tools._path import handoff_dir_for, personal_dir
 from tools.base import Tool
@@ -531,7 +531,10 @@ class AgenticLLMAgent(LLMAgent):
         try:
             return await self._execute_call(call, payload, tool_map)
         except Exception as exc:
-            if is_model_unavailable_error(exc):
+            # No model could answer for one of north's own calls (a question, an approval): the task waits
+            # for one, as for its own model call. A connection error is the call's result: one site that
+            # is down is not north's network. A tool's own failure never comes here (`_call_tool`).
+            if missing_resource(exc) == A_MODEL:
                 raise
             logger.warning("Tool call '%s' raised: %s", call.name, exc, exc_info=True)
             return _failed_call(call, exc)
