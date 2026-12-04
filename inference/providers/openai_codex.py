@@ -24,6 +24,7 @@ from inference.exceptions import (
     ProviderAuthError,
     ProviderUnavailableError,
     TranscriptionError,
+    error_for_status,
 )
 from inference.models import (
     CompletionRequest,
@@ -532,7 +533,9 @@ class OpenAICodexProvider:
         if response.status_code in {502, 503, 504}:
             raise ProviderUnavailableError(f"OpenAI Codex returned {response.status_code}")
         if response.status_code >= 400:
-            raise InferenceError(f"OpenAI Codex returned {response.status_code}: {response.text[:200]}")
+            raise error_for_status(
+                f"OpenAI Codex returned {response.status_code}: {response.text[:200]}", response.status_code
+            )
 
     async def complete(self, model_id: str, request: CompletionRequest) -> CompletionResponse:
         content: list[dict] = [{"type": "input_text", "text": request.prompt}]

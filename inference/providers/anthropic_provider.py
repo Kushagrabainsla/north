@@ -38,6 +38,7 @@ from inference.exceptions import (
     ProviderAuthError,
     ProviderUnavailableError,
     TranscriptionError,
+    error_for_status,
 )
 from inference.models import (
     CompletionRequest,
@@ -492,7 +493,9 @@ def _reraise_as_north_error(exc: Exception, model_id: str, provider_name: str) -
             raise ProviderUnavailableError(
                 f"{provider_name} returned {exc.status_code} - gateway/server outage"
             ) from exc
-        raise InferenceError(f"{provider_name} returned {exc.status_code} for {model_id}: {str(exc)[:200]}") from exc
+        raise error_for_status(
+            f"{provider_name} returned {exc.status_code} for {model_id}: {str(exc)[:200]}", exc.status_code
+        ) from exc
     if isinstance(exc, anthropic.APIConnectionError):
         raise ProviderUnavailableError(f"Connection to {provider_name} failed: {exc}") from exc
     raise InferenceError(f"{provider_name} request failed for {model_id}: {exc}") from exc
