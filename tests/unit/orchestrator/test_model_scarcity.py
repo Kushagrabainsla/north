@@ -67,7 +67,7 @@ def test_agent_failure_carries_its_reason_and_kind():
 async def test_finish_task_scarcity_without_a_durable_queue_needs_attention():
     orch = _orch()
     writes = _record_writes(orch)
-    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable"))
+    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable", waits_for="a model"))
     assert writes[-1].action == "task_needs_attention"
     assert writes[-1].error_type == "model_unavailable"
     assert "task_needs_attention" in _emitted_events(orch)
@@ -127,6 +127,50 @@ async def test_run_agent_tags_real_exhaustion_as_model_unavailable():
     failure = await orch._run_agent("t1", "review it", "/tmp", "", "standard", None)
     assert failure is not None
     assert failure.error_type == "model_unavailable"
+    assert failure.waits_for == "a model"
+
+
+@pytest.mark.asyncio
+async def test_run_agent_says_what_resource_a_failure_waits_for():
+    """Issue #131: the task waits for what `missing_resource` names, whatever the tag of the error."""
+    orch = _orch()
+    _record_writes(orch)
+    orch._heartbeat = AsyncMock()
+
+    async def boom(agent, payload):
+        raise ConnectionError("network is unreachable")
+
+    orch._run_agent_with_retry = boom
+    failure = await orch._run_agent("t1", "review it", "/tmp", "", "standard", None)
+
+    assert failure.waits_for == "the network"
+    assert failure.error_type == "network"
+
+
+@pytest.mark.asyncio
+async def test_run_agent_gives_a_real_failure_nothing_to_wait_for():
+    orch = _orch()
+    _record_writes(orch)
+    orch._heartbeat = AsyncMock()
+
+    async def boom(agent, payload):
+        raise ValueError("a bug")
+
+    orch._run_agent_with_retry = boom
+    failure = await orch._run_agent("t1", "review it", "/tmp", "", "standard", None)
+
+    assert failure.waits_for == ""
+
+
+@pytest.mark.asyncio
+async def test_a_tag_alone_does_not_make_a_task_wait():
+    """The tag is a label for the ledger. Only the missing resource of the failure makes a task wait."""
+    orch = _orch()
+    writes = _record_writes(orch)
+
+    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable"))
+
+    assert writes[-1].action == "task_failed"
 
 
 @pytest.mark.asyncio
@@ -135,7 +179,7 @@ async def test_a_task_waiting_for_a_model_streams_no_failure_note():
     orch = _orch()
     _record_writes(orch)
 
-    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable"))
+    await orch._finish_task("t1", failure=AgentFailure("no model", "model_unavailable", waits_for="a model"))
 
     assert "token" not in _emitted_events(orch)
     assert "task_failed" not in _emitted_events(orch)

@@ -419,6 +419,68 @@ async def test_a_flow_steps_change_goes_to_the_approval_layer(
     tool.approvals.decide.assert_awaited_once()
 
 
+async def _north_call_that_raises(tmp_path: Path, error: Exception):
+    """One of north's own calls (ask_user, request_approval) fails with *error* inside the agent loop."""
+    agent = _load_agent("north", tmp_path)
+    agent._execute_call = AsyncMock(side_effect=error)
+    return await agent._safe_execute_call(
+        ToolCall(name="ask_user", call_id="c1", params={}), AgentPayload(task_id="t-raises", prompt="do it"), {}
+    )
+
+
+async def test_a_call_that_no_model_could_answer_for_stops_the_run_to_wait(tmp_path: Path) -> None:
+    """Issue #131: every error that means "no model" is the same here, not only three of the five."""
+    from inference.exceptions import (
+        AllModelsRateLimitedError,
+        ModelRateLimitedError,
+        PaymentRequiredError,
+        ProviderAuthError,
+        ProviderUnavailableError,
+    )
+
+    for error in (
+        AllModelsRateLimitedError("No model could serve north"),
+        PaymentRequiredError("claude", "anthropic"),
+        ProviderAuthError("the key was rejected"),
+        ModelRateLimitedError("claude", "anthropic"),
+        ProviderUnavailableError("502 from the provider"),
+    ):
+        with pytest.raises(type(error)):
+            await _north_call_that_raises(tmp_path, error)
+
+
+async def test_a_connection_error_in_a_call_is_its_result_not_a_wait(tmp_path: Path) -> None:
+    """One site that is down is not north's network: the model reads the failure and continues."""
+    _call, result, success, _images = await _north_call_that_raises(tmp_path, ConnectionError("example.com refused"))
+
+    assert success is False
+    assert "example.com refused" in result
+
+
+async def test_a_tool_that_gets_no_model_for_its_own_work_gives_the_model_a_failed_result(tmp_path: Path) -> None:
+    """The task's own model answers, so the task is not stopped: the model reads why the tool failed."""
+    from inference.exceptions import AllModelsRateLimitedError
+
+    class NeedsItsOwnModel(Tool):
+        name = "describe_page"
+        description = "Reads a page with a second model."
+
+        async def run(self, input: ToolInput) -> ToolOutput:
+            raise AllModelsRateLimitedError("No model could serve browser_describe")
+
+    tool = NeedsItsOwnModel()
+    agent = _load_agent("north", tmp_path)
+
+    _call, result, success, _images = await agent._safe_execute_call(
+        ToolCall(name=tool.name, call_id="c1", params={}),
+        AgentPayload(task_id="t-tool", prompt="do it"),
+        {tool.name: tool},
+    )
+
+    assert success is False
+    assert "No model could serve browser_describe" in result
+
+
 async def test_quick_profile_escalates_after_tool_failure(tmp_path: Path) -> None:
     class RecordingStream:
         def __init__(self) -> None:

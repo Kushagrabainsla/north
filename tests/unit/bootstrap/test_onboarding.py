@@ -673,13 +673,25 @@ def test_user_identity_boosts_user_named_resumes() -> None:
     assert rank_user_file < rank_generic
 
 
-async def test_bootstrap_pauses_without_marker_on_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """When models fail or are rate-limited, bootstrap must NOT mark done."""
-    from inference.exceptions import AllModelsRateLimitedError
+@pytest.mark.parametrize("kind", ["all models limited", "provider down", "no network"])
+async def test_bootstrap_pauses_without_marker_on_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    """When a model or the network is missing, bootstrap must NOT mark done (issue #131: each resource)."""
+    from inference.exceptions import AllModelsRateLimitedError, ProviderUnavailableError
+
+    error = {
+        "all models limited": AllModelsRateLimitedError("All models busy"),
+        "provider down": ProviderUnavailableError("502 from the provider"),
+        "no network": ConnectionError("network is unreachable"),
+    }[kind]
 
     class _RateLimitedRouter(_FakeRouter):
         async def complete(self, request: CompletionRequest) -> CompletionResponse:
-            raise AllModelsRateLimitedError("All models busy")
+            raise error
+
+    # The waits between tries are not what this test checks: with them it took 21 s.
+    monkeypatch.setattr("bootstrap.onboarding._RETRY_BACKOFF_SECONDS", 0.0)
 
     home = tmp_path / "home"
     (home / "Documents").mkdir(parents=True)

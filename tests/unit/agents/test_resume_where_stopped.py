@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from agents.models import AgentConfig, AgentDependencies, AgentPayload
-from inference.exceptions import AllModelsRateLimitedError
+from inference.exceptions import AllModelsRateLimitedError, ModelRateLimitedError, ProviderUnavailableError
 from inference.models import ToolCall, ToolCallResponse
 from memory import FileContextStore
 from orchestrator.agent_runs import AgentRunStore
@@ -114,19 +114,39 @@ async def test_a_new_task_or_another_step_starts_afresh(tmp_path: Path) -> None:
 class _RateLimitedOnce(_Model):
     """After the first read no model can serve, once; the task is queued and run again."""
 
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__()
+        self._error = error or AllModelsRateLimitedError(
+            "No model could serve north - 1 model is rate limited", retry_after=None
+        )
+
     async def complete_with_tools(self, request, token_callback=None):
         results = [m for m in request.messages if m.get("role") == "tool"]
         if len(results) == 1 and self.stalled:
             self.stalled = False
-            raise AllModelsRateLimitedError("No model could serve north - 1 model is rate limited", retry_after=None)
+            raise self._error
         return await super().complete_with_tools(request, token_callback)
 
 
-async def test_a_run_no_model_could_serve_is_continued_not_started_over(tmp_path: Path) -> None:
-    """Real run: a rate limit after the coding agent's edit started north over, and its report was wrong."""
-    model, runs, notes = _RateLimitedOnce(), AgentRunStore(tmp_path / "tasks.db"), _ReadsNotes()
+@pytest.mark.parametrize(
+    "error",
+    [
+        AllModelsRateLimitedError("No model could serve north - 1 model is rate limited", retry_after=None),
+        ProviderUnavailableError("502 from the provider"),
+        ModelRateLimitedError("claude", "anthropic"),
+        ConnectionError("network is unreachable"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_run_no_model_could_serve_is_continued_not_started_over(tmp_path: Path, error: Exception) -> None:
+    """Real run: a rate limit after the coding agent's edit started north over, and its report was wrong.
+
+    Issue #131: each missing resource pauses the run. Three of these four recorded it as failed, so
+    the task that ran again started from the first step.
+    """
+    model, runs, notes = _RateLimitedOnce(error), AgentRunStore(tmp_path / "tasks.db"), _ReadsNotes()
     model.stalled = True
-    with pytest.raises(AllModelsRateLimitedError):
+    with pytest.raises(type(error)):
         await _agent(tmp_path, model, runs, notes).run(AgentPayload(task_id="t1", prompt=PROMPT))
 
     result = await asyncio.wait_for(

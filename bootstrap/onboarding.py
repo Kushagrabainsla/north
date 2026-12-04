@@ -29,7 +29,7 @@ from bootstrap.schema import (
 )
 from bootstrap.survey import SurveyedFile, survey_files
 from inference.base import InferenceRouter
-from inference.exceptions import AllModelsRateLimitedError
+from inference.exceptions import missing_resource
 from inference.models import CompletionRequest
 from memory.base import ContextStore
 from memory.facts import FactStore
@@ -624,9 +624,9 @@ async def _extract_unified(
     )
     try:
         resp = await router.complete(req)
-    except AllModelsRateLimitedError:
-        raise
     except Exception as exc:
+        if missing_resource(exc):
+            raise
         logger.warning("bootstrap: completion failed for %s — %r", path.name, exc)
         return [], ""
 
@@ -910,24 +910,27 @@ async def _extract_with_retries(
 ) -> tuple[list[dict], str] | None:
     """Facts and profile text for one file, or None when no model would answer.
 
-    A model that is merely rate-limited is worth waiting for; anything else is a
-    file north cannot read, which is an empty result rather than a paused run.
+    A missing model or network is worth waiting for (`missing_resource`, the one rule);
+    anything else is a file north cannot read, which is an empty result rather than a
+    paused run.
     """
     for attempt in range(_MAX_FILE_RETRIES):
         try:
             return await _extract_unified(path, inference_router, content=content)
-        except AllModelsRateLimitedError as e:
+        except Exception as e:
+            resource = missing_resource(e)
+            if not resource:
+                logger.warning("bootstrap: failed to extract from %s", path, exc_info=True)
+                return [], ""
             logger.warning(
-                "bootstrap: rate limited extracting %s (attempt %d/%d): %s",
+                "bootstrap: %s is missing for %s (attempt %d/%d): %s",
+                resource,
                 path,
                 attempt + 1,
                 _MAX_FILE_RETRIES,
                 e,
             )
             await asyncio.sleep(min(_RETRY_BACKOFF_SECONDS * (2**attempt), _MAX_RETRY_BACKOFF_SECONDS))
-        except Exception:
-            logger.warning("bootstrap: failed to extract from %s", path, exc_info=True)
-            return [], ""
     return None
 
 
