@@ -9,7 +9,6 @@ import asyncio
 import datetime
 import logging
 import os
-import re
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -32,7 +31,6 @@ from approval.callback_server import app as callback_app
 from approval.decider import MemoryDecider
 from approval.effects import EffectLog
 from approval.interaction import UserInteraction
-from approval.model_wait import ModelWait
 from approval.policy import ApprovalPolicy
 from approval.rejections import RejectionLog
 from approval.store import ApprovalStore
@@ -586,39 +584,16 @@ async def _resume_waiting_flows_loop(flow_runner: FlowRunner, poll_seconds: floa
             logger.warning("Could not resume waiting flow runs", exc_info=True)
 
 
-_KEY_REFUSED_RE = re.compile(r"\b40[13]\b")
 _OLD_STOPPED_RUN = datetime.timedelta(days=14)
 
 
-async def _say_which_keys_are_rejected(router, interaction: UserInteraction | None, told: set[str]) -> None:
-    """Tell the user, once, about a provider that refused its key; a log line reaches nobody."""
-    if interaction is None:
-        return
-    rejected = {name for name, why in router.provider_errors.items() if _KEY_REFUSED_RE.search(why)}
-    for name in sorted(rejected):
-        await interaction.deliver(
-            source="inference",
-            title=f"{name} refused its key",
-            message=f"North could not use {name}: {router.provider_errors[name]}. Check its key in Settings.",
-            key=f"provider-key:{name}",
-        )
-    for name in told - rejected:
-        interaction.clear_notice(f"provider-key:{name}")
-    told.clear()
-    told.update(rejected)
-
-
-async def _pool_refresh_loop(
-    deps, orchestrator: Orchestrator | None = None, interaction: UserInteraction | None = None
-) -> None:
+async def _pool_refresh_loop(deps, orchestrator: Orchestrator | None = None) -> None:
     interval = settings.inference_pool_refresh_interval_seconds
-    told: set[str] = set()
     while True:
         await asyncio.sleep(interval)
         try:
             await deps.inference_router.refresh_catalog()
             logger.info("Inference pool refreshed successfully")
-            await _say_which_keys_are_rejected(deps.inference_router, interaction, told)
             if orchestrator is not None:
                 orchestrator.notify_model_recovery()
         except Exception:
@@ -876,7 +851,7 @@ def _launch_background_tasks(
         asyncio.create_task(_guarded(callback_server.serve(), "callback_server"), name="callback_server"),
         loops.start(
             "pool_refresh",
-            lambda: _pool_refresh_loop(deps, orchestrator, approvals.interaction if approvals is not None else None),
+            lambda: _pool_refresh_loop(deps, orchestrator),
         ),
         *(
             [loops.start("flow_resume", lambda: _resume_waiting_flows_loop(flow_runner))]
@@ -1023,9 +998,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The one decision point every tool, agent and the orchestrator share.
     # Reads the mode at decision time, so a runtime change via the settings
     # API takes effect immediately - no restart.
-    # Where a request waits when no model could answer for Autonomous, and the one notice that says why (#131).
-    model_wait = ModelWait(deps.notice_store)
-    model_wait.forget_old_notice()
     approval_policy = ApprovalPolicy(
         mode_provider=lambda: deps.north_settings.autonomy,
         unattended=UnattendedPolicy.from_settings(settings, store=unattended_rules),
@@ -1034,7 +1006,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Which runs are chats, and what you said in them: the decider reads your messages,
         # and a no in a chat is a card you can overrule (issue #82, item 1).
         sessions=ConversationStore(settings.north_home / "web.db").session_of,
-        model_wait=model_wait,
     )
     # The approval layer: the one object every tool, flow, agent and the
     # orchestrator asks through.

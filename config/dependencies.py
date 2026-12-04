@@ -294,6 +294,7 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
     from memory.use_store import MemoryUseStore
     from orchestrator.agent_runs import AgentRunStore
     from orchestrator.plan_store import PlanStore
+    from orchestrator.provider_messages import ProviderMessages
     from orchestrator.running_tasks import RunningTaskStore
     from orchestrator.stream import EventStreamManager
     from tools.confidence import ConfidenceTracker
@@ -369,6 +370,8 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
         await stream_manager.emit(task_id, "model", {"model": model_id})
 
     base_router.set_model_sink(announce_model)
+    notice_store = NoticeStore(settings.north_home / "notices.db")
+    base_router.set_provider_watch(ProviderMessages(notice_store))
     # What runs after a card is decided. Empty until something registers
     # against a card source, so a guard-rail card is unaffected.
     card_continuations = CardContinuations()
@@ -382,7 +385,7 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
         cost_tracker=cost_tracker,
         stream_manager=stream_manager,
         approval_store=ApprovalStore(settings.north_home / "approvals.db", continuations=card_continuations),
-        notice_store=NoticeStore(settings.north_home / "notices.db"),
+        notice_store=notice_store,
         card_continuations=card_continuations,
         cron_store=UserCronStore(settings.north_home / "jobs.db"),
         confidence_tracker=confidence_tracker,

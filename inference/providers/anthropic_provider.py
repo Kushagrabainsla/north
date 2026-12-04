@@ -494,7 +494,7 @@ def _reraise_as_north_error(exc: Exception, model_id: str, provider_name: str) -
                 f"{provider_name} returned {exc.status_code} - gateway/server outage"
             ) from exc
         raise error_for_status(
-            f"{provider_name} returned {exc.status_code} for {model_id}: {str(exc)[:200]}", exc.status_code
+            f"{provider_name} returned {exc.status_code} for {model_id}: {str(exc)[:200]}", exc.status_code, exc.body
         ) from exc
     if isinstance(exc, anthropic.APIConnectionError):
         raise ProviderUnavailableError(f"Connection to {provider_name} failed: {exc}") from exc

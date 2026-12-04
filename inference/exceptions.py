@@ -128,15 +128,16 @@ class RequestRejectedError(InferenceError):
     it is well, and the request is at fault and fails with this error.
     """
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(self, message: str, *, status_code: int | None = None, body: dict | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.body = body
 
 
-def error_for_status(message: str, status_code: int) -> InferenceError:
-    """The error for an HTTP status that no more specific error covers."""
+def error_for_status(message: str, status_code: int, body: object = None) -> InferenceError:
+    """The error for an HTTP status that no more specific error covers. *body* is the provider's reply."""
     if status_code in _REJECTED_STATUSES:
-        return RequestRejectedError(message, status_code=status_code)
+        return RequestRejectedError(message, status_code=status_code, body=body if isinstance(body, dict) else None)
     return InferenceError(message)
 
 

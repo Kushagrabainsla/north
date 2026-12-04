@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
+from inference.base import ProviderWatch
 from inference.decisions import EXHAUSTED, FAILED, SUCCESS, DecisionLog, RoutingDecision
 from inference.exceptions import (
     AllModelsRateLimitedError,
@@ -32,7 +33,7 @@ from inference.failure import Failure, OutageCorroboration, Scope, classify, inv
 from inference.model_policy import model_matches
 from inference.models import CompletionRequest
 from inference.routing.availability import AvailabilityView
-from inference.routing.chain import Attempt, Candidate, ChainWalk, Requirements, context_of, narrow
+from inference.routing.chain import Attempt, Candidate, ChainWalk, Requirements, context_of, narrow, why_no_answer
 from inference.routing.parts import PartProfile, kind_of, profile_for, with_power
 
 logger = logging.getLogger(__name__)
@@ -101,10 +102,14 @@ class ChainRouter:
         # effect on the next call rather than the next restart.
         self._pinned = pinned
         self._power = power
+        self._watch: ProviderWatch | None = None
 
     @property
     def catalog(self) -> FactsCatalog:
         return self._catalog
+
+    def set_provider_watch(self, watch: ProviderWatch | None) -> None:
+        self._watch = watch
 
     def set_profiles(self, profiles: dict[str, PartProfile]) -> None:
         self._profiles = profiles
@@ -247,10 +252,12 @@ class ChainRouter:
         """
         waited = 0.0
         checked = False
+        walks: list[ChainWalk] = []
         for walked in range(1, _MAX_WALKS + 1):
             result, walk, profile = await self._walk(component, requirements, call_fn, is_valid, capability, task_id)
             if result is not _NO_RESULT:
                 return result
+            walks.append(walk)
             rejection = None if checked else walk.rejection()
             if rejection is not None and rejection.error is not None:
                 checked = True
@@ -266,6 +273,9 @@ class ChainRouter:
             await asyncio.sleep(pause)
             waited += pause
 
+        if self._watch is not None:
+            for provider, why in why_no_answer(walks).items():
+                self._watch.cannot_answer(provider, why)
         raise AllModelsRateLimitedError(
             f"No model could serve {profile.part} - {walk.exhaustion_summary(requirements)}",
             retry_after=walk.soonest_retry(),
@@ -395,6 +405,8 @@ class ChainRouter:
         was_restricted = self._availability.entitlements.entitlement_of(attempt.endpoint) is not Entitlement.UNKNOWN
         self._availability.record_success(attempt.endpoint, capability)
         self._corroboration.clear(attempt.provider)
+        if self._watch is not None:
+            self._watch.answers(attempt.provider)
         if was_restricted:
             # Only the tier that just answered is cleared. A free model working
             # says nothing about whether the paid tier has been funded.

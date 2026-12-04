@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from config.strategy import NorthSettings
-from inference.base import InferenceRouter
+from inference.base import InferenceRouter, ProviderWatch
 from inference.capability import ModelCapability, ModelInfo
 from inference.constants import (
     _DEFAULT_MODEL_CONFIDENCE,
@@ -163,6 +164,8 @@ _WAIT_GRACE_SECONDS = 0.5
 # At most this many passes over the candidates for one call, as in the chain router.
 _MAX_WALKS = 8
 _ERROR_REASON_CHARS = 160
+# A catalog refresh that the provider refused for its key, not one that the network stopped.
+_KEY_REFUSED_RE = re.compile(r"\b40[13]\b")
 
 
 @dataclass(frozen=True)
@@ -202,6 +205,8 @@ class ModelDispatcher(InferenceRouter):
         # Told which model a tool-call completion is about to run on, with its task, so a
         # live view can name the model while the call runs rather than once it returns.
         self._model_sink: ModelSink | None = None
+        # Told when a provider cannot answer and when it answers again.
+        self._provider_watch: ProviderWatch | None = None
         # (provider_name, model_id) → (ModelInfo, Provider)
         self._registry: dict[tuple[str, str], tuple[ModelInfo, Provider]] = {}
         self._cooldowns = CooldownStore(cooldowns_path)
@@ -520,6 +525,21 @@ class ModelDispatcher(InferenceRouter):
             task_id=request.task_id,
         )
 
+    def set_provider_watch(self, watch: ProviderWatch | None) -> None:
+        """Set who is told that a provider cannot answer, and that it answers again."""
+        self._provider_watch = watch
+        if self._chain_router is not None:
+            self._chain_router.set_provider_watch(watch)
+
+    def _note_refresh(self, provider: str, why: str, *, refused: bool) -> None:
+        """Tell the watch about a catalog refresh, when it says something about the provider's key."""
+        if self._provider_watch is None or not _KEY_REFUSED_RE.search(why):
+            return
+        if refused:
+            self._provider_watch.cannot_answer(provider, f"{why}. Check its key in Settings.")
+        else:
+            self._provider_watch.answers(provider)
+
     def set_model_sink(self, sink: ModelSink | None) -> None:
         """Set who is told the model each tool-call completion runs on, before it runs."""
         self._model_sink = sink
@@ -687,11 +707,6 @@ class ModelDispatcher(InferenceRouter):
             if hasattr(provider, "aclose"):
                 await provider.aclose()
 
-    @property
-    def provider_errors(self) -> dict[str, str]:
-        """Each provider whose last catalog refresh failed, and why."""
-        return dict(self._provider_errors)
-
     async def refresh_catalog(self) -> None:
         """Concurrently fetch model lists from all providers and atomically rebuild registry."""
         results = await asyncio.gather(
@@ -707,8 +722,10 @@ class ModelDispatcher(InferenceRouter):
                         res,
                     )
                 self._provider_errors[provider.name] = str(res) or type(res).__name__
-            elif self._provider_errors.pop(provider.name, None) is not None:
+                self._note_refresh(provider.name, self._provider_errors[provider.name], refused=True)
+            elif (was := self._provider_errors.pop(provider.name, None)) is not None:
                 logger.info("Pool refresh recovered for provider %s", provider.name)
+                self._note_refresh(provider.name, was, refused=False)
         self._build_registry()
         # The first refresh has now finished, whether or not any provider
         # answered. An empty catalogue from here on is a real fault, not a
@@ -762,6 +779,10 @@ class ModelDispatcher(InferenceRouter):
                             pass
                 except Exception:
                     logger.warning("Failed to close provider %s on rebuild", provider.name, exc_info=True)
+        if self._provider_watch is not None:
+            # A provider you removed, or gave a new key: what the old one proved is over.
+            for provider in self._providers:
+                self._provider_watch.answers(provider.name)
         self._providers = providers
         self._provider_errors.clear()  # what the old keys' refreshes found says nothing about the new ones
         self._build_registry()

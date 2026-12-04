@@ -1205,8 +1205,9 @@ and follows the Approvals row of the Models panel. When it cannot decide (an
 error, an unreadable reply, an abstention) the card waits for you: the one case
 autonomous asks. When no model could answer at all (no credit, a provider that is
 down, no network), that is a fault and not a question for you. The request waits in
-the approval layer, north asks the model again each minute, and one notice on the
-dashboard says why (`approval/model_wait.py`, issue #131). The request is ruled on
+the approval layer, north asks the model again each minute, and the message of
+the provider on the dashboard says why (`approval/model_wait.py`,
+`orchestrator/provider_messages.py`, issue #131). The request is ruled on
 again under the mode of that moment, so a change to Ask or Safe puts the card to
 you. Prepared work (tier 4) skips tiers 5 and 6 and goes straight to it,
 because neither reads the fields.
