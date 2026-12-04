@@ -10,6 +10,8 @@ These are the user's own messages, oldest first. When one of them asks for this 
 
 {memory}
 
+An item whose id starts with D is a decision or an answer the user gave before, with its day. Use one only when it is about the same thing as this request, not when it only looks like it. When two of them disagree, the later one counts.
+
 ## The request
 
 Kind: {kind}

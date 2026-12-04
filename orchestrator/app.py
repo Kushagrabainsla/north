@@ -1006,7 +1006,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _attach_embedding_index(deps)
 
     _step("building tool registry")
-    approval_memory = ApprovalMemory(settings.north_home / "approval_memory.db")
+    flow_runs = FlowRunStore(settings.north_home / "flow_runs.db")
+    # Your decisions are compared with a request by meaning, and each is stored with the flow that asked (#133).
+    approval_memory = ApprovalMemory(
+        settings.north_home / "approval_memory.db",
+        embed_fn=deps.embed_fn,
+        embedding_model=deps.embedding_model,
+        flow_of=flow_runs.flow_of,
+    )
     # The safe-action list, in the same database as the learned decisions: both
     # answer "what may north do without asking me", and it saves a 16th SQLite
     # file in ~/.north. Shipped rules are seeded here on first run.
@@ -1041,7 +1048,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # What you said no to, per task, so the "no" holds for the rest of it.
         rejections=RejectionLog(settings.north_home / "approval_memory.db"),
         # Which flow a task is a step of, so a send is checked against the flow's earlier runs (#82, item 4).
-        flow_of=FlowRunStore(settings.north_home / "flow_runs.db").flow_of,
+        flow_of=flow_runs.flow_of,
     )
     _step("loading skills")
     skill_registry, skill_selector = _build_skills(deps)

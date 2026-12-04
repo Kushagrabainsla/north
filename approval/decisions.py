@@ -30,13 +30,26 @@ CREATE TABLE IF NOT EXISTS decisions (
     title         TEXT NOT NULL DEFAULT '',
     summary       TEXT NOT NULL DEFAULT '',
     edited_fields TEXT NOT NULL DEFAULT '[]',
-    decided_at    TEXT NOT NULL
+    decided_at    TEXT NOT NULL,
+    flow          TEXT NOT NULL DEFAULT ''
 )
 """
 _DECISIONS_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_decisions_fingerprint ON decisions(fingerprint)",
     "CREATE INDEX IF NOT EXISTS idx_decisions_card_source ON decisions(card_source, decision)",
 )
+# Columns added after the table was first made. ``flow`` is the flow whose run asked
+# ('' for a chat or other work): an answer read later says where it came from (#133).
+_ADDED_COLUMNS = {"flow": "TEXT NOT NULL DEFAULT ''"}
+# The vector of each decision's text, kept by the hash of that text: what
+# `ApprovalMemory.matching` ranks by. Derived data, cleared when the embedding model changes.
+DECISION_VECTORS = "decision_vectors"
+_VECTORS_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {DECISION_VECTORS} (
+    text_hash TEXT PRIMARY KEY,
+    embedding TEXT NOT NULL
+)
+"""
 
 
 def ensure_decisions_table(conn: Any) -> None:
@@ -49,6 +62,11 @@ def ensure_decisions_table(conn: Any) -> None:
     conn.execute(_DECISIONS_SCHEMA)
     for index in _DECISIONS_INDEXES:
         conn.execute(index)
+    present = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
+    for column, declaration in _ADDED_COLUMNS.items():
+        if column not in present:
+            conn.execute(f"ALTER TABLE decisions ADD COLUMN {column} {declaration}")
+    conn.execute(_VECTORS_SCHEMA)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "approval_decisions" in tables:
         conn.execute(

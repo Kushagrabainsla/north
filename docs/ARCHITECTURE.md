@@ -1194,9 +1194,12 @@ later, softer tier can never overturn an earlier, harder one:
 | 8 | Anything else | ask | ask | ask, only if tier 7 could not decide | – |
 
 Tier 7 is `approval/decider.py`. In autonomous it reads the facts about you that
-match the request, your profile, `judgement_rules.md` and your past decisions for
-the same agent, and returns a decision with a one-line reason and the memory
-items it used. Both are stored on the card. Text an agent wrote is fenced as
+match the request, your profile, `judgement_rules.md` and your past decisions, and
+returns a decision with a one-line reason and the memory items it used. The past
+decisions are the ones that match the request, whatever their age: your approvals
+and rejections of the same agent's actions, and your answers to any agent's
+questions, each with its day and the flow that asked. Your latest answers are read
+besides (`ApprovalMemory.matching`, issue #133). Both are stored on the card. Text an agent wrote is fenced as
 untrusted. It routes on its own `approval_decider` part, ranked on intelligence,
 and follows the Approvals row of the Models panel. When it cannot decide (no model, an
 error, an unreadable reply) the card waits for you: the one case autonomous
