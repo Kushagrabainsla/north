@@ -205,3 +205,20 @@ def test_declining_the_update_leaves_north_running_and_is_recorded(monkeypatch) 
     assert result.exit_code == 1
     assert stops == []
     assert last_update(settings.north_home)["state"] == "cancelled"
+
+
+def test_an_update_whose_north_does_not_answer_failed(monkeypatch) -> None:
+    from config.settings import settings
+    from utils.update_record import last_update
+
+    def silent(*_args, **_kwargs) -> None:
+        raise click.exceptions.Exit(1)
+
+    _remote_update(monkeypatch, running=True, install=_Install(0))
+    monkeypatch.setattr("cli.main._wait_for_server", silent)
+
+    result = runner.invoke(app, ["update", "--yes", "--port", "8123"])
+
+    assert result.exit_code == 1
+    last = last_update(settings.north_home)
+    assert last["state"] == "failed" and "does not answer" in last["detail"]

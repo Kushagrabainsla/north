@@ -114,3 +114,13 @@ def test_docker_gets_the_secret_before_it_is_asked_to_prove_it(monkeypatch: pyte
     cli._start_with_docker(options, MagicMock())
 
     assert order == ["answered", "copied", "proved"]
+
+
+def test_after_a_restart_the_server_must_prove_itself_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-04: the proof from before the update was kept, so a server that failed every request was "ready"."""
+    _answers(monkeypatch, server_proof)
+    cli._wait_for_server("127.0.0.1", 8123)
+    monkeypatch.setattr(_client.httpx, "get", lambda *a, **k: httpx.Response(500, text="Internal Server Error"))
+
+    with pytest.raises(typer.Exit):
+        cli._wait_for_server("127.0.0.1", 8123, timeout=0.5)

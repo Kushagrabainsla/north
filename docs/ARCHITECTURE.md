@@ -1798,7 +1798,7 @@ All dependencies are managed with `uv`. Do not use pip, poetry, or conda. `uv` i
 
 ```bash
 uv sync          # install all dependencies
-uv add {package} # add a new dependency
+uv lock          # after a change of requirements.txt
 uv run {command} # run a command in the project environment
 ```
 
@@ -1966,7 +1966,9 @@ NORTH_EXTRACTION_MAX_DAILY_COST_USD=0.10   # daily spend cap for the extraction 
 
 **`~/.north/secret.key`** is generated automatically on first `north start` if it does not exist. It is never committed to the repository. When `NORTH_SECRET` is set, the file is not consulted.
 
-**`pyproject.toml`** is the single source of truth for dependencies, scripts, and tool configuration:
+**`requirements.txt`** has the exact version of each package that north installs. The tests use the same versions. `uv pip compile` makes it from `requirements.in`, which names the packages north uses directly and has the commands.
+
+**`pyproject.toml`** is the single source of truth for scripts and tool configuration:
 
 ```toml
 [project]

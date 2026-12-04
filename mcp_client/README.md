@@ -2,7 +2,7 @@
 
 This package is the client side of the Model Context Protocol (MCP) in north. It starts the local MCP servers and
 connects to the hosted MCP servers that `mcp.json` names, and it gives their tools to the tool registry. The official
-`mcp` SDK (pinned in `pyproject.toml`) does the protocol work. This package only adapts the SDK to north.
+`mcp` SDK (pinned in `requirements.in`) does the protocol work. This package only adapts the SDK to north.
 
 ## Main parts
 
@@ -70,7 +70,7 @@ readable JSON, north does not write over it and raises `McpError`.
 ## Rules
 
 - Keep the protocol in the SDK. Do not write JSON-RPC by hand here. If you raise the `mcp` pin, run the tests in
-  `tests/unit/mcp_client` first, because 2.x renamed core names between minor releases (`pyproject.toml`).
+  `tests/unit/mcp_client` first, because 2.x renamed core names between minor releases (`requirements.in`).
 - Give a local server only `agent_environment(network=True)` plus its own `env` block, never the environment of
   north. The environment of north holds keys such as `NORTH_ANTHROPIC_API_KEY`.
 - Start servers in parallel and after north serves. One server that does not answer must not hold up startup.

@@ -68,6 +68,11 @@ def _check_genuine(url: str) -> None:
     _genuine.add(url)
 
 
+def forget_proof(url: str) -> None:
+    """Ask the server at *url* for its proof again: after a restart, another process answers there."""
+    _genuine.discard(url)
+
+
 def _headers(url: str | None = None) -> dict[str, str]:
     """The secret header, for a server at *url* (this home's north by default) that proved it is north."""
     _check_genuine((url or base_url()).rstrip("/"))
