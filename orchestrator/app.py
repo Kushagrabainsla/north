@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import functools
 import logging
 import os
 import sys
@@ -62,6 +63,7 @@ from memory.extraction import ExtractionPipeline
 from memory.injection import ContextInjector
 from memory.profile import move_rule_and_goal_facts, rebuild_profile
 from memory.task_end_learning import TaskEndLearning
+from orchestrator import connection_check
 from orchestrator.agent_runs import AgentRunStore
 from orchestrator.api import coding_ask_router, coding_gate_router, health_router, webhook_router
 from orchestrator.api import configure as configure_api
@@ -79,7 +81,6 @@ from orchestrator.constants import WATCHDOG_POLL_INTERVAL_SECONDS
 from orchestrator.exceptions import TaskCapacityError
 from orchestrator.failure_handler import FailureHandler
 from orchestrator.idle_update import IdleUpdate
-from orchestrator.nightly_check import nightly_check, registered_checkout
 from orchestrator.north_star import NorthStarChecker
 from orchestrator.orchestrator import Orchestrator
 from orchestrator.reconcile import recover_interrupted_tasks
@@ -101,6 +102,7 @@ from tools.specialized.coding_shell import BashShell
 from tools.specialized.mcp_readings import ToolReadings
 from tools.tool_index import ToolIndex
 from tools.universal.browser_accounts import BrowserAccounts
+from tools.universal.browser_taskwindow import NORTH_EXTENSION_ID, profiles_loading
 from tools.universal.create_flow import CreateFlowTool
 from tools.universal.create_skill import CreateSkillTool
 from tools.universal.create_tool import CreateToolTool
@@ -308,21 +310,10 @@ def _build_skills(deps) -> tuple[SkillRegistry, SkillSelector]:
 def _build_flows() -> FlowRegistry:
     """Load built-in and user-created declarative flows."""
     builtin_dir = Path(__file__).parent.parent / "resources" / "builtin-flows"
-    flows = FlowRegistry(
+    return FlowRegistry(
         builtin_dir=builtin_dir,
         learned_dir=settings.north_home / "flows",
     )
-    # north's check of itself runs only in a north project folder that scripts/install_smoke_schedule.sh
-    # registered; on any other install it was listed ACTIVE and could only fail.
-    flows.require(
-        "nightly-check",
-        lambda: (
-            ""
-            if registered_checkout()
-            else "it runs only where scripts/install_smoke_schedule.sh registered a north project folder"
-        ),
-    )
-    return flows
 
 
 def _build_tool_index(deps) -> ToolIndex | None:
@@ -693,6 +684,26 @@ def _idle_update(deps, orchestrator: Orchestrator, flow_store: FlowRunStore | No
     )
 
 
+def _connection_check(deps, tool_registry: ToolRegistry) -> connection_check.ConnectionCheck:
+    """The nightly check of what the user connected to north."""
+    loaded_in = functools.partial(profiles_loading, extension_id=NORTH_EXTENSION_ID)
+    return connection_check.ConnectionCheck(
+        deps.notice_store,
+        {
+            "providers": lambda: connection_check.model_providers(deps.cost_tracker),
+            "agents": connection_check.coding_agents,
+            "browsers": lambda: connection_check.browser_profiles(
+                deps.north_settings.browser_profiles, tool_registry.get("browser").existing_browser, loaded_in
+            ),
+            "telegram": lambda: connection_check.telegram(
+                settings.telegram_ready, lambda: telegram_bot_username(settings.telegram_bot_token)
+            ),
+            "mcp": lambda: connection_check.mcp_servers(deps.mcp_manager, tool_registry),
+            "schedules": lambda: connection_check.schedules(deps.cron_store.list),
+        },
+    )
+
+
 def _launch_background_tasks(
     deps,
     orchestrator: Orchestrator,
@@ -796,7 +807,8 @@ def _launch_background_tasks(
     # north's built-in flow actions: deterministic code, no model of their own.
     if flow_runner is not None:
         flow_runner.register_action("task_context_cleanup", _nightly_cleanup)
-        flow_runner.register_action("nightly_check", lambda _inputs: nightly_check())
+        nightly_check = _connection_check(deps, tool_registry)
+        flow_runner.register_action("nightly_check", lambda _inputs: nightly_check.run())
         flow_runner.register_action("fact_upkeep", _fact_upkeep)
         flow_runner.register_action("consolidate_episodes", _episode_memory)
         flow_runner.register_action("distill_skills", _skill_learning)

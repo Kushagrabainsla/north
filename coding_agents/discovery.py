@@ -69,8 +69,8 @@ async def check_agents(names: Sequence[str] = CODING_AGENT_NAMES) -> list[Readin
 async def try_agents(names: Sequence[str] = CODING_AGENT_NAMES) -> list[Readiness]:
     """Each named agent's readiness, proven by a one-line request to each agent the probe passes.
 
-    It spends a few tokens of each plan. The nightly check runs it before its live tests, so an
-    agent that is logged out or out of credit is named with its fix, and its tests are not run.
+    It spends a few tokens of each plan. The nightly check runs it, so an agent that is logged out or
+    out of credit is named with its fix.
     """
     backends = discover_backends()
 

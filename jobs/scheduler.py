@@ -535,6 +535,20 @@ SYSTEM_CRON_ENTRIES: list[CronEntry] = [
         minute=0,
     ),
     CronEntry(
+        name="nightly_check",
+        label="Nightly check",
+        description=(
+            "Checks that your model providers, coding agents, browser profiles, Telegram and MCP servers still "
+            "work, and that your schedules can run. Tells you only what you can correct, and how. It asks each "
+            "provider and coding agent one small question, which uses a little of your plan."
+        ),
+        agent="system",
+        task="Nightly check",
+        flow="nightly-check",
+        hour=3,
+        minute=30,
+    ),
+    CronEntry(
         name="waiting_cards_reminder",
         label="Waiting cards reminder",
         description=(

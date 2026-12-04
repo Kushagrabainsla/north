@@ -99,6 +99,14 @@ class InferenceRouter(ABC):
         """Set who is told that a provider cannot answer, and that it answers again. See `ProviderWatch`."""
         del watch
 
+    def take_over(self, old: InferenceRouter) -> None:
+        """Take the place of *old*, and report where it did."""
+        del old
+
+    async def check_providers(self) -> dict[str, str]:
+        """Ask each provider a small question. Each one, with why only you can make it answer, or ""."""
+        return {}
+
     def set_model_sink(self, sink: Callable[[str, str], Awaitable[None]] | None) -> None:
         """Set who is told (task_id, model_id) as each tool-call completion starts.
 

@@ -1474,6 +1474,7 @@ take effect within a minute.
 `V1_CRON_ENTRIES`):
 ```
 task_context_cleanup           -> daily 3:00 AM
+nightly_check                  -> daily 3:30 AM
 ```
 
 These are the housekeeping schedules north runs on *itself*. They ship as code

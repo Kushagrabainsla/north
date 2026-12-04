@@ -1,7 +1,6 @@
 """Browser automation, end to end, in your own Chrome profile: does it still work, and as fast as it did?
 
-Opt in with NORTH_LIVE_BROWSER=1 and NORTH_LIVE_BROWSER_PROFILE=<a saved existing profile's id>; the
-nightly check sets both when a profile is connected (orchestrator/nightly_check.py). It runs two
+Opt in with NORTH_LIVE_BROWSER=1 and NORTH_LIVE_BROWSER_PROFILE=<a saved existing profile's id>. It runs two
 read-only Wikipedia tasks through experiments/browser_speed/run.py: a scratch north from this checkout,
 your profile's TaskWindow bridge, and cards answered by the harness (yes only on the task's own site).
 

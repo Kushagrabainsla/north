@@ -80,3 +80,21 @@ async def test_system_and_tools_name_the_servers(tmp_path: Path, move_north_home
     assert [server["name"] for server in overview["mcp_servers"]] == ["gmail"]
     assert any("'crm'" in why for why in overview["not_working"])
     assert {tool["source"] for tool in tools if tool["name"].startswith("mcp__gmail__")} == {"MCP: gmail"}
+
+
+async def test_the_nightly_check_starts_a_server_again_before_it_names_it(tmp_path: Path, move_north_home) -> None:
+    home = tmp_path / "home"
+    move_north_home(home)
+    _config(home, {"gmail": {"command": sys.executable, "args": [FAKE]}, "crm": {"command": "/opt/does-not-exist/crm"}})
+    registry = ToolRegistry(auto_register=False)
+    manager = McpManager(workspace_root=None)
+    await _serve_mcp(manager, registry)
+    stopped = manager._clients["gmail"]
+    await stopped.close()
+
+    found = await manager.reconnect(registry)
+
+    assert found["gmail"] == "" and manager._clients["gmail"] is not stopped
+    assert "was not found" in found["crm"]
+    assert any(name.startswith("mcp__gmail__") for name in registry.all_tool_names())
+    await manager.close_all()

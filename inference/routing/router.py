@@ -12,10 +12,12 @@ That keeps "which model, and why" a thing you can read in one file.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from itertools import islice
 from typing import Any
 
 from inference.base import ProviderWatch
@@ -24,7 +26,9 @@ from inference.exceptions import (
     AllModelsRateLimitedError,
     ContextTooLargeError,
     ModelDegenerateError,
+    ModelNotFoundError,
     PinnedModelUnavailableError,
+    RequestRejectedError,
 )
 from inference.facts.catalog import FactsCatalog
 from inference.facts.identity import canonical
@@ -60,8 +64,14 @@ _WAIT_GRACE_SECONDS = 0.5
 _EMPTY_REPLY_PAUSE_SECONDS = 1.0
 
 # The small question that tells a provider at fault from a request at fault.
+_CHECK_COMPONENT = "provider_check"
 _CHECK_PROMPT = "Reply with the word OK."
 _CHECK_MAX_TOKENS = 256
+# How many models of one provider `check` asks: one model can be at fault alone.
+_CHECK_ATTEMPTS = 4
+
+# The faults of an account that stay until you correct them.
+_NEEDS_YOU = frozenset({Scope.ACCOUNT_PAID, Scope.PROVIDER_AUTH})
 
 # Distinguishes "the walk produced no answer" from a call that legitimately
 # returned None.
@@ -349,22 +359,61 @@ class ChainRouter:
         This is the evidence for whose fault a rejection is, and no word of the error is read. With
         no credit in the account the small request fails too, so the work waits for the provider.
         """
-        provider = self._provider_lookup(attempt.provider)
-        if provider is None:
-            return False
-        check = CompletionRequest(
-            prompt=_CHECK_PROMPT, component="provider_check", max_tokens=_CHECK_MAX_TOKENS, thinking=False
-        )
         try:
-            await provider.complete(attempt.model_id, check)
-        except ModelDegenerateError:
-            pass  # an empty reply is still a reply: the provider took the request
+            if not await self._ask_small(attempt):
+                return False
         except Exception as exc:
             logger.warning("%s rejected a request and does not answer a small one: %s", attempt.provider, exc)
             return False
         logger.warning("%s answers a small request, so the rejected one is at fault", attempt.provider)
         self._succeed(attempt)
         return True
+
+    async def _ask_small(self, attempt: Attempt) -> bool:
+        """Ask for a small answer from *attempt*'s model. False when its provider is not configured; else raises."""
+        provider = self._provider_lookup(attempt.provider)
+        if provider is None:
+            return False
+        question = CompletionRequest(
+            prompt=_CHECK_PROMPT, component=_CHECK_COMPONENT, max_tokens=_CHECK_MAX_TOKENS, thinking=False
+        )
+        with contextlib.suppress(ModelDegenerateError):  # an empty reply is still a reply: it took the request
+            await provider.complete(attempt.model_id, question)
+        return True
+
+    async def check(self, provider: str) -> str:
+        """Why *provider* answers nothing until you correct it, for example no credit; "" in every other case.
+
+        A limit or an outage ends by itself, so it is not a reason. What earlier calls found about the
+        account is asked again, so credit you added is seen now.
+        """
+        chain = [
+            replace(candidate, endpoints=own)
+            for candidate in self._catalog.chain_for(profile_for(_CHECK_COMPONENT, self._profiles), self._demoted)
+            if (own := tuple(e for e in candidate.endpoints if e.provider == provider))
+        ]
+        self._availability.entitlements.clear(provider)
+        why = ""
+        for attempt in islice(
+            ChainWalk(chain, self._availability, is_wired=self._is_wired).attempts(), _CHECK_ATTEMPTS
+        ):
+            try:
+                await self._ask_small(attempt)
+            except Exception as exc:
+                failure = classify(exc, model_id=attempt.model_id, provider=provider, is_free=attempt.endpoint.is_free)
+                attempt.failed(failure, exc)
+                self._apply(failure, attempt)
+                if isinstance(exc, ModelNotFoundError):
+                    continue
+                if not isinstance(exc, RequestRejectedError) and failure.scope not in _NEEDS_YOU:
+                    return ""
+                why = why or failure.detail or failure.reason
+                continue
+            self._succeed(attempt)
+            return ""
+        if why and self._watch is not None:
+            self._watch.cannot_answer(provider, why)
+        return why
 
     # ---- outcome handling ----
 

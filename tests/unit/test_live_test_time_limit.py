@@ -1,4 +1,4 @@
-"""Every live test runs under a time limit, so one that hangs fails by name instead of stalling the nightly check."""
+"""Every live test runs under a time limit, so one that hangs fails by name instead of stalling the others."""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ connects to the hosted MCP servers that `mcp.json` names, and it gives their too
 |---|---|---|
 | `models.py` | `McpServerConfig`, `McpConfigFile`, `McpToolDefinition`, `McpToolAnnotations`, `McpCallResult` | Pydantic models for `mcp.json`, a tool that a server offers, and the result of a tool call. |
 | `client.py` | `McpClient`, `McpError` | One connection to one server. `start`, `refresh_tools`, `tools`, `call_tool`, `close`. |
-| `manager.py` | `McpManager`, `ServerState`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, has north read each new changing tool one time (`tools/specialized/mcp_readings.py`), and registers the tools. It also adds, removes and restarts one server while north runs (`add`, `remove`, `restart`), and says what each server does now (`servers`). |
+| `manager.py` | `McpManager`, `ServerState`, `UNAVAILABLE_PREFIX` | Finds and merges the config files, starts all servers at the same time, has north read each new changing tool one time (`tools/specialized/mcp_readings.py`), and registers the tools. It also adds, removes and restarts one server while north runs (`add`, `remove`, `restart`), starts each server again that does not answer (`reconnect`, for the nightly check), and says what each server does now (`servers`). |
 
 `McpServerConfig` holds one server. A server has a `command` (a local process over stdio) or a `url` (a hosted
 server over Streamable HTTP), but not both. A `url` must use `https://`, or `http://` on `127.0.0.1` or `localhost`.

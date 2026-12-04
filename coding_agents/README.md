@@ -38,7 +38,7 @@ The `coding_agents` package hands coding work to the coding agents installed on 
 - `orchestrator/app.py` (`_register_coding_agent()`) calls `discover_backends()` and builds the `CodingRunner`. It also builds `GateSessions` and `Gate`, and registers `CodingAgentTool`.
 - The orchestrator implements the protocols: `AgentRunRecorder` (`orchestrator/coding_run_recorder.py`), `GitWorkspaces` (`orchestrator/coding_workspaces.py`), `ApprovalJudge` (`orchestrator/coding_gate.py`), `ApprovalsAsker` (`orchestrator/coding_ask.py`), `ApprovalsFetcher` (`orchestrator/coding_fetch.py`), `LandingDesk` (`orchestrator/coding_landing.py`), `MemoryBriefing` (`orchestrator/coding_briefing.py`) and `BashShell` (`tools/specialized/coding_shell.py`).
 - `orchestrator/api/coding_gate.py` serves `POST /orchestrator/coding/gate` for the hook. `orchestrator/api/coding_ask.py` serves `POST /orchestrator/coding/ask` for `ask_north`. Both check the run token, not the API secret.
-- `orchestrator/nightly_check.py` calls `try_agents()`. `web/extensions.py` calls `check_agents()`.
+- `orchestrator/connection_check.py` calls `try_agents()`. `web/extensions.py` calls `check_agents()`.
 - `mcp_client/client.py` and `tools/learned_remote.py` use `agent_environment()` for their own child processes.
 - The public interface is the long `__all__` in `__init__.py`.
 
