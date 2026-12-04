@@ -54,7 +54,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from cli._client import NotThisNorth, _api, _headers, base_url, pairing_url, running_port
+from cli._client import NotThisNorth, _api, _headers, base_url, forget_proof, pairing_url, running_port
 from cli._server import (
     CRASH_LOG_NAME,
     _docker_available,
@@ -1688,7 +1688,11 @@ def _wait_for_server(
     When *proc* is supplied the loop also checks for early process exit so a
     crash during startup is surfaced immediately rather than waiting the full
     *timeout* seconds.
+
+    The proof of the server before a restart says nothing about this one. With that proof kept, an update on
+    2026-12-04 said "server ready" while every page of the new server failed.
     """
+    forget_proof(f"http://{_url_host(host)}:{port}")
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc is not None and proc.poll() is not None:
@@ -2360,7 +2364,8 @@ def update(
         raise
     except typer.Exit as stop:
         # Only a failure exits early here: the server not starting again after the install.
-        record_update(settings.north_home, "failed", f"The update stopped early (exit code {stop.exit_code}).")
+        detail = f"North was installed, but it does not answer (exit code {stop.exit_code}). See north.log."
+        record_update(settings.north_home, "failed", detail)
         raise
     except BaseException as error:
         record_update(settings.north_home, "failed", f"{type(error).__name__}: {error}")

@@ -5,62 +5,9 @@ description = "north - Personal Life Operating System."
 readme = "README.md"
 requires-python = ">=3.12"
 license-files = ["LICENSE"]
-dependencies = [
-    "pydantic>=2.0.0",
-    "httpx>=0.27.0",
-    "pyyaml>=6.0",
-    "fastapi>=0.110.0",
-    "uvicorn>=0.28.0",
-    "pydantic-settings>=2.2.0",
-    "typer>=0.9.0",
-    "click>=8.1",
-    "python-multipart>=0.0.29",
-    "pypdf>=4.0.0",
-    "python-docx>=1.0.0",
-    "sounddevice>=0.4.6; sys_platform == 'darwin'",
-    "pynput>=1.7.6; sys_platform == 'darwin'",
-    "beautifulsoup4>=4.12.0",
-    "pillow>=10.0.0",
-    "mss>=9.0.0",
-    "numpy>=1.26.0",
-    "psutil>=5.9.0",
-    "rich>=13.0.0",
-    "textual>=0.80.0",
-    # Pinned: ddgs scrapes search sites, and an upgrade can break them. With
-    # 9.16.0, 9 of 24 searches for the daily news came back empty ("No results
-    # found"); with 9.14.4, none of 36. Raise the pin only after re-running
-    # that check.
-    "ddgs==9.14.4",
-    # Checks the views north makes (A2UI JSON) against the UI kit's catalog, a JSON Schema.
-    "jsonschema>=4.26.0",
-    # Reads the packages a tool north writes names (PEP 508), so each is pinned to one version.
-    "packaging>=24.0",
-    # Bundled ripgrep binary: shell commands search files with `rg`, which bash
-    # puts on every command's PATH. Wheels only exist for these two platforms;
-    # elsewhere a command uses a system `rg` or `grep -rn`.
-    "ripgrep>=15.0.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "ripgrep>=15.0.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "sqlite-vec>=0.1.9",
-    # On-device embeddings for tool, code and memory search: the model's own ONNX
-    # export, driven directly in inference/providers/onnx_encoder.py - no torch and
-    # no network call at inference. Of the providers north talks to, only Gemini
-    # sells embeddings at all, so without these one empty key silently disables
-    # every semantic index. fastembed would wrap these three for us but depends on
-    # loguru, which §22 bans, so north owns the ~40 lines instead.
-    "onnxruntime>=1.20.0",
-    "tokenizers>=0.21.0",
-    "huggingface-hub>=0.30.0",
-    # Claude provider (inference/providers/anthropic_provider.py). Anthropic's
-    # Messages API is not OpenAI-compatible, so unlike the other providers this
-    # one is not hand-rolled over httpx - it uses the official SDK.
-    "anthropic>=1.0.0",
-    "aiogram>=3.31,<4",
-    # MCP client (mcp_client/client.py): the official SDK speaks every protocol era
-    # (the 2024-2025 handshake and the 2026-07-28 per-request form), stdio and
-    # Streamable HTTP. Pinned: 2.x renamed core names between minor releases, so
-    # raise the pin only with the tests in tests/unit/mcp_client.
-    "mcp==2.3.0",
-]
+# From requirements.txt: the exact versions that the tests use. With ranges here, each install and update took
+# the newest packages: on 2026-12-04 one of them, released that day, broke every page of north.
+dynamic = ["dependencies"]
 
 [project.scripts]
 north = "cli.main:app"
@@ -76,6 +23,13 @@ dev = [
     "ruff>=0.4.0",
     "mypy>=1.8.0",
 ]
+
+[tool.uv]
+# uv reads the package's own list again when one of these changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "requirements.txt" }]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools]
 py-modules = ["exceptions"]

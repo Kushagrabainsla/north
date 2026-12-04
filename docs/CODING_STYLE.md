@@ -1856,7 +1856,9 @@ north/
   CODE_OF_CONDUCT.md     <- standard contributor covenant
   SECURITY.md            <- how to report a vulnerability
   .env.example           <- all env vars with descriptions and example values, no real secrets
-  pyproject.toml         <- all dependencies, scripts, tool config
+  pyproject.toml         <- scripts, tool config
+  requirements.in        <- the packages north uses directly
+  requirements.txt       <- the exact versions, for every install
 ```
 
 ### 21.2 .env.example Is Always Up to Date
@@ -1956,7 +1958,9 @@ No new library, framework, service, or CLI tool enters north without these four 
 1. **Research** - 2–4 real alternatives, current docs, maintenance status, license.
 2. **Reason** - case-for and case-against per option, ending in the trade-off that drives the recommendation.
 3. **Propose** - present to the user as a question. Do not start coding against the new tech.
-4. **Apply** - on confirmation, update README Section 16, `pyproject.toml`, and this file if a new convention is needed. Then start using it.
+4. **Apply** - on confirmation, update README Section 16, `requirements.in` (its header has the commands), and this file if a new convention is needed. Then start using it.
+
+**Exact versions only.** North installs the versions in `requirements.txt`, which are the ones the tests ran on. Take newer versions on purpose, in a PR of their own (`uv pip compile --upgrade`). An install that takes the newest packages broke every page of north on 2026-12-04.
 
 One canonical tool per job. Adding `requests` next to `httpx`, or `unittest` next to `pytest`, is a regression even if the new one is good in isolation.
 

@@ -12,7 +12,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir uv
 
 # Copy dependency manifest first for layer caching
-COPY pyproject.toml ./
+COPY pyproject.toml requirements.txt ./
 COPY README.md ./
 
 # Install dependencies (voice-input deps are darwin-only via platform marker)
