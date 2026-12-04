@@ -11,7 +11,8 @@ What it reads, for every request kind (tool actions, questions, prepared work):
 - whether the run came from chat, and your own messages in that chat session;
 - facts about you that match the request, and your profile;
 - your judgement rules;
-- your past approve/reject decisions for the same agent;
+- your past approve/reject decisions for the same agent and your answers to
+  questions, those that match the request, each with its day and its flow;
 - the facts north itself established about the request.
 
 Text an agent wrote, or that came from outside north, is marked untrusted: it
@@ -40,9 +41,11 @@ request (issue #82, item 1).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from approval.models import ApprovalDecision, Card, DecidedBy, MemoryKind, MemoryRef
@@ -52,6 +55,7 @@ from inference.models import CompletionRequest
 from memory import ContextDocument
 from utils.prompts import load_prompt
 from utils.text import extract_json
+from utils.time import format_local
 
 if TYPE_CHECKING:
     from approval.approval_memory import ApprovalMemory
@@ -64,7 +68,9 @@ COMPONENT = "approval_decider"
 
 _FACT_LIMIT = 10
 _EPISODE_LIMIT = 3
-_PAST_DECISION_LIMIT = 10
+# Your approvals and rejections of the agent's actions that match the request best.
+_APPROVAL_LIMIT = 10
+# Your answers that match the request best, and as many of your latest answers besides.
 _ANSWER_LIMIT = 5
 # One past decision as the decider reads it: a whole card, a long flow question included.
 _DECISION_CHARS = 1500
@@ -227,7 +233,8 @@ class MemoryDecider:
             _Item(f"E{n}", episode, MemoryRef(kind=MemoryKind.EPISODE, text=episode))
             for n, episode in enumerate(recalled.episodes, 1)
         ]
-        items += [_Item(f"D{n}", ref.text, ref) for n, ref in enumerate(self._past_decisions(subject.agent), 1)]
+        past = await self._past_decisions(subject.agent, query)
+        items += [_Item(f"D{n}", ref.text, ref) for n, ref in enumerate(past, 1)]
         if rules:
             text = f"Your judgement rules:\n{_cut(rules)}"
             items.append(_Item("R1", text, MemoryRef(kind=MemoryKind.JUDGEMENT_RULES)))
@@ -237,8 +244,13 @@ class MemoryDecider:
         ]
         return items
 
-    def _past_decisions(self, agent: str) -> list[MemoryRef]:
-        """Your decisions on *agent*'s cards, then your latest answers to any agent's questions.
+    async def _past_decisions(self, agent: str, query: str) -> list[MemoryRef]:
+        """Your decisions that match the request, whatever their age, then your latest answers.
+
+        The matches are your approvals and rejections of *agent*'s actions, and your answers to any
+        agent's questions (`ApprovalMemory.matching`). North read only the newest of each, so an
+        answer was gone after five newer ones and a flow asked its question again (issue #133).
+        Your latest answers stay: one you gave a minute ago in the same run counts, whatever its words.
 
         Each in its whole text, and each text once. A label cut to its first and last 40
         characters read "Step 'outreach' is read…the user does not approve, send nothing.",
@@ -247,7 +259,7 @@ class MemoryDecider:
         """
         if self._approval_memory is None:
             return []
-        rows = self._approval_memory.decisions_on(agent, _PAST_DECISION_LIMIT)
+        rows = await self._approval_memory.matching(query, agent, approvals=_APPROVAL_LIMIT, answers=_ANSWER_LIMIT)
         rows += self._approval_memory.answers(_ANSWER_LIMIT)
         refs: dict[str, MemoryRef] = {}
         for row in rows:
@@ -257,11 +269,25 @@ class MemoryDecider:
 
 
 def _decision_text(row: dict[str, object]) -> str:
-    """One past decision of yours, in words the decider cannot misread."""
+    """One past decision of yours, in words the decider cannot misread, with its day and the flow that asked."""
     text = _clip(str(row["text"]))
     if row["decision"] == ApprovalDecision.ANSWERED:
-        return f"you were asked {text!r} and you answered {str(row['chosen_option'])!r}"
-    return f"you {row['decision']} {text!r} ({row['count']}x)"
+        return f"you were asked {text!r} and you answered {str(row['chosen_option'])!r}{_when_and_where(row)}"
+    return f"you {row['decision']} {text!r} ({row['count']}x){_when_and_where(row)}"
+
+
+def _when_and_where(row: dict[str, object]) -> str:
+    """ ", on 2026-11-20 in the flow 'x'": the day of the decision in north's time zone, and the flow that asked.
+
+    The day lets the decider take the later of two answers that disagree. The flow lets it
+    tell an answer to this flow's question from one that only looks like it.
+    """
+    parts = []
+    with contextlib.suppress(KeyError, ValueError):
+        parts.append(f"on {format_local(datetime.fromisoformat(str(row['decided_at'])), '%Y-%m-%d')}")
+    if flow := str(row.get("flow") or ""):
+        parts.append(f"in the flow {flow!r}")
+    return f", {' '.join(parts)}" if parts else ""
 
 
 def _clip(text: str) -> str:

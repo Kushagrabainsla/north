@@ -14,6 +14,8 @@ decision north took for you is derived, not new signal.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -21,14 +23,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from approval.decisions import card_summary, ensure_decisions_table
+from approval.decisions import DECISION_VECTORS, card_summary, ensure_decisions_table
 from approval.models import ApprovalDecision, DecidedBy
 from approval.models import action_fingerprint as _fingerprint
 from utils.db import open_db_connection
+from utils.math import cosine_similarity
 from utils.secrets import redact
+from utils.text import STOPWORDS
+from utils.vector_space import ensure_vector_space
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from approval.models import Card
+    from inference.models import EmbedFn
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +47,17 @@ _LATEST_REPLAYABLE = (
     "WHERE fingerprint != '' AND decided_by = 'you' AND decision IN ('approved', 'rejected') "
     "GROUP BY fingerprint"
 )
+# One decision as the memory decider reads it. ``text`` is the whole card; a row stored before
+# the card was kept has its title, and only without one the signature, which is cut in the
+# middle and so can say the opposite of the card.
+_DECISION_COLUMNS = (
+    "d.id, d.fingerprint, d.decision, d.chosen_option, d.decided_at, d.flow, "
+    "COALESCE(NULLIF(d.summary, ''), NULLIF(d.title, ''), d.signature) AS text"
+)
+_YOUR_ANSWERS = "d.decided_by = 'you' AND d.decision = 'answered' AND d.chosen_option != ''"
+# How much of a text goes to the embedding model: the start of a card says what it asks.
+_EMBED_CHARS = 2000
+_WORD_RE = re.compile(r"[a-z0-9]+")
 
 _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS approval_memory_meta (
@@ -164,11 +183,38 @@ def _display_signature(message: str) -> str:
     return f"{text[: keep // 2]}…{text[-(keep - keep // 2) :]}"
 
 
+def _latest_of_each_text(rows: list[Any]) -> list[dict[str, object]]:
+    """*rows* with one row for each text and decision: the latest. Three yeses to one card are one thing to read."""
+    latest: dict[tuple[str, str, str], dict[str, object]] = {}
+    for row in sorted((dict(row) for row in rows), key=lambda row: row["id"]):
+        latest[(str(row["text"]), str(row["decision"]), str(row["chosen_option"]))] = row
+    return list(latest.values())
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(word for word in _WORD_RE.findall(text.lower()) if word not in STOPWORDS)
+
+
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text[:_EMBED_CHARS].encode()).hexdigest()
+
+
 class ApprovalMemory:
     """Records every decision of yours, and recalls your past approve/reject by action fingerprint."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        embed_fn: EmbedFn | None = None,
+        embedding_model: str = "",
+        flow_of: Callable[[str], str] | None = None,
+    ) -> None:
         self._db_path = db_path
+        # Makes the vectors `matching` compares by meaning; without it, shared words rank.
+        self._embed_fn = embed_fn
+        # The flow a task id ran for, '' for none: stored with each decision.
+        self._flow_of = flow_of
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with open_db_connection(self._db_path) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -181,6 +227,8 @@ class ApprovalMemory:
             # The one agent was called "general"; it is north. Past decisions are
             # offered to the memory decider by agent, so they follow the name.
             conn.execute("UPDATE decisions SET agent = 'north' WHERE agent = 'general'")
+        # A vector from another embedding model cannot be compared: a change of model clears them.
+        ensure_vector_space(self._db_path, embedding_model, (DECISION_VECTORS,))
         # fingerprint -> decision, loaded lazily and kept in sync on record().
         self._cache: dict[str, str] | None = None
 
@@ -231,45 +279,102 @@ class ApprovalMemory:
             return []
         return [dict(row) for row in rows]
 
-    def decisions_on(self, agent: str, limit: int) -> list[dict[str, object]]:
-        """Your own decisions on *agent*'s cards, newest first: what the memory decider reads.
+    async def matching(self, query: str, agent: str, *, approvals: int, answers: int) -> list[dict[str, object]]:
+        """Your decisions that match *query* best, whatever their age: what the memory decider reads.
 
-        Two kinds: your latest approve or reject of each action (with how many times you
-        decided it), and each question you answered (with the option you chose). An answer
-        has no action fingerprint, so `all_decisions`, which lists what replays, leaves it
-        out; the decider read only that list, and so never saw that you had answered "Approve
-        all 10" to a flow's daily question. ``text`` is the whole card; a row stored before the
-        card was kept has its title, and only without one the signature, which is cut in the
-        middle and so can say the opposite of the card.
+        Two kinds, each with its own limit. Your latest approve or reject of each of *agent*'s
+        actions (with how many times you decided it): a yes to one agent's action says nothing
+        about another's. And the questions you answered, from any agent: an answer says what
+        you want, whichever card asked.
+
+        North read only the newest of these, and compared nothing. An answer was gone from the
+        list after five newer ones, so a flow asked the same question again (issue #133). Now
+        the text of each is compared with *query* by meaning, and by shared words when no
+        vector can be made. The same text is ranked once, by its latest decision.
         """
-        query = (
-            "SELECT d.fingerprint, d.decision, d.chosen_option, COALESCE(l.n, 1) AS count, "
-            "COALESCE(NULLIF(d.summary, ''), NULLIF(d.title, ''), d.signature) AS text "
-            f"FROM decisions d LEFT JOIN ({_LATEST_REPLAYABLE}) l ON d.id = l.id "
-            "WHERE d.agent = ? AND d.decided_by = 'you' "
-            "AND (l.id IS NOT NULL OR (d.decision = 'answered' AND d.chosen_option != '')) "
-            "ORDER BY d.id DESC LIMIT ?"
-        )
         try:
-            with open_db_connection(self._db_path) as conn:
-                rows = conn.execute(query, (agent, limit)).fetchall()
+            found_approvals, found_answers = await asyncio.to_thread(self._candidates, agent)
         except Exception:
             logger.warning("ApprovalMemory: failed to read decisions on %s", agent, exc_info=True)
             return []
-        return [dict(row) for row in rows]
+        rows = found_approvals + found_answers
+        if not rows:
+            return []
+        scores = await self._scores(query, [str(row["text"]) for row in rows])
+        score_of = {row["id"]: score for row, score in zip(rows, scores, strict=True)}
+
+        def best(found: list[dict[str, object]], limit: int) -> list[dict[str, object]]:
+            # The better match first; of two equal matches, the later decision.
+            return sorted(found, key=lambda row: (score_of[row["id"]], row["id"]), reverse=True)[:limit]
+
+        return best(found_approvals, approvals) + best(found_answers, answers)
+
+    def _candidates(self, agent: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """Your latest approve or reject of each of *agent*'s actions, and your answers to any agent's questions."""
+        with open_db_connection(self._db_path) as conn:
+            approvals = conn.execute(
+                f"SELECT {_DECISION_COLUMNS}, l.n AS count "
+                f"FROM decisions d JOIN ({_LATEST_REPLAYABLE}) l ON d.id = l.id WHERE d.agent = ?",
+                (agent,),
+            ).fetchall()
+            # An answer stored before the whole card was kept has only the card's title, such as
+            # "North - Question". It says nothing of what was asked, and it matched every question
+            # by those words, so it is not compared.
+            answers = conn.execute(
+                f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d WHERE {_YOUR_ANSWERS} AND d.summary != ''"
+            ).fetchall()
+        return _latest_of_each_text(approvals), _latest_of_each_text(answers)
+
+    async def _scores(self, query: str, texts: list[str]) -> list[float]:
+        """How well each of *texts* matches *query*: by meaning, or by shared words when no vector can be made."""
+        if self._embed_fn is not None:
+            try:
+                return await self._similarities(query, texts)
+            except Exception:
+                logger.warning("ApprovalMemory: no comparison by meaning - comparing by shared words", exc_info=True)
+        wanted = _words(query)
+        return [float(len(wanted & _words(text))) for text in texts]
+
+    async def _similarities(self, query: str, texts: list[str]) -> list[float]:
+        """The cosine similarity of *query* to each of *texts*. A text is embedded once, then kept by its hash."""
+        assert self._embed_fn is not None
+        hashes = [_text_hash(text) for text in texts]
+        known = await asyncio.to_thread(self._read_vectors)
+        missing = {key: text for key, text in zip(hashes, texts, strict=True) if key not in known}
+        vectors = await self._embed_fn([query[:_EMBED_CHARS], *(text[:_EMBED_CHARS] for text in missing.values())])
+        if len(vectors) != len(missing) + 1 or not vectors[0]:
+            raise ValueError("the embedding model returned no vector")
+        made = dict(zip(missing, vectors[1:], strict=True))
+        if made:
+            await asyncio.to_thread(self._write_vectors, made)
+        known.update(made)
+        about = vectors[0]
+        # A vector of another length came from another model: it matches nothing.
+        return [cosine_similarity(about, known[key]) if len(known[key]) == len(about) else 0.0 for key in hashes]
+
+    def _read_vectors(self) -> dict[str, list[float]]:
+        with open_db_connection(self._db_path) as conn:
+            rows = conn.execute(f"SELECT text_hash, embedding FROM {DECISION_VECTORS}").fetchall()
+        return {row["text_hash"]: json.loads(row["embedding"]) for row in rows}
+
+    def _write_vectors(self, vectors: dict[str, list[float]]) -> None:
+        with open_db_connection(self._db_path) as conn:
+            conn.executemany(
+                f"INSERT OR REPLACE INTO {DECISION_VECTORS} (text_hash, embedding) VALUES (?, ?)",
+                [(key, json.dumps(vector)) for key, vector in vectors.items()],
+            )
 
     def answers(self, limit: int) -> list[dict[str, object]]:
-        """Your answers to questions from any agent, newest first, in the shape of `decisions_on`.
+        """Your answers to questions from any agent, newest first, in the shape of `matching`.
 
         An answer says what you want, whichever card asked. Your "Approve all 10" was on
         north's card, but each invitation was a browser action, so the decider read only
         the browser's rows and asked you again in the middle of the batch (2026-11-23).
+        The decider reads these besides the answers that match: an answer you gave a minute
+        ago in the same run counts, whatever its words.
         """
         query = (
-            "SELECT d.fingerprint, d.decision, d.chosen_option, 1 AS count, "
-            "COALESCE(NULLIF(d.summary, ''), NULLIF(d.title, ''), d.signature) AS text "
-            "FROM decisions d WHERE d.decided_by = 'you' AND d.decision = 'answered' AND d.chosen_option != '' "
-            "ORDER BY d.id DESC LIMIT ?"
+            f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d WHERE {_YOUR_ANSWERS} ORDER BY d.id DESC LIMIT ?"
         )
         try:
             with open_db_connection(self._db_path) as conn:
@@ -319,6 +424,16 @@ class ApprovalMemory:
             self._cache = None  # reloaded from the rows that still replay
         return removed
 
+    def _flow_for(self, card: Card | None) -> str:
+        """The flow whose run raised *card*; '' for a chat, other work, or when nothing can tell."""
+        if card is None or self._flow_of is None or not card.task_id:
+            return ""
+        try:
+            return self._flow_of(card.task_id)
+        except Exception:
+            logger.warning("ApprovalMemory: could not find the flow of task %s", card.task_id, exc_info=True)
+            return ""
+
     def record(
         self,
         agent: str,
@@ -343,8 +458,8 @@ class ApprovalMemory:
             with open_db_connection(self._db_path) as conn:
                 conn.execute(
                     "INSERT INTO decisions (card_id, fingerprint, agent, signature, decision, chosen_option, reason, "
-                    "decided_by, card_source, title, summary, edited_fields, decided_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "decided_by, card_source, title, summary, edited_fields, decided_at, flow) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         card.id if card else "",
                         fp,
@@ -361,6 +476,7 @@ class ApprovalMemory:
                         card_summary(card) if card else "",
                         json.dumps(edited_fields or []),
                         datetime.now(UTC).isoformat(),
+                        self._flow_for(card),
                     ),
                 )
         except Exception:
