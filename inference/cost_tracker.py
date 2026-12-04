@@ -166,6 +166,9 @@ class CostTracker(InferenceRouter):
         await self._record_call(request, response, "transcription", started)
         return response
 
+    async def check_providers(self) -> dict[str, str]:
+        return await self._inner.check_providers()
+
     async def refresh_catalog(self) -> None:
         await self._inner.refresh_catalog()
 

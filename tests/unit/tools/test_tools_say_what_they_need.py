@@ -1,10 +1,8 @@
-"""A tool or flow that needs something this machine lacks says so, and is not offered as the way forward.
+"""A tool that needs something this machine lacks says so, and is not offered as the way forward.
 
 Issue #76: the browser reported a name that does not resolve as "Security policy
 blocked navigation" (W13); take_screenshot, on a host with no display, failed every
-call while agents kept offering it, and so did the browser with no Chrome (W11); and
-the developer-only nightly-check flow was listed ACTIVE on every install, where it
-could only fail (M23).
+call while agents kept offering it, and so did the browser with no Chrome (W11).
 """
 
 from __future__ import annotations
@@ -15,8 +13,6 @@ from pathlib import Path
 import pytest
 
 import tools.universal.browser as browser
-from flows import FlowRegistry
-from flows.exceptions import FlowNotFoundError
 from tools.models import ToolInput
 from tools.registry import ToolRegistry
 
@@ -68,18 +64,3 @@ async def test_with_no_chrome_the_browser_is_not_offered_and_a_call_raises_no_ca
     assert "browser" not in registry.all_tool_names()
     assert "no Chrome or Chromium was found" in registry.unavailable()["browser"]
     assert not out.success and out.error.startswith("The browser cannot work here: no Chrome or Chromium")
-
-
-def test_a_flow_is_offered_only_while_what_it_needs_is_there(tmp_path: Path) -> None:
-    builtin = Path(__file__).parents[3] / "resources" / "builtin-flows"
-    flows = FlowRegistry(builtin_dir=builtin, learned_dir=tmp_path / "flows")
-    registered = {"checkout": ""}
-    flows.require("nightly-check", lambda: "" if registered["checkout"] else "no north project folder is registered")
-
-    assert "nightly-check" not in flows.names()
-    with pytest.raises(FlowNotFoundError, match="not available here: no north project folder"):
-        flows.get("nightly-check")
-
-    registered["checkout"] = "/home/me/north"  # scripts/install_smoke_schedule.sh ran: no restart needed
-
-    assert "nightly-check" in flows.names() and flows.get("nightly-check").name == "nightly-check"

@@ -38,6 +38,15 @@ uv run pytest -m integration   # integration tests only
 
 Test framework, structure, and conventions live in `docs/CODING_STYLE.md` Section 18.
 
+Before each release, and after an update of Claude Code or Codex, run the live tests. They use the installed
+agents and a little of your plan:
+
+```bash
+NORTH_LIVE_CLAUDE=1 NORTH_LIVE_CODEX=1 uv run pytest tests/live
+```
+
+To include your Chrome, see `tests/live/test_browser_live.py`.
+
 ## Architecture boundaries (enforced)
 
 `architecture/modules.yaml` declares which module owns every tracked source

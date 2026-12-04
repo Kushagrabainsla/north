@@ -30,7 +30,10 @@ def build_inference_router_from_settings(
 
 def rebuild_runtime_router(deps: Any) -> InferenceRouter:
     """Build the replacement live router after settings have been reloaded."""
-    return build_inference_router_from_settings(
+    router = build_inference_router_from_settings(
         north_settings=deps.north_settings,
         confidence_tracker=deps.confidence_tracker,
     )
+    # Built without this, the new router told nobody that a provider cannot answer, or that it answers again.
+    router.take_over(deps.inference_router)
+    return router

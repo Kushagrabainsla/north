@@ -9,6 +9,8 @@ both response size and total time.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import math
 import socket
@@ -64,6 +66,15 @@ class HostNotFoundError(UnsafeUrlError):
     happened. The browser reported "Security policy blocked navigation: Could not resolve host ..." for
     sites this machine simply could not look up.
     """
+
+
+async def online() -> bool:
+    """Whether this machine reaches the internet: one connection to GitHub, where north comes from. Sends nothing."""
+    with contextlib.suppress(OSError, TimeoutError):
+        _, writer = await asyncio.wait_for(asyncio.open_connection("github.com", 443), 10)
+        writer.close()
+        return True
+    return False
 
 
 def _resolve_host_ips(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:

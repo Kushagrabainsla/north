@@ -540,6 +540,23 @@ class ModelDispatcher(InferenceRouter):
         else:
             self._provider_watch.answers(provider)
 
+    def take_over(self, old: InferenceRouter) -> None:
+        """Report where *old* did. What the old keys proved about a provider is over."""
+        if not isinstance(old, ModelDispatcher):
+            return
+        self.set_model_sink(old._model_sink)
+        self.set_provider_watch(old._provider_watch)
+        if self._provider_watch is not None:
+            for provider in old._providers:
+                self._provider_watch.answers(provider.name)
+
+    async def check_providers(self) -> dict[str, str]:
+        """Each provider, with why it answers nothing until you correct it ("" when there is no such reason)."""
+        if self._chain_router is None or not self._chain_router.is_ready:
+            return {}
+        names = [provider.name for provider in self._providers if provider.name != LOCAL_EMBEDDINGS]
+        return dict(zip(names, await asyncio.gather(*map(self._chain_router.check, names)), strict=True))
+
     def set_model_sink(self, sink: ModelSink | None) -> None:
         """Set who is told the model each tool-call completion runs on, before it runs."""
         self._model_sink = sink
@@ -756,41 +773,6 @@ class ModelDispatcher(InferenceRouter):
         for info, _provider in self._registry.values():
             grouped.setdefault(info.provider_name, {})[info.model_id] = info
         return grouped
-
-    def rebuild(self, providers: list[Provider]) -> None:
-        """Swap in a fresh provider list in place (no restart needed).
-
-        Used by runtime config changes (e.g. north_config set NORTH_*_API_KEY)
-        so the dispatcher picks up new providers without rebuilding the whole
-        dependency graph. The existing registry/cooldowns/confidence state are
-        preserved; only the provider set and derived registry are replaced.
-        """
-        # Close outgoing provider HTTPX clients to avoid socket leaks.
-        for provider in self._providers:
-            close = getattr(provider, "aclose", None)
-            if close is not None:
-                try:
-                    res = close()
-                    if asyncio.iscoroutine(res):
-                        try:
-                            loop = asyncio.get_running_loop()
-                            loop.create_task(res)
-                        except RuntimeError:
-                            pass
-                except Exception:
-                    logger.warning("Failed to close provider %s on rebuild", provider.name, exc_info=True)
-        if self._provider_watch is not None:
-            # A provider you removed, or gave a new key: what the old one proved is over.
-            for provider in self._providers:
-                self._provider_watch.answers(provider.name)
-        self._providers = providers
-        self._provider_errors.clear()  # what the old keys' refreshes found says nothing about the new ones
-        self._build_registry()
-        if self._availability is not None:
-            # A new key is exactly the action a FORBIDDEN provider was waiting for,
-            # so a provider swap clears what the old key proved.
-            for provider in providers:
-                self._availability.entitlements.clear(provider.name)
 
     def rate_limit_status(self) -> list[dict]:
         """Snapshot of currently-unavailable (provider, model) pairs.

@@ -42,7 +42,7 @@ The package also keeps tasks alive across restarts, streams live events, and con
 | `api_context.py` | `ApiServices`, `current_services`, `bind_request_services`, `merge` | The components a request may reach, kept on `app.state` and bound for each request. |
 | `api/` | `router`, `health_router`, `webhook_router`, `coding_gate_router`, `coding_ask_router`, `configure` | REST routes, one module for each area: `task`, `approval`, `stream`, `jobs`, `cron`, `ledger`, `runs`, `settings`, `context`, `inference`, `confidence`, `metrics`, `transcription`, `health`, `webhooks`, `coding_gate`, `coding_ask`. `api/deps.py` holds the shared accessors. |
 | `idle_update.py` | `IdleUpdate` | Starts a waiting update only when north was idle for the whole window. |
-| `nightly_check.py` | `nightly_check`, `registered_checkout` | Runs `scripts/smoke.sh` on a registered north project folder and turns failures into problems with fixes. |
+| `connection_check.py` | `ConnectionCheck`, `Connection` | The nightly check: which of your connections does not work, and what you can do. One dashboard message for each problem. |
 
 ### Coding-agent integration
 
@@ -85,5 +85,4 @@ These files connect the `coding_agents` package to north. `app.py` wires them in
 
 - `~/.north/running_tasks.db`: tasks in flight (`RunningTaskStore`).
 - `~/.north/tasks/tasks.db`: agent runs and their events (`AgentRunStore`).
-- `~/.north/smoke/`: nightly check reports and the registered project folder.
 - `~/.cache/north/coding-worktrees/`: worktrees of coding edit runs (`GitWorkspaces`).

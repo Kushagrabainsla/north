@@ -196,6 +196,20 @@ class McpManager:
             await self._start(name, config, registry)
             return True
 
+    async def reconnect(self, registry: ToolRegistry) -> dict[str, str]:
+        """Start each server again that does not answer. Each server in use, with why it does not work, or ""."""
+        for row in self.servers():
+            if row.state == FAILED or (row.state == RUNNING and not await self._answers(row.name)):
+                await self.restart(row.name, registry)
+        return {row.name: row.detail for row in self.servers() if row.state in (RUNNING, FAILED)}
+
+    async def _answers(self, name: str) -> bool:
+        try:
+            await self._clients[name].refresh_tools()
+        except (McpError, KeyError):
+            return False
+        return True
+
     async def _connect(self, name: str, config: McpServerConfig) -> McpClient:
         """A started client for *config*. A server that does not start is closed, and the reason is raised."""
         client = McpClient(name, config)

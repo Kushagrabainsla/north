@@ -36,7 +36,7 @@ steps:                         # a non-empty list; step names are unique
 
 ## How north uses it
 
-- `orchestrator/app.py` `_build_flows` makes `FlowRegistry(builtin_dir=resources/builtin-flows, learned_dir=~/.north/flows)`. It hides `nightly-check` with `require` unless a north project folder is registered.
+- `orchestrator/app.py` `_build_flows` makes `FlowRegistry(builtin_dir=resources/builtin-flows, learned_dir=~/.north/flows)`.
 - `orchestrator/app.py` makes `FlowRunStore(~/.north/flow_runs.db)` and calls `pause_interrupted` at startup. The nightly cleanup calls `prune`.
 - `tools/universal/flow_runner.py` (`FlowRunner`) runs steps and writes checkpoints. `tools/universal/create_flow.py`, `use_flow.py` and `flow_schedules.py` make, show and schedule flows.
 - `orchestrator/api/cron.py`, `tools/universal/flow_schedules.py` and `web/extensions.py` call `schedulable_flow_error` before they put a flow on a schedule.

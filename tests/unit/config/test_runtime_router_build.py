@@ -35,6 +35,9 @@ class _FakeRouter:
     async def refresh_catalog(self) -> None:
         """The new router fills its catalog before it is swapped in."""
 
+    def take_over(self, old) -> None:  # noqa: ANN001
+        self.replaced = old
+
 
 @pytest.fixture
 def captured_build_router(monkeypatch):
@@ -113,9 +116,10 @@ def test_rebuild_runtime_router_omits_models_db_and_reads_deps(monkeypatch, capt
 
     north_settings = object()
     confidence_tracker = object()
-    deps = SimpleNamespace(north_settings=north_settings, confidence_tracker=confidence_tracker)
+    old = _FakeRouter()
+    deps = SimpleNamespace(north_settings=north_settings, confidence_tracker=confidence_tracker, inference_router=old)
 
-    rebuild_runtime_router(deps)
+    assert rebuild_runtime_router(deps).replaced is old, "it reports where the old router did"
 
     kwargs = captured_build_router[0]
     assert kwargs["models_db_path"] is None

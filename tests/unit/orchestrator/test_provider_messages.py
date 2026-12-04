@@ -180,6 +180,6 @@ def test_a_removed_provider_takes_its_message_with_it() -> None:
     dispatcher.set_provider_watch(messages)
     messages.cannot_answer("acme", "no credit")
 
-    dispatcher.rebuild([])
+    ModelDispatcher([]).take_over(dispatcher)
 
     assert notices.waiting() == []

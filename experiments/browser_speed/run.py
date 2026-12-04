@@ -136,7 +136,7 @@ def main(argv: list[str]) -> None:
 def run_tasks(profile_id: str, names: list[str], results: Path = _RESULTS) -> tuple[list[dict], Path]:
     """Run the named tasks in a scratch north with *profile_id*; their results, and the folder that keeps them.
 
-    Also what the nightly check's live browser test runs (tests/live/test_browser_live.py).
+    Also what the live browser test runs (tests/live/test_browser_live.py).
     """
     settings = json.loads((_REAL_HOME / "settings.json").read_text())
     profile = next(p for p in settings["browser_profiles"] if p["id"] == profile_id)
