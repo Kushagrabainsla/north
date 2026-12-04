@@ -56,6 +56,7 @@ def test_a_task_waiting_on_you_holds_no_concurrency_slot() -> None:
     store = ApprovalStore()
     orchestrator = Orchestrator.__new__(Orchestrator)  # exercise one method, not the whole graph
     orchestrator._approval_store = store
+    orchestrator._interaction = None
     orchestrator._active_tasks = {f"t{i}": object() for i in range(MAX_CONCURRENT_TASKS)}
     store.add(_card("t0"))
 
