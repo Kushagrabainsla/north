@@ -32,6 +32,7 @@ from approval.callback_server import app as callback_app
 from approval.decider import MemoryDecider
 from approval.effects import EffectLog
 from approval.interaction import UserInteraction
+from approval.model_wait import ModelWait
 from approval.policy import ApprovalPolicy
 from approval.rejections import RejectionLog
 from approval.store import ApprovalStore
@@ -1022,6 +1023,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The one decision point every tool, agent and the orchestrator share.
     # Reads the mode at decision time, so a runtime change via the settings
     # API takes effect immediately - no restart.
+    # Where a request waits when no model could answer for Autonomous, and the one notice that says why (#131).
+    model_wait = ModelWait(deps.notice_store)
+    model_wait.forget_old_notice()
     approval_policy = ApprovalPolicy(
         mode_provider=lambda: deps.north_settings.autonomy,
         unattended=UnattendedPolicy.from_settings(settings, store=unattended_rules),
@@ -1030,6 +1034,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Which runs are chats, and what you said in them: the decider reads your messages,
         # and a no in a chat is a card you can overrule (issue #82, item 1).
         sessions=ConversationStore(settings.north_home / "web.db").session_of,
+        model_wait=model_wait,
     )
     # The approval layer: the one object every tool, flow, agent and the
     # orchestrator asks through.

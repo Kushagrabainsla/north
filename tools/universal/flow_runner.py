@@ -167,6 +167,9 @@ class FlowRunner:
         up (issue #133). The newer run asks in its place, so one question waits. A run that works
         stays, and so do a test run, a run being tried again and the firing's own run (*keeping*).
 
+        A run whose action waits for the approval model is the same (issue #131). Left alone, each
+        day's run would wait, and all of them would act at one time when the model answered.
+
         The run is recorded first, so the stop does not record it again as cancelled by you. Its job
         is stopped next, and its cards are closed last: closed first, the step would wake and continue.
         """
@@ -181,15 +184,21 @@ class FlowRunner:
                 or run.run_id == keeping
                 or run.run_id in self._resuming
                 or not run.task_id
-                or not self._interaction.blocked_on_you(run.task_id)
             ):
+                continue
+            # The run waits in the approval layer: for you on a card, or for the approval model.
+            if self._interaction.blocked_on_you(run.task_id):
+                waited_for = "your answer"
+            elif run.task_id in self._interaction.tasks_waiting_for_model():
+                waited_for = "the approval model"
+            else:
                 continue
             ended = self._store.update(
                 run.run_id,
                 status="cancelled",
                 current_step=run.current_step,
                 outputs=run.outputs,
-                error=f"{REPLACED_REASON} for your answer.",
+                error=f"{REPLACED_REASON} for {waited_for}.",
             )
             await self._stop_job(run.task_id)
             self._interaction.release(run.task_id)

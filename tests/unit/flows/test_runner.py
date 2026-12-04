@@ -1749,6 +1749,50 @@ async def test_a_runner_that_cannot_stop_a_job_replaces_no_run_that_waits_on_you
     await jobs.end()
 
 
+async def test_a_schedule_firing_replaces_a_run_that_waits_for_the_approval_model(tmp_path):
+    """Issue #131: with no model for Autonomous, each day's run would wait, and all would act at one time."""
+    from approval.interaction import UserInteraction
+    from approval.model_wait import ModelWait
+    from approval.policy import Action, ActionKind, ApprovalPolicy
+    from approval.store import ApprovalStore
+    from approval.unattended import UnattendedPolicy
+    from config.approval_mode import ApprovalMode
+    from inference.exceptions import AllModelsRateLimitedError
+
+    class NoModel:
+        async def rule(self, action, session=None):
+            raise AllModelsRateLimitedError("No model could serve approval_decider")
+
+    policy = ApprovalPolicy(
+        mode_provider=lambda: ApprovalMode.AUTONOMOUS,
+        unattended=UnattendedPolicy(),
+        decider=NoModel(),
+        model_wait=ModelWait(retry_seconds=0.01),
+    )
+    interaction = UserInteraction(ApprovalStore(), policy=policy)
+
+    class SendingAgent(FakeAgent):
+        """Its step takes an action that the approval model must rule on."""
+
+        async def run(self, payload):
+            send = Action(agent=self.name, kind=ActionKind.SHELL_COMMAND, summary="send the mail", command="send")
+            await policy.rule(send, payload.task_id)
+            return await super().run(payload)
+
+    runner, store, _, jobs = _asking_runner(tmp_path, agent=SendingAgent())
+    runner._interaction = interaction
+    jobs.live["job-1"] = asyncio.create_task(runner.run("demo", task_id="job-1", trigger="schedule"))
+    await _until(lambda: "job-1" in interaction.tasks_waiting_for_model())
+
+    (replaced,) = await runner.replace_asking("demo")
+
+    assert replaced.status == "cancelled"
+    assert replaced.error == "Replaced by a newer run while it waited for the approval model."
+    assert jobs.stopped == ["job-1"]
+    await asyncio.gather(*jobs.live.values(), return_exceptions=True)
+    assert interaction.tasks_waiting_for_model() == frozenset()
+
+
 async def test_a_run_you_cancel_while_it_waits_on_your_answer_takes_its_card_with_it(tmp_path):
     """The card stayed after the cancel. It still counted as waiting on you, and an answer did nothing."""
     runner, store, interaction, jobs = _asking_runner(tmp_path)

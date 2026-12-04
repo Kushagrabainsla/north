@@ -724,7 +724,10 @@ class Orchestrator:
         return frozenset(self._active_tasks)
 
     def is_waiting_on_you(self, task_id: str) -> bool:
-        """Whether *task_id* is paused on a card only you can answer - not working, not stuck."""
+        """Whether *task_id* is paused in the approval layer - not working, not stuck.
+
+        It waits on a card only you can answer, or for the approval model to answer again.
+        """
         return task_id in self._tasks_waiting_on_you()
 
     def _working_tasks(self) -> int:
@@ -736,7 +739,11 @@ class Orchestrator:
         return len(self._active_tasks.keys() - self._tasks_waiting_on_you())
 
     def _tasks_waiting_on_you(self) -> set[str]:
-        return self._approval_store.tasks_waiting_on_you() if self._approval_store is not None else set()
+        """Tasks that wait in the approval layer: on a card for you, or for the approval model (issue #131)."""
+        waiting = set(self._approval_store.tasks_waiting_on_you()) if self._approval_store is not None else set()
+        if self._interaction is not None:
+            waiting |= self._interaction.tasks_waiting_for_model()
+        return waiting
 
     @property
     def running_task_store(self) -> RunningTaskStore | None:

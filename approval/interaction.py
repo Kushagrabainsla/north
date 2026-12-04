@@ -95,6 +95,10 @@ class UserInteraction:
         """Close the cards *task_id* waited in. It ended, so an answer to them could do nothing."""
         self._store.cancel_for_task(task_id)
 
+    def tasks_waiting_for_model(self) -> frozenset[str]:
+        """The tasks with a request that waits for the approval model: no model could answer it yet."""
+        return self._policy.model_wait.tasks() if self._policy is not None else frozenset()
+
     async def request_approval_status(
         self,
         *,

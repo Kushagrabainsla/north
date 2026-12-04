@@ -28,6 +28,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from approval.model_wait import ModelWait
 from approval.models import ApprovalDecision, DecidedBy, MemoryRef
 from approval.session import NO_SESSION, Session, SessionReader
 from approval.unattended import forbidden_reason
@@ -252,8 +253,10 @@ class Answer:
 class Decider(Protocol):
     """Decides for the user in Autonomous, from what north knows about them.
 
-    Returns None when it cannot decide - no model, an error, an unreadable
-    reply - and the card then waits for the user. See `approval/decider.py`.
+    Returns None when it cannot decide - an error, an unreadable reply, an
+    abstention - and the card then waits for the user. See `approval/decider.py`.
+    When no model could answer it raises that error instead: the request then
+    waits for the model, not for the user (`approval/model_wait.py`).
     *session* is the run the request belongs to: whether it is a chat, and the user's messages.
     """
 
@@ -275,8 +278,19 @@ class ApprovalPolicy:
     # The memory decider's refusals in each task, for DECIDER_REFUSAL_LIMIT. Kept in
     # memory: after a restart the count starts again, which only asks sooner.
     _refusals: Counter[str] = field(default_factory=Counter, repr=False)
+    # Where a request waits when no model could answer for the memory decider.
+    model_wait: ModelWait = field(default_factory=ModelWait)
 
     async def rule(self, action: Action, task_id: str | None = None) -> Ruling:
+        """Decide whether *action* runs, asks, or is refused, once the mode's decider can answer.
+
+        In Autonomous the memory decider needs a model. When none could answer, the action waits
+        and is ruled on again: no model is a fault to correct, not a question for the user (issue
+        #131). The mode is read again each time, so a change to Ask or Safe puts the card to them.
+        """
+        return await self.model_wait.until_answered(task_id, lambda: self._rule_now(action, task_id))
+
+    async def _rule_now(self, action: Action, task_id: str | None) -> Ruling:
         """Decide whether *action* runs, asks, or is refused.
 
         The tiers are ordered from the least to the most judgement involved -
@@ -353,6 +367,13 @@ class ApprovalPolicy:
         return Ruling(Verdict.ASK, "not covered by any rule")
 
     async def answer(self, card: Card) -> Answer | None:
+        """Answer a question card for the user, or None to ask, once the mode's decider can answer.
+
+        A question waits for a model as an action does (`rule`).
+        """
+        return await self.model_wait.until_answered(card.task_id, lambda: self._answer_now(card))
+
+    async def _answer_now(self, card: Card) -> Answer | None:
         """Answer a question card for the user, or None to ask.
 
         YOLO gives the yes answer. Autonomous lets the memory decider answer.

@@ -19,9 +19,13 @@ Text an agent wrote, or that came from outside north, is marked untrusted: it
 is judged, never obeyed. The model is picked by the ``approval_decider`` routing
 part, so manual routing uses the pinned model like every other call.
 
-When it cannot decide - no model, an error, an unreadable reply, or an
-abstention - it returns None and the card waits for you. That is the one case
-Autonomous pauses.
+When it cannot decide - an error, an unreadable reply, or an abstention - it
+returns None and the card waits for you. That is the one case Autonomous asks.
+
+When no model could answer at all - no credit, a provider that is down, no
+network - it raises that error. That is not a question for you: the request
+waits for the model and north asks again (issue #131, `approval/model_wait.py`).
+One account with no credit put 36 cards to you in 6 days.
 
 An action that leaves the sandbox (a push, a host it was not given), sends
 something to a person, spends money or destroys is the same: it is approved only
@@ -51,6 +55,7 @@ from typing import TYPE_CHECKING, Any
 from approval.models import ApprovalDecision, Card, DecidedBy, MemoryKind, MemoryRef
 from approval.policy import Action, Answer
 from approval.session import NO_SESSION, Session
+from inference.exceptions import missing_resource
 from inference.models import CompletionRequest
 from memory import ContextDocument
 from utils.prompts import load_prompt
@@ -191,7 +196,11 @@ class MemoryDecider:
                 )
             )
             reply = extract_json(response.text)
-        except Exception:
+        except Exception as exc:
+            if missing_resource(exc):
+                # No model or no network is not "cannot decide". The policy makes the request
+                # wait for the model, not for you (issue #131, `approval/model_wait.py`).
+                raise
             logger.warning("Memory decider: the model call failed - the card waits for you", exc_info=True)
             return None
         if isinstance(reply, dict) and str(reply.get("decision") or "").strip().lower() == "abstain":

@@ -17,6 +17,7 @@ from approval.approval_memory import ApprovalMemory
 from approval.decider import COMPONENT, MemoryDecider
 from approval.models import ApprovalDecision, Card, CardType, MemoryKind, MemoryRef
 from approval.policy import Action, ActionKind
+from inference.exceptions import AllModelsRateLimitedError, ProviderAuthError
 from inference.models import CompletionRequest, CompletionResponse
 from inference.routing.parts import Order, profile_for
 from memory import ContextDocument, MemoryContext, MemoryPrincipal
@@ -238,6 +239,25 @@ async def test_an_unusable_reply_leaves_the_action_to_you(reply: object) -> None
     decider, _ = _decider(reply)
 
     assert await decider.rule(_deploy()) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AllModelsRateLimitedError("No model could serve approval_decider - credit balance is too low"),
+        ProviderAuthError("the key was rejected"),
+        ConnectionError("no route to host"),
+    ],
+    ids=["no model could serve", "a rejected key", "no network"],
+)
+async def test_no_answer_from_any_model_is_raised_not_left_to_you(error: Exception) -> None:
+    """Issue #131: that is a fault to wait out, not "cannot decide". The policy makes the request wait."""
+    decider, _ = _decider(error)
+
+    with pytest.raises(type(error)):
+        await decider.rule(_deploy())
+    with pytest.raises(type(error)):
+        await decider.answer(_question("Postgres", "SQLite"))
 
 
 @pytest.mark.parametrize(
