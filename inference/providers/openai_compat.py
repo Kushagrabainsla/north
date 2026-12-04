@@ -31,6 +31,7 @@ from inference.exceptions import (
     ProviderAuthError,
     ProviderUnavailableError,
     TranscriptionError,
+    error_for_status,
 )
 from inference.models import (
     CompletionRequest,
@@ -545,7 +546,10 @@ class OpenAICompatibleProvider:
     def _raise_for_status(self, response: httpx.Response, model_id: str) -> None:
         self._raise_cooldown_status(response, model_id)
         if response.status_code >= 400:
-            raise InferenceError(f"{self.name} returned {response.status_code} for {model_id}: {response.text[:200]}")
+            raise error_for_status(
+                f"{self.name} returned {response.status_code} for {model_id}: {response.text[:200]}",
+                response.status_code,
+            )
 
     async def _raise_for_stream_status(self, resp: httpx.Response, model_id: str) -> None:
         if resp.status_code == 401:
@@ -618,7 +622,9 @@ class OpenAICompatibleProvider:
             )
         if resp.status_code >= 400:
             detail = (await resp.aread()).decode("utf-8", errors="replace")[:200]
-            raise InferenceError(f"{self.name} returned {resp.status_code} for {model_id}: {detail}")
+            raise error_for_status(
+                f"{self.name} returned {resp.status_code} for {model_id}: {detail}", resp.status_code
+            )
 
     async def aclose(self) -> None:
         """Close the underlying HTTPX client."""

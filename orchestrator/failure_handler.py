@@ -9,7 +9,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from inference.exceptions import A_MODEL, missing_resource
+from inference.exceptions import A_MODEL, RequestRejectedError, missing_resource
 
 if TYPE_CHECKING:
     from orchestrator.stream import EventStreamManager
@@ -17,8 +17,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Error types where a retry cannot succeed: the failure is deterministic
-# (missing prompt file, bad pool name), so retrying just burns time and cost.
-_NON_RETRYABLE_ERROR_TYPES = frozenset({"config_error"})
+# (missing prompt file, bad pool name, a request the provider rejects), so
+# retrying just burns time and cost.
+_NON_RETRYABLE_ERROR_TYPES = frozenset({"config_error", "bad_request"})
 
 
 def classify_error(exc: Exception) -> str:
@@ -33,6 +34,7 @@ def classify_error(exc: Exception) -> str:
 
     Categories (mutually exclusive, checked in priority order):
       model_unavailable - no model could answer (`missing_resource` says "a model")
+      bad_request     - the provider rejected this request and answers others
       rate_limit      - provider returned HTTP 429 or equivalent
       context_overflow - model context window exceeded
       timeout         - network or asyncio timeout
@@ -45,6 +47,8 @@ def classify_error(exc: Exception) -> str:
     # wrapped in OrchestratorError and the like is still recognised.
     if missing_resource(exc) == A_MODEL:
         return "model_unavailable"
+    if isinstance(exc, RequestRejectedError):
+        return "bad_request"
 
     msg = str(exc).lower()
     name = type(exc).__name__

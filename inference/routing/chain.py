@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
+from inference.exceptions import RequestRejectedError
 from inference.facts.merge import ScorePrior
 from inference.facts.models import Endpoint, ModelFacts
 from inference.failure import Failure, Scope
@@ -203,9 +204,11 @@ class Attempt:
     candidate: Candidate
     endpoint: Endpoint
     failure: Failure | None = None
+    error: Exception | None = None
 
-    def failed(self, failure: Failure) -> None:
+    def failed(self, failure: Failure, error: Exception | None = None) -> None:
         self.failure = failure
+        self.error = error
 
     @property
     def model_id(self) -> str:
@@ -283,6 +286,8 @@ class ChainWalk:
     is_wired: Callable[[str], bool] | None = None
     considered: int = 0
     skipped: list[Skip] = field(default_factory=list)
+    # The attempts whose provider rejected the request itself.
+    rejected: list[Attempt] = field(default_factory=list)
     # (provider, is_free) -> why that tier is standing down for the rest of this walk
     stood_down: dict[tuple[str, bool], str] = field(default_factory=dict)
     # (provider, is_free) -> the distinct models that tier has rate-limited
@@ -327,6 +332,8 @@ class ChainWalk:
                         detail=attempt.failure.detail,
                     )
                 )
+                if isinstance(attempt.error, RequestRejectedError):
+                    self.rejected.append(attempt)
                 self._note_against_provider(attempt.failure, endpoint)
                 if attempt.failure.scope is Scope.REQUEST:
                     return
@@ -360,6 +367,16 @@ class ChainWalk:
         struck.add(failure.model_id)
         if len(struck) >= _PROVIDER_STRIKES:
             self.stood_down[tier] = f"rate limited on {len(struck)} models (stood down for this walk)"
+
+    def rejection(self) -> Attempt | None:
+        """The attempt whose provider rejected the request, if no other endpoint can take the request soon.
+
+        An endpoint that only cools down may accept it, so that is worth the wait.
+        """
+        refused = {(attempt.model_id, attempt.provider) for attempt in self.rejected}
+        if any(skip.retry_after and (skip.model, skip.provider) not in refused for skip in self.skipped):
+            return None
+        return self.rejected[0] if self.rejected else None
 
     def soonest_retry(self) -> float | None:
         """The shortest wait any skipped candidate named, so callers back off usefully."""

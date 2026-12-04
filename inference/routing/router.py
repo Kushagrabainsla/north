@@ -30,8 +30,9 @@ from inference.facts.identity import canonical
 from inference.facts.models import Entitlement
 from inference.failure import Failure, OutageCorroboration, Scope, classify, invalid_response
 from inference.model_policy import model_matches
+from inference.models import CompletionRequest
 from inference.routing.availability import AvailabilityView
-from inference.routing.chain import Candidate, ChainWalk, Requirements, context_of, narrow
+from inference.routing.chain import Attempt, Candidate, ChainWalk, Requirements, context_of, narrow
 from inference.routing.parts import PartProfile, kind_of, profile_for, with_power
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,10 @@ _MAX_WALKS = 8
 _WAIT_GRACE_SECONDS = 0.5
 # How long before asking again after an empty reply.
 _EMPTY_REPLY_PAUSE_SECONDS = 1.0
+
+# The small question that tells a provider at fault from a request at fault.
+_CHECK_PROMPT = "Reply with the word OK."
+_CHECK_MAX_TOKENS = 256
 
 # Distinguishes "the walk produced no answer" from a call that legitimately
 # returned None.
@@ -236,12 +241,21 @@ class ChainRouter:
         the Anthropic SDK does. Once, one 502 failed a chat turn at once (issue #82,
         item 5). The chain is rebuilt after each wait, because what is available
         has changed.
+
+        A request that its provider rejected fails with that error, if the provider answers
+        other requests (issue #131). Reported as "no model could serve", it waited for ever.
         """
         waited = 0.0
+        checked = False
         for walked in range(1, _MAX_WALKS + 1):
             result, walk, profile = await self._walk(component, requirements, call_fn, is_valid, capability, task_id)
             if result is not _NO_RESULT:
                 return result
+            rejection = None if checked else walk.rejection()
+            if rejection is not None and rejection.error is not None:
+                checked = True
+                if await self._answers_other_requests(rejection):
+                    raise rejection.error
             wait = walk.soonest_retry()
             if wait is None or wait <= 0 or walked == _MAX_WALKS:
                 break
@@ -293,7 +307,7 @@ class ChainRouter:
                     ),
                     attempt,
                 )
-                attempt.failed(failure)
+                attempt.failed(failure, exc)
                 if failure.scope is Scope.REQUEST:
                     # The caller's problem, not the model's: nothing is cooled and
                     # walking on would only repeat it.
@@ -318,6 +332,29 @@ class ChainRouter:
         decision.outcome = EXHAUSTED
         self._decisions.record(_finish(decision, walk))
         return _NO_RESULT, walk, profile
+
+    async def _answers_other_requests(self, attempt: Attempt) -> bool:
+        """Whether the provider that rejected a request answers a small, correct one on the same model.
+
+        This is the evidence for whose fault a rejection is, and no word of the error is read. With
+        no credit in the account the small request fails too, so the work waits for the provider.
+        """
+        provider = self._provider_lookup(attempt.provider)
+        if provider is None:
+            return False
+        check = CompletionRequest(
+            prompt=_CHECK_PROMPT, component="provider_check", max_tokens=_CHECK_MAX_TOKENS, thinking=False
+        )
+        try:
+            await provider.complete(attempt.model_id, check)
+        except ModelDegenerateError:
+            pass  # an empty reply is still a reply: the provider took the request
+        except Exception as exc:
+            logger.warning("%s rejected a request and does not answer a small one: %s", attempt.provider, exc)
+            return False
+        logger.warning("%s answers a small request, so the rejected one is at fault", attempt.provider)
+        self._succeed(attempt)
+        return True
 
     # ---- outcome handling ----
 

@@ -115,7 +115,32 @@ class PaymentRequiredError(InferenceError):
         self.body = body
 
 
-class PayloadTooLargeError(InferenceError):
+# The statuses that judge the request itself: not valid, too large, not processable.
+_REJECTED_STATUSES = frozenset({400, 413, 422})
+
+
+class RequestRejectedError(InferenceError):
+    """A provider rejected this request. The status alone does not say whose fault that is.
+
+    Anthropic reports an account with no credit as a 400, the same status as for a body
+    that it cannot read. So the router asks the provider one small question before it
+    decides (`ChainRouter._answers_other_requests`, issue #131): a provider that answers
+    it is well, and the request is at fault and fails with this error.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def error_for_status(message: str, status_code: int) -> InferenceError:
+    """The error for an HTTP status that no more specific error covers."""
+    if status_code in _REJECTED_STATUSES:
+        return RequestRejectedError(message, status_code=status_code)
+    return InferenceError(message)
+
+
+class PayloadTooLargeError(RequestRejectedError):
     """The provider rejected the request as too large (HTTP 413).
 
     This is permanent for the current prompt - retrying with backoff never helps
@@ -142,7 +167,7 @@ class PayloadTooLargeError(InferenceError):
         self.body = body
 
 
-class ModelRefusedError(InferenceError):
+class ModelRefusedError(RequestRejectedError):
     """The provider refused to serve *this request* (HTTP 403).
 
     A content rule, a data policy, a region block - a fact about the request and

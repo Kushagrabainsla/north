@@ -170,7 +170,7 @@ def test_classify_error_tags_model_pool_exhaustion_as_model_unavailable() -> Non
 
 def test_a_tag_does_not_decide_what_waits() -> None:
     """Issue #131: the one rule is `missing_resource`. The tag is a label for the ledger."""
-    assert frozenset({"config_error"}) == _NON_RETRYABLE_ERROR_TYPES
+    assert frozenset({"config_error", "bad_request"}) == _NON_RETRYABLE_ERROR_TYPES
 
 
 def _missing() -> list[Exception]:
@@ -206,6 +206,16 @@ async def test_a_missing_resource_is_not_tried_again_in_place(tmp_path: Path, er
 
     assert await handler.handle_failure("t1", "north", error) is False
     assert ("t1", "north") not in handler._retry_counts
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_the_provider_rejects_is_not_sent_again(tmp_path: Path) -> None:
+    from inference.exceptions import RequestRejectedError
+
+    error = RequestRejectedError("anthropic returned 400: error parsing the body", status_code=400)
+
+    assert classify_error(error) == "bad_request"
+    assert await _make_handler(tmp_path).handle_failure("t1", "north", error) is False
 
 
 def test_each_error_that_means_no_model_has_the_same_tag() -> None:
