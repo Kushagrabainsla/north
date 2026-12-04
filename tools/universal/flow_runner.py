@@ -97,8 +97,11 @@ class FlowRunner:
         *,
         tool_registry=None,
         workspace: str = "",
+        stop_job: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
+        # Stops the scheduled job that runs a flow, by its id: a run's task id is its job's id.
+        self._stop_job = stop_job
         self._flows = flow_registry
         self._agents = agent_registry
         self._skills = skill_registry
@@ -155,6 +158,43 @@ class FlowRunner:
             and run.run_id not in self._resuming
             and (run.status == "waiting" or (run.status == "paused" and run.trigger == "schedule"))
         ]
+
+    async def replace_asking(self, flow_name: str, *, keeping: str = "") -> list[FlowRun]:
+        """End the scheduled runs of *flow_name* that wait on a card only you can answer; return them.
+
+        Such a run reads "running": its step waits in the card, which never expires. `replace_waiting`
+        left it, so each day's run asked the same question on a card of its own, and the cards piled
+        up (issue #133). The newer run asks in its place, so one question waits. A run that works
+        stays, and so do a test run, a run being tried again and the firing's own run (*keeping*).
+
+        The run is recorded first, so the stop does not record it again as cancelled by you. Its job
+        is stopped next, and its cards are closed last: closed first, the step would wake and continue.
+        """
+        if self._stop_job is None or self._interaction is None:
+            return []
+        replaced: list[FlowRun] = []
+        for run in self._store.list_runs(flow_name, limit=None):
+            if (
+                run.status != "running"
+                or run.trigger != "schedule"
+                or run.test_mode
+                or run.run_id == keeping
+                or run.run_id in self._resuming
+                or not run.task_id
+                or not self._interaction.blocked_on_you(run.task_id)
+            ):
+                continue
+            ended = self._store.update(
+                run.run_id,
+                status="cancelled",
+                current_step=run.current_step,
+                outputs=run.outputs,
+                error=f"{REPLACED_REASON} for your answer.",
+            )
+            await self._stop_job(run.task_id)
+            self._interaction.release(run.task_id)
+            replaced.append(ended)
+        return replaced
 
     def _stopped_in_a_row(self, run: FlowRun) -> list[FlowRun]:
         """The scheduled runs of *run*'s flow just before it that also stopped, newest first."""
@@ -290,11 +330,14 @@ class FlowRunner:
 
         Stopping a run's coroutine ends its step but writes nothing, so the run read
         "running" until the next start paused it as cut off, ready to resume work
-        you had cancelled.
+        you had cancelled. A card the step waited on goes with the run: it stayed, and
+        an answer to it did nothing.
         """
         run = self._store.latest_for_task(task_id)
         if run is None or run.status != "running":
             return None
+        if self._interaction is not None:
+            self._interaction.release(task_id)
         return self._store.update(
             run.run_id,
             status="cancelled",

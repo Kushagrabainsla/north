@@ -1578,3 +1578,184 @@ steps:
     run = store.latest_for_task("job1")
     assert run.status == "cancelled"
     assert run.error == "Cancelled while it ran."
+
+
+# ── A scheduled run that waits on your answer (issue #133) ───────────────────
+#
+# A step that asks you a question waits in the card, and the card never expires. The run read
+# "running", so the next day's run left it and asked the same question on a second card.
+
+
+class AskingAgent(FakeAgent):
+    """Its step asks you a question on a card and waits for the answer."""
+
+    def __init__(self, interaction) -> None:
+        super().__init__()
+        self._interaction = interaction
+
+    async def run(self, payload):
+        from approval.interaction import CardEvent
+        from approval.models import Card, CardType
+
+        card = Card.new(
+            type=CardType.QUESTION,
+            agent=self.name,
+            title="North - Question",
+            message="Which topics do you want?",
+            task_id=payload.task_id,
+        )
+        await self._interaction.ask_person(card, event=CardEvent.QUESTION)
+        return await super().run(payload)
+
+
+class Jobs:
+    """The scheduled jobs that run a flow, as the job processor holds them: it stops one by its id."""
+
+    def __init__(self, runner_tool: RunFlowTool, interaction) -> None:
+        self._tool = runner_tool
+        self._interaction = interaction
+        self.live: dict[str, asyncio.Task] = {}
+        self.stopped: list[str] = []
+
+    async def stop(self, job_id: str) -> None:
+        await asyncio.sleep(0)  # the processor writes the job's row first, so it yields before the stop
+        self.stopped.append(job_id)
+        self.live[job_id].cancel()
+
+    async def fire(self, job_id: str) -> None:
+        """A schedule fires: the job runs the flow, up to the question its step asks."""
+        self.live[job_id] = asyncio.create_task(self._tool.run_scheduled("demo", job_id))
+        await _until(lambda: self._interaction.blocked_on_you(job_id))
+
+    async def end(self) -> None:
+        for job in self.live.values():
+            job.cancel()
+        await asyncio.gather(*self.live.values(), return_exceptions=True)
+
+
+async def _until(condition) -> None:
+    async def poll() -> None:
+        while not condition():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(poll(), 5)
+
+
+def _asking_runner(tmp_path, *, agent=None):
+    from approval.interaction import UserInteraction
+    from approval.store import ApprovalStore
+
+    interaction = UserInteraction(ApprovalStore())
+    store = FlowRunStore(tmp_path / "runs.db")
+    runner = FlowRunner(
+        _flow(tmp_path, _THREE_STEPS),
+        FakeAgents(agent or AskingAgent(interaction)),
+        _skills(tmp_path),
+        store,
+        interaction,
+    )
+    jobs = Jobs(RunFlowTool(runner), interaction)
+    runner._stop_job = jobs.stop
+    return runner, store, interaction, jobs
+
+
+async def test_a_schedule_firing_replaces_a_run_that_waits_on_your_answer(tmp_path):
+    runner, store, interaction, jobs = _asking_runner(tmp_path)
+    await jobs.fire("job-1")
+
+    await jobs.fire("job-2")
+
+    assert [card.task_id for card in interaction._store.pending()] == ["job-2"], "one question waits, the newest"
+    assert jobs.stopped == ["job-1"]
+    with pytest.raises(asyncio.CancelledError):
+        await jobs.live["job-1"]
+    replaced = store.latest_for_task("job-1")
+    assert replaced.status == "cancelled"
+    assert replaced.error == "Replaced by a newer run while it waited for your answer."
+    assert store.latest_for_task("job-2").status == "running"
+    await jobs.end()
+
+
+async def test_the_stop_of_a_replaced_run_does_not_record_it_as_cancelled_by_you(tmp_path):
+    """The job's stop reaches `cancel_running`, as a cancel of yours does: the reason must stay."""
+    runner, store, _, jobs = _asking_runner(tmp_path)
+    await jobs.fire("job-1")
+    await jobs.fire("job-2")
+
+    assert runner.cancel_running("job-1") is None
+
+    assert store.latest_for_task("job-1").error.startswith("Replaced by a newer run")
+    await jobs.end()
+
+
+async def test_a_run_that_works_is_not_replaced(tmp_path):
+    """Only a run that waits on you is replaced. A long run that still works keeps its work."""
+    started = asyncio.Event()
+
+    class SlowAgent(FakeAgent):
+        async def run(self, payload):
+            started.set()
+            await asyncio.sleep(30)
+
+    runner, store, _, jobs = _asking_runner(tmp_path, agent=SlowAgent())
+    jobs.live["job-1"] = asyncio.create_task(runner.run("demo", task_id="job-1", trigger="schedule"))
+    await asyncio.wait_for(started.wait(), 5)
+
+    assert await runner.replace_asking("demo") == []
+
+    assert store.latest_for_task("job-1").status == "running" and jobs.stopped == []
+    await jobs.end()
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        {"trigger": "schedule", "test_mode": True},  # evidence for activation, not the schedule's work
+        {"trigger": ""},  # you started it: it is not the schedule's to end
+    ],
+    ids=["a test run", "a run you started"],
+)
+async def test_a_run_the_schedule_did_not_start_keeps_its_question(tmp_path, start):
+    runner, store, interaction, jobs = _asking_runner(tmp_path)
+    jobs.live["job-1"] = asyncio.create_task(runner.run("demo", task_id="job-1", **start))
+    await _until(lambda: interaction.blocked_on_you("job-1"))
+
+    assert await runner.replace_asking("demo") == []
+
+    assert [card.task_id for card in interaction._store.pending()] == ["job-1"]
+    await jobs.end()
+
+
+async def test_a_firing_that_comes_back_does_not_replace_its_own_run(tmp_path):
+    runner, _, interaction, jobs = _asking_runner(tmp_path)
+    await jobs.fire("job-1")
+    own = runner.run_of_firing("job-1")
+
+    assert await runner.replace_asking("demo", keeping=own.run_id) == []
+
+    assert interaction.blocked_on_you("job-1")
+    await jobs.end()
+
+
+async def test_a_runner_that_cannot_stop_a_job_replaces_no_run_that_waits_on_you(tmp_path):
+    """Its card closed with the job still alive, the step would wake and continue with no answer."""
+    runner, _, interaction, jobs = _asking_runner(tmp_path)
+    runner._stop_job = None
+    await jobs.fire("job-1")
+
+    assert await runner.replace_asking("demo") == []
+
+    assert interaction.blocked_on_you("job-1")
+    await jobs.end()
+
+
+async def test_a_run_you_cancel_while_it_waits_on_your_answer_takes_its_card_with_it(tmp_path):
+    """The card stayed after the cancel. It still counted as waiting on you, and an answer did nothing."""
+    runner, store, interaction, jobs = _asking_runner(tmp_path)
+    await jobs.fire("job-1")
+    await jobs.end()
+
+    runner.cancel_running("job-1")
+
+    assert interaction._store.pending() == []
+    assert store.latest_for_task("job-1").error == "Cancelled while it ran."
