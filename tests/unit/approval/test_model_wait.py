@@ -2,7 +2,7 @@
 
 North took "no model could answer" for "the model cannot decide" and put the card to you: 36 cards
 in 6 days while one account had no credit. Now the request waits in the approval layer, north asks
-the model again, and one notice on the dashboard says why.
+the model again. The message of the provider says why (`tests/unit/orchestrator/test_provider_messages.py`).
 """
 
 from __future__ import annotations
@@ -12,9 +12,8 @@ import asyncio
 import pytest
 
 from approval.interaction import UserInteraction
-from approval.model_wait import NOTICE_KEY, ModelWait
+from approval.model_wait import ModelWait
 from approval.models import ApprovalDecision, Card, CardType, DecidedBy
-from approval.notices import NoticeStore
 from approval.policy import Action, ActionKind, Answer, ApprovalPolicy, Verdict
 from approval.store import ApprovalStore
 from approval.unattended import UnattendedPolicy
@@ -50,12 +49,12 @@ class NoModelAtFirst:
         raise self._error
 
 
-def _policy(decider, *, notices: NoticeStore | None = None, mode=lambda: ApprovalMode.AUTONOMOUS) -> ApprovalPolicy:
+def _policy(decider, *, mode=lambda: ApprovalMode.AUTONOMOUS) -> ApprovalPolicy:
     return ApprovalPolicy(
         mode_provider=mode,
         unattended=UnattendedPolicy(),
         decider=decider,
-        model_wait=ModelWait(notices, retry_seconds=0.01),
+        model_wait=ModelWait(retry_seconds=0.01),
     )
 
 
@@ -100,38 +99,6 @@ async def test_the_task_counts_as_waiting_from_the_first_failure_until_the_answe
     assert policy.model_wait.tasks() == frozenset()
 
 
-async def test_one_notice_says_why_and_goes_when_no_request_waits() -> None:
-    notices = NoticeStore()
-    decider = NoModelAtFirst()
-    policy = _policy(decider, notices=notices)
-    rulings = [asyncio.create_task(policy.rule(_deploy(), task)) for task in ("t1", "t2")]
-
-    await _until(lambda: decider.calls >= 6)
-    (notice,) = notices.waiting()
-    assert notice.key == NOTICE_KEY and notice.title == "The approval model cannot answer"
-    assert "a model is missing" in notice.message and "credit balance is too low" in notice.message
-    assert "Ask or Safe" in notice.message
-
-    decider.works = True
-    await asyncio.gather(*rulings)
-    assert notices.waiting() == []
-
-
-async def test_a_notice_you_dismissed_does_not_come_back_each_minute() -> None:
-    notices = NoticeStore()
-    decider = NoModelAtFirst()
-    policy = _policy(decider, notices=notices)
-    ruling = asyncio.create_task(policy.rule(_deploy(), "t1"))
-    await _until(lambda: notices.waiting() != [])
-
-    notices.dismiss(notices.waiting()[0].id)
-    seen = decider.calls
-    await _until(lambda: decider.calls >= seen + 3)
-
-    assert notices.waiting() == []
-    ruling.cancel()
-
-
 async def test_a_change_to_ask_puts_the_waiting_action_to_you() -> None:
     """The mode is read again after each wait, so you can answer the cards yourself."""
     mode = [ApprovalMode.AUTONOMOUS]
@@ -148,11 +115,9 @@ async def test_a_change_to_ask_puts_the_waiting_action_to_you() -> None:
 
 async def test_a_model_that_cannot_decide_still_asks_you_at_once() -> None:
     """A model that answers "I cannot decide this" is a question for you. Only no answer at all waits."""
-    notices = NoticeStore()
-    policy = _policy(StubDecider(None), notices=notices)
+    policy = _policy(StubDecider(None))
 
     assert (await policy.rule(_deploy(), "t1")).verdict is Verdict.ASK
-    assert notices.waiting() == []
 
 
 async def test_an_error_that_is_not_a_missing_model_is_raised_as_it_is() -> None:
@@ -165,8 +130,7 @@ async def test_an_error_that_is_not_a_missing_model_is_raised_as_it_is() -> None
 
 
 async def test_a_task_that_stops_while_it_waits_does_not_wait_any_more() -> None:
-    notices = NoticeStore()
-    policy = _policy(NoModelAtFirst(), notices=notices)
+    policy = _policy(NoModelAtFirst())
     ruling = asyncio.create_task(policy.rule(_deploy(), "t1"))
     await _until(lambda: "t1" in policy.model_wait.tasks())
 
@@ -174,7 +138,6 @@ async def test_a_task_that_stops_while_it_waits_does_not_wait_any_more() -> None
     await asyncio.gather(ruling, return_exceptions=True)
 
     assert policy.model_wait.tasks() == frozenset()
-    assert notices.waiting() == []
 
 
 @pytest.mark.parametrize(
@@ -186,16 +149,6 @@ def test_north_asks_again_after_a_minute_or_the_providers_shorter_time(retry_aft
     error = AllModelsRateLimitedError("no model", retry_after=retry_after)
 
     assert ModelWait()._seconds(error) == seconds
-
-
-def test_a_notice_left_from_before_a_restart_goes_at_start() -> None:
-    """At start nothing waits. A run that waited is paused, and its notice is not true any more."""
-    notices = NoticeStore()
-    notices.add(title="The approval model cannot answer", message="old", source="approval", key=NOTICE_KEY)
-
-    ModelWait(notices).forget_old_notice()
-
-    assert notices.waiting() == []
 
 
 # ── The rest of north sees the wait ───────────────────────────────────────────

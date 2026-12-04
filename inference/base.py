@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from inference.models import (
     CompletionRequest,
@@ -16,6 +17,14 @@ from inference.models import (
     TranscriptionRequest,
     TranscriptionResponse,
 )
+
+
+class ProviderWatch(Protocol):
+    """Told when a provider leaves a call with no answer, and when it answers."""
+
+    def cannot_answer(self, provider: str, why: str) -> None: ...
+
+    def answers(self, provider: str) -> None: ...
 
 
 class InferenceRouter(ABC):
@@ -85,6 +94,10 @@ class InferenceRouter(ABC):
         """What trying provider *name* found: ("ready", ""), ("checking", ""), ("failing", why) or unknown."""
         del name
         return "unknown", ""
+
+    def set_provider_watch(self, watch: ProviderWatch | None) -> None:
+        """Set who is told that a provider cannot answer, and that it answers again. See `ProviderWatch`."""
+        del watch
 
     def set_model_sink(self, sink: Callable[[str, str], Awaitable[None]] | None) -> None:
         """Set who is told (task_id, model_id) as each tool-call completion starts.

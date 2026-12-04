@@ -22,7 +22,7 @@ import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
-from inference.exceptions import RequestRejectedError
+from inference.exceptions import ModelDegenerateError, RequestRejectedError
 from inference.facts.merge import ScorePrior
 from inference.facts.models import Endpoint, ModelFacts
 from inference.failure import Failure, Scope
@@ -288,6 +288,8 @@ class ChainWalk:
     skipped: list[Skip] = field(default_factory=list)
     # The attempts whose provider rejected the request itself.
     rejected: list[Attempt] = field(default_factory=list)
+    # The providers that replied, with nothing north could use. They are not at fault for the walk's end.
+    replied: set[str] = field(default_factory=set)
     # (provider, is_free) -> why that tier is standing down for the rest of this walk
     stood_down: dict[tuple[str, bool], str] = field(default_factory=dict)
     # (provider, is_free) -> the distinct models that tier has rate-limited
@@ -332,6 +334,8 @@ class ChainWalk:
                         detail=attempt.failure.detail,
                     )
                 )
+                if attempt.error is None or isinstance(attempt.error, ModelDegenerateError):
+                    self.replied.add(attempt.provider)
                 if isinstance(attempt.error, RequestRejectedError):
                     self.rejected.append(attempt)
                 self._note_against_provider(attempt.failure, endpoint)
@@ -405,6 +409,19 @@ class ChainWalk:
         # NEEDS_BILLING" reads as impossible and sent a reader hunting a bug that
         # was not there.
         return f"{self.considered} models / {len(self.skipped)} endpoints: {detail}"
+
+
+def why_no_answer(walks: Sequence[ChainWalk]) -> dict[str, str]:
+    """Each provider that gave one call no answer, and why: its own sentence where it was called."""
+    called: dict[str, str] = {}
+    known: dict[str, str] = {}
+    for walk in walks:
+        for skip in walk.skipped:
+            if walk.is_wired is not None and not walk.is_wired(skip.provider):
+                continue
+            (called if skip.tried else known).setdefault(skip.provider, skip.detail or skip.reason)
+    replied = {provider for walk in walks for provider in walk.replied}
+    return {provider: why for provider, why in (known | called).items() if provider not in replied}
 
 
 def _describe_requirements(requirements: Requirements | None) -> str:
