@@ -26,6 +26,7 @@ from ledger.base import LedgerFilters, LedgerWriter
 from ledger.models import LedgerEntry, LedgerSource
 from utils.prompts import load_prompt
 from utils.repository import repository_identity
+from utils.text import extract_json
 
 if TYPE_CHECKING:
     from memory.episodic import EpisodicStore
@@ -48,6 +49,16 @@ _TERMINAL_OUTCOME: dict[str, str] = {
     "task_completed_with_failures": "partial",
     "task_failed": "failed",
     "task_cancelled": "cancelled",
+}
+# The note's four lines. Asked for as a schema, so the router sends the task to the
+# next model when a reply does not have them. As plain text, any reply was kept: a 7B
+# model wrote 27 notes in its own form, some of them invented and two of them empty.
+_NOTE_LINES = {"asked": "Asked", "did": "Did", "result": "Result", "next_time": "Next time"}
+_NOTE_SCHEMA = {
+    "type": "object",
+    "properties": {name: {"type": "string"} for name in _NOTE_LINES},
+    "required": list(_NOTE_LINES),
+    "additionalProperties": False,
 }
 _APPROVAL_ACTION_PREFIX = "approval_responded:"
 
@@ -270,15 +281,11 @@ class EpisodeConsolidator:
                     ),
                     component="episode_consolidator",
                     task_id=None,  # task already finished; no live cost to attribute
+                    response_schema=_NOTE_SCHEMA,
                 )
             )
-            text = response.text.strip()
-            # Guard/classifier models sometimes return a bare float score; discard those.
-            try:
-                float(text)
-                return fallback
-            except ValueError:
-                return text or fallback
+            note = extract_json(response.text)
+            return "\n".join(f"{label}: {str(note[name]).strip()}" for name, label in _NOTE_LINES.items())
         except Exception as exc:
             # With the model away, try again later: the raw fallback cut a task
             # and its error off mid-sentence and was recalled like a lesson.

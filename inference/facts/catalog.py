@@ -4,6 +4,7 @@ On each refresh:
 
 1. provider catalogs   -> endpoint rows (which models exist where, and their terms)
 2. OpenRouter /models  -> facts + endpoint rows + measured scores
+                          (with no account: the facts and scores of its public list, daily)
 3. LiteLLM json        -> facts (daily, from disk cache)
 4. canonicalise every id
 5. merge facts by rank -> persist with provenance
@@ -94,10 +95,13 @@ class FactsCatalog:
         store: ModelFactsStore,
         *,
         litellm: LiteLLMSource | None = None,
+        openrouter: openrouter_source.OpenRouterSource | None = None,
         cache_dir: Path | None = None,
     ) -> None:
         self._store = store
-        self._litellm = litellm or LiteLLMSource((cache_dir or store.db_path.parent / "cache") / "litellm_models.json")
+        cache_dir = cache_dir or store.db_path.parent / "cache"
+        self._litellm = litellm or LiteLLMSource(cache_dir / "litellm_models.json")
+        self._openrouter = openrouter or openrouter_source.OpenRouterSource(cache_dir / "openrouter_models.json")
         self._snapshot = CatalogSnapshot()
         # Keyed on the whole profile, not just the part name: the power dial can
         # reshape a part's ordering, and two orderings are two chains.
@@ -221,7 +225,8 @@ class FactsCatalog:
             endpoints.extend(provider_catalog.endpoints_from_models(models))
             fact_records.extend(provider_catalog.inferred_facts(models))
 
-        # 2. OpenRouter: the only source carrying measured coding/agentic scores.
+        # 2. OpenRouter: the only source carrying measured scores.
+        described = False
         for provider in providers:
             if not isinstance(provider, CatalogFactSource):
                 continue
@@ -231,6 +236,9 @@ class FactsCatalog:
             source_facts, source_endpoints = openrouter_source.facts_from_catalog(raw)
             fact_records.extend(source_facts)
             endpoints.extend(source_endpoints)
+            described = True
+        if not described:
+            fact_records.extend(await self._openrouter.load())
 
         # 3. LiteLLM: describes models no other source does, the codex line included.
         fact_records.extend(await self._litellm.load())
@@ -256,10 +264,10 @@ class FactsCatalog:
         stored_endpoints = self._safe_load_endpoints(deduped)
         self._publish(merged, stored_endpoints)
         logger.info(
-            "Model facts refreshed: %d models, %d endpoints, %d with measured coding scores",
+            "Model facts refreshed: %d models, %d endpoints, %d with measured scores",
             len(merged),
             len(stored_endpoints),
-            sum(1 for record in merged.values() if record.value("coding_score") is not None),
+            sum(1 for record in merged.values() if record.value("intelligence_score") is not None),
         )
         await self._refresh_endpoint_detail(providers)
 

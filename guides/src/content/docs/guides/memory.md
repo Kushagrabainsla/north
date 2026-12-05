@@ -10,7 +10,7 @@ north uses this memory to do tasks your way, so you do not have to repeat yourse
 
 north learns from three sources:
 
-- **Your messages.** When a task ends, north reads the messages that you wrote in it. It keeps the facts, rules and goals that it finds.
+- **Your messages.** When a task ends, north reads the messages that you wrote in it. It reads your answers in a flow within an hour after the flow ends. It keeps the facts, rules and goals that it finds.
 - **Your files.** If you start it, north reads your documents one time. The section "Let north read your files" tells how.
 - **Your edits.** You can add and change facts and documents on the **Memory** page.
 

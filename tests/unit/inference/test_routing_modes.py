@@ -120,3 +120,52 @@ def test_the_litellm_disk_cache_survives_a_restart(tmp_path) -> None:
     facts = asyncio.run(LiteLLMSource(cache, client=_Client()).load())
     assert fetches == 0
     assert [record.canonical_id for record in facts] == ["m"]
+
+
+class _NoCatalog:
+    async def load(self) -> list:
+        return []
+
+
+def _chat_model(name: str, provider: str):
+    from inference.capability import ModelCapability, ModelInfo
+
+    return ModelInfo(
+        model_id=name,
+        provider_name=provider,
+        capabilities=frozenset({ModelCapability.COMPLETION}),
+        context_window=128_000,
+        cost_per_token=0.0,
+        base_quality=0.5,
+    )
+
+
+def test_models_are_scored_with_no_openrouter_account(tmp_path) -> None:
+    """Without the public scores every free model was equal, so the first by name did the memory work."""
+    import json
+
+    from inference.facts.catalog import FactsCatalog
+    from inference.facts.sources.openrouter import OpenRouterSource
+    from inference.facts.store import ModelFactsStore
+    from inference.routing.parts import profile_for
+
+    def listed(model: str, score: float) -> dict:
+        return {
+            "id": f"lab/{model}",
+            "supported_parameters": ["structured_outputs"],
+            "benchmarks": {"artificial_analysis": {"intelligence_index": score}},
+        }
+
+    cache = tmp_path / "openrouter_models.json"
+    cache.write_text(json.dumps({"data": [listed("able-a", 2.0), listed("zeta-z", 60.0), listed("other-o", 40.0)]}))
+    catalog = FactsCatalog(
+        ModelFactsStore(tmp_path / "models.db"), litellm=_NoCatalog(), openrouter=OpenRouterSource(cache)
+    )
+    ours = {"groq": {name: _chat_model(name, "groq") for name in ("able-a", "zeta-z")}}
+
+    asyncio.run(catalog.refresh([], ours))
+
+    chain = catalog.chain_for(profile_for("episode_consolidator"))
+    assert [candidate.canonical_id for candidate in chain] == ["zeta-z", "able-a"]
+    # A model that only OpenRouter serves has facts and no endpoint: there is no account to call it with.
+    assert "other-o" not in catalog.snapshot.endpoints_by_model

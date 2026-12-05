@@ -766,7 +766,7 @@ class FactStore:
     ) -> bool:
         """Store a fact about *about*, and keep only the newest thing said about it current.
 
-        Nothing else retires a fact: a model that judged which older facts a new one
+        Only this and the duplicate check retire a fact: a model that judged which older facts a new one
         makes untrue retired the user's visa status after one answer on a job form.
 
         Newest by when it was said, not when it was stored: extraction reads a

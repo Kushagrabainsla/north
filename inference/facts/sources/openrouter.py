@@ -10,6 +10,9 @@ whole point: they are what replaces a hand-written tier table.
 upstream providers OpenRouter itself routes to. north cannot address one of
 those directly, so it is used to enrich the OpenRouter endpoint row - best
 uptime, cheapest upstream price, and any quantization disagreement.
+
+The list is public, so north reads it with no OpenRouter account too: without it
+no model has a measured score, and equal models are then ranked by their names.
 """
 
 from __future__ import annotations
@@ -20,8 +23,10 @@ from typing import Any
 from inference.facts.identity import canonical, variant_of
 from inference.facts.merge import quantization_mismatch
 from inference.facts.models import Endpoint, ModelFacts, Rank, fact
+from inference.facts.sources.daily import DailyCatalog
 
 SOURCE = "openrouter"
+CATALOG_URL = "https://openrouter.ai/api/v1/models"
 # Artificial Analysis publishes its indices on a 0-100 scale; facts hold 0-1.
 _INDEX_SCALE = 100.0
 
@@ -59,7 +64,7 @@ def _index(benchmarks: dict, key: str, when: datetime) -> Any:
     return fact(float(raw) / _INDEX_SCALE, Rank.DECLARED, f"{SOURCE}.artificial_analysis", when)
 
 
-def facts_from_catalog(raw_models: list[dict]) -> tuple[list[ModelFacts], list[Endpoint]]:
+def facts_from_catalog(raw_models: list[dict], when: datetime | None = None) -> tuple[list[ModelFacts], list[Endpoint]]:
     """Parse a ``/models`` payload into fact records and endpoint rows.
 
     ``:free`` and ``:batch`` ids are endpoint variants of a model already in the
@@ -72,7 +77,7 @@ def facts_from_catalog(raw_models: list[dict]) -> tuple[list[ModelFacts], list[E
     cannot be dialled, so offering it as an endpoint would only produce a 400 on
     the cheapest row of a chain.
     """
-    when = datetime.now(UTC)
+    when = when or datetime.now(UTC)
     facts: list[ModelFacts] = []
     endpoints: list[Endpoint] = []
     for model in raw_models:
@@ -128,6 +133,20 @@ def facts_from_catalog(raw_models: list[dict]) -> tuple[list[ModelFacts], list[E
             )
         )
     return facts, endpoints
+
+
+class OpenRouterSource(DailyCatalog):
+    """The public model list, for an install with no OpenRouter account.
+
+    Only the facts are used. Its endpoints need an account, so none is offered.
+    """
+
+    name = "OpenRouter"
+    url = CATALOG_URL
+
+    def parse(self, raw: dict, when: datetime) -> list[ModelFacts]:
+        models = raw.get("data")
+        return facts_from_catalog(models if isinstance(models, list) else [], when)[0]
 
 
 def enrich_from_endpoints(endpoint: Endpoint, payload: dict) -> Endpoint:
