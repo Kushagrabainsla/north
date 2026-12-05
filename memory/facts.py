@@ -102,16 +102,16 @@ _MIGRATION_STATEMENTS = [
 # facts and lost answers ranked 4th or 5th; the meaning floor below is what keeps
 # a prompt that is about nothing from getting facts.
 _FACT_LIMIT: int = 10
-_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
-# The retroactive sweep uses a stricter bar than insert-time dedup, and the gap
-# is deliberate. On insert the store compares one new fact against recent ones
-# and rewrites a row in place. The sweep instead merges across the *whole* store
-# after the fact, so a wrong call silently destroys something no later write will
-# restore. At 0.85 it merged "paid biweekly on scheduled pay dates" into
-# "qualifies for holiday pay if scheduled at least 20 hours" - plainly two
-# different claims that happen to share vocabulary. Every pair that is genuinely
-# one claim restated scored 0.93 or above.
-_SWEEP_DEDUP_THRESHOLD: float = 0.93
+# Two facts at this cosine or above are one claim said twice; below it they are
+# two facts, however many words they share. One bar for the check on insert and
+# for the sweep. At 0.85 the sweep merged "paid biweekly on scheduled pay dates"
+# into "qualifies for holiday pay if scheduled at least 20 hours", and the insert
+# check, which then rewrote the older row in place, lost 79 of 96 answer turns on
+# LongMemEval before any search ran; one install's 12 fact pairs at 0.85-0.92 were
+# all different facts ("the relocation stipend may require repayment" against "may
+# defer the relocation stipend"). Every pair that is genuinely one claim restated
+# scored 0.93 or above.
+_SAME_CLAIM_SIMILARITY: float = 0.93
 # A fact enters recall by meaning only at this cosine or above; a fact that
 # shares a word with the query enters by words whatever its cosine.
 #
@@ -413,7 +413,7 @@ class FactStore:
         scored on a different scale, so pairs that are plainly the same claim
         survived - a real store held the same fact about hourly pay three times
         over. Re-embedding fixes the vectors but not the rows, so this sweeps once
-        afterwards, at the stricter _SWEEP_DEDUP_THRESHOLD.
+        afterwards, at _SAME_CLAIM_SIMILARITY.
 
         Survivor of each pair is the longer text: between "paid $70 per hour" and
         "paid $70 per hour, with payments made biweekly", the second states
@@ -436,7 +436,7 @@ class FactStore:
                 # Labelled differently, they are about different things however alike they read.
                 if about_a and about_b and about_a != about_b:
                     continue
-                if cosine_similarity(emb_a, emb_b) < _SWEEP_DEDUP_THRESHOLD:
+                if cosine_similarity(emb_a, emb_b) < _SAME_CLAIM_SIMILARITY:
                     continue
                 # Keep the longer text; it is the one that loses nothing.
                 if len(text_b) > len(text_a):
@@ -601,9 +601,10 @@ class FactStore:
            that keeps identical facts from flooding the store even while the
            embedding provider is rate-limited or down (e.g. 429s).
         2. Cosine similarity - semantic. When an embedding was produced and a
-           recent fact in the same category scores >= _DEDUP_SIMILARITY_THRESHOLD,
-           the existing row is updated in-place rather than a duplicate being
-           inserted (catches paraphrases the exact check misses).
+           recent fact in the same category scores >= _SAME_CLAIM_SIMILARITY, it
+           is the same claim said again: the new row is the current value and the
+           older is kept, superseded, as for a label. Nothing is overwritten, so
+           no wording is lost, and below the bar both facts stay current.
 
         *valid_from* and *valid_until* are the days the fact is true between, when
         its source said. *dates_checked* says the caller has considered dates, so
@@ -667,18 +668,15 @@ class FactStore:
             logger.warning("FactStore: embed failed - storing fact without embedding")
             emb_json = json.dumps([])
 
-        replace_id: str | None = None
+        same_id = None
         if new_emb:
-            replace_id = await asyncio.to_thread(
-                self._find_similar_sync, category, new_emb, _DEDUP_SIMILARITY_THRESHOLD
-            )
+            same_id = await asyncio.to_thread(self._find_similar_sync, category, new_emb, _SAME_CLAIM_SIMILARITY)
 
-        inserted, _ = await asyncio.to_thread(
-            self._insert_or_replace_sync,
+        inserted, fact_id = await asyncio.to_thread(
+            self._insert_sync,
             content,
             category,
             emb_json,
-            replace_id,
             subject,
             confidence,
             status,
@@ -690,6 +688,9 @@ class FactStore:
             dates_checked,
             confirmed=confirmed,
         )
+        if same_id:
+            # The newest wording is the current one; the older stays as an earlier value, as for a label.
+            await asyncio.to_thread(self._mark_superseded_sync, [same_id], fact_id)
         return inserted
 
     async def _state_about(
@@ -723,11 +724,10 @@ class FactStore:
         if inserted:
             new_emb = await self._embedding(content)
             _, fact_id = await asyncio.to_thread(
-                self._insert_or_replace_sync,
+                self._insert_sync,
                 content,
                 category,
                 json.dumps(new_emb),
-                None,
                 subject,
                 provenance.get("confidence", 0.8),
                 provenance.get("status", _STATUS_ACTIVE),
@@ -1131,12 +1131,11 @@ class FactStore:
                 pass
         return None
 
-    def _insert_or_replace_sync(
+    def _insert_sync(
         self,
         content: str,
         category: str,
         emb_json: str,
-        replace_id: str | None,
         subject: str = "user",
         confidence: float = 0.8,
         status: str = "active",
@@ -1150,21 +1149,9 @@ class FactStore:
         observed_at: str | None = None,
         confirmed: bool = True,
     ) -> tuple[bool, str]:
-        """Insert *content*; returns (is_new_row, fact_id).
-
-        When *replace_id* is set the existing row is updated in place (cosine
-        dedup path) and False is returned.
-        """
+        """Insert *content* as a new row; returns (True, fact_id)."""
         now = datetime.now(UTC).isoformat()
         with open_db_connection(self._db_path) as conn:
-            if replace_id:
-                conn.execute(
-                    "UPDATE context_facts SET content = ?, embedding = ?, updated_at = ?, "
-                    "valid_from = COALESCE(?, valid_from), valid_until = COALESCE(?, valid_until), "
-                    "dates_checked = MAX(dates_checked, ?), confirmed = MAX(confirmed, ?) WHERE id = ?",
-                    (content, emb_json, now, *dates, int(dates_checked), int(confirmed), replace_id),
-                )
-                return False, replace_id
             fact_id = generate_id()
             conn.execute(
                 """INSERT INTO context_facts
