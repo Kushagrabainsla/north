@@ -12,7 +12,9 @@ Three parts, all through the product code (FactStore, LocalMemoryGateway.recall)
 1. LongMemEval search. A fixed-seed sample of questions from the public benchmark,
    balanced across question types. For each question, a fresh FactStore holds every
    haystack turn as one fact. recall() must return an evidence turn (turn hit) or a
-   turn from an answer session (session hit).
+   turn from an answer session (session hit). Two measures: "as stored" adds the
+   turns through FactStore.add_fact (its duplicate check applies); "search only"
+   inserts every turn as its own row, so it shows the search alone.
 2. The user's own questions on a copy of the live memory: is the expected fact
    recalled (or shown in the profile), is the expected note recalled.
 3. Memory size: len(recall().render()) for the real prompts of recent runs.
@@ -35,6 +37,7 @@ import logging
 import multiprocessing as mp
 import os
 import random
+import re
 import shutil
 import sqlite3
 import statistics
@@ -42,7 +45,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +89,8 @@ try:
     from memory.use_store import MemoryUseStore  # noqa: E402
 except ImportError:  # an older checkout
     MemoryUseStore = None  # type: ignore[assignment,misc]
+from utils.db import open_db_connection  # noqa: E402
+
 try:
     from utils.db import close_all_pools  # noqa: E402
 except ImportError:
@@ -238,10 +245,9 @@ def load_sample(path: Path, size: int, seed: int) -> list[dict[str, Any]]:
     return sample
 
 
-async def longmemeval_question(q: dict[str, Any], embed: Embedder, work: Path) -> dict[str, Any]:
-    # content -> the sessions it came from and whether any copy is an evidence turn
-    turns: dict[str, dict[str, Any]] = {}
-    order: list[tuple[str, bool]] = []
+def _turns_of(q: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], int]:
+    """(text, session id, is evidence) for each non-empty turn, and how many turns were empty."""
+    order: list[tuple[str, str, bool]] = []
     empty = 0
     for sid, session in zip(q["haystack_session_ids"], q["haystack_sessions"], strict=True):
         for turn in session:
@@ -249,12 +255,12 @@ async def longmemeval_question(q: dict[str, Any], embed: Embedder, work: Path) -
             if not text:
                 empty += 1
                 continue
-            info = turns.setdefault(text, {"sessions": set(), "evidence": False})
-            info["sessions"].add(sid)
-            info["evidence"] |= bool(turn.get("has_answer"))
-            order.append((text, bool(turn.get("has_answer"))))
+            order.append((text, sid, bool(turn.get("has_answer"))))
+    return order, empty
 
-    # A new dir for each question: north pools SQLite connections by path, so a
+
+def _new_gateway(work: Path, embed: Embedder) -> tuple[FactStore, LocalMemoryGateway]:
+    # A new dir for each store: north pools SQLite connections by path, so a
     # deleted and re-created file at the same path would still reach the old one.
     work.mkdir(parents=True)
     facts = FactStore(db_path=work / "facts.db", embed_fn=embed)
@@ -263,15 +269,38 @@ async def longmemeval_question(q: dict[str, Any], embed: Embedder, work: Path) -
         facts,
         EpisodicStore(db_path=work / "episodic.db", embed_fn=embed),
     )
+    return facts, gateway
+
+
+async def _search(
+    gateway: LocalMemoryGateway, q: dict[str, Any], rows: dict[str, list[tuple[str, bool]]]
+) -> dict[str, Any]:
+    """One recall for the question; *rows* maps a fact id to the (session, is evidence) turns it holds."""
+    principal = await gateway.principal_for("north", "general")
+    t0 = time.perf_counter()
+    recalled = await gateway.recall(principal, q["question"])
+    ms = (time.perf_counter() - t0) * 1000
+    got = [turn for fid in recalled.fact_ids for turn in rows.get(fid, [])]
+    answer_sessions = set(q["answer_session_ids"])
+    return {
+        "facts_returned": len(recalled.fact_ids),
+        "turn_hit": any(ev for _, ev in got),
+        "session_hit": any(sid in answer_sessions for sid, _ in got),
+        "recall_ms": round(ms, 1),
+    }
+
+
+async def as_stored(q: dict[str, Any], embed: Embedder, work: Path) -> dict[str, Any]:
+    """Every turn through FactStore.add_fact, as north stores a fact: the duplicate check applies."""
+    order, empty = _turns_of(q)
+    facts, gateway = _new_gateway(work, embed)
     reasons: collections.Counter[str] = collections.Counter()
     seen: set[str] = set()
     t0 = time.perf_counter()
-    for text, _ in order:
-        inserted = await facts.add_fact(text, "user")
-        if inserted:
+    for text, _, _ in order:
+        if await facts.add_fact(text, "user"):
             seen.add(text)
-            continue
-        if text in seen:
+        elif text in seen:
             reasons["exact repeat of a turn already stored (no text lost)"] += 1
         elif _contains_secret(text):
             reasons["secret filter"] += 1
@@ -280,40 +309,148 @@ async def longmemeval_question(q: dict[str, Any], embed: Embedder, work: Path) -
             seen.add(text)
         else:
             reasons["normalized-text duplicate of a recent fact"] += 1
-    add_seconds = time.perf_counter() - t0
+    store_seconds = time.perf_counter() - t0
 
     stored = _active_rows(work / "facts.db")
     kept = set(stored.values())
-    turns_lost = sum(1 for text, _ in order if text not in kept)
-    evidence_total = sum(1 for _, ev in order if ev)
-    evidence_lost = sum(1 for text, ev in order if ev and text not in kept)
-
-    principal = await gateway.principal_for("north", "general")
-    answer_sessions = set(q["answer_session_ids"])
-    t0 = time.perf_counter()
-    recalled = await gateway.recall(principal, q["question"])
-    ms = (time.perf_counter() - t0) * 1000
-    got = [turns.get(stored.get(fid, ""), {"sessions": set(), "evidence": False}) for fid in recalled.fact_ids]
-    if close_all_pools is not None:
-        close_all_pools()
-    shutil.rmtree(work, ignore_errors=True)
+    by_text: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
+    for text, sid, ev in order:
+        by_text[text].append((sid, ev))
+    evidence_total = sum(ev for _, _, ev in order)
+    evidence_lost = sum(1 for text, _, ev in order if ev and text not in kept)
+    result = await _search(gateway, q, {fid: by_text.get(text, []) for fid, text in stored.items()})
     return {
-        "question_id": q["question_id"],
-        "question_type": q["question_type"],
+        **result,
         "turns": len(order),
         "empty_turns": empty,
         "facts_stored": len(stored),
-        "turns_lost": turns_lost,
+        "turns_lost": sum(1 for text, _, _ in order if text not in kept),
         "evidence_turns": evidence_total,
         "evidence_turns_lost": evidence_lost,
         "evidence_kept": evidence_lost < evidence_total,
         "drop_reasons": dict(reasons),
-        "facts_returned": len(recalled.fact_ids),
-        "turn_hit": any(g["evidence"] for g in got),
-        "session_hit": any(g["sessions"] & answer_sessions for g in got),
-        "recall_ms": round(ms, 1),
-        "add_seconds": round(add_seconds, 1),
+        "store_seconds": round(store_seconds, 1),
     }
+
+
+_INDEX_METHOD = re.compile(
+    r"(rebuild|backfill|reindex|refresh|sync).*(index|fts|word|keyword|text|search)|(index|fts).*(rebuild|backfill)",
+    re.IGNORECASE,
+)
+
+
+def _index_method(facts: FactStore) -> str | None:
+    """A FactStore method that rebuilds a word index and needs no arguments: public names first."""
+    names = sorted(
+        (n for n in dir(type(facts)) if _INDEX_METHOD.search(n) and "embed" not in n.lower()),
+        key=lambda n: (n.startswith("_"), n),
+    )
+    for name in names:
+        method = getattr(facts, name)
+        if not callable(method):
+            continue
+        params = inspect.signature(method).parameters.values()
+        if all(p.default is not inspect.Parameter.empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in params):
+            return name
+    return None
+
+
+def _word_index(db: Path) -> tuple[list[str], list[str]]:
+    """FTS5 tables in the store and the triggers on context_facts."""
+    with sqlite3.connect(db) as conn:
+        fts = [
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%USING fts5%'")
+        ]
+        triggers = [
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'context_facts'"
+            )
+        ]
+    return fts, triggers
+
+
+async def _fill_word_index(facts: FactStore, db: Path) -> str:
+    """Make a word index, if the checkout's FactStore keeps one, cover the rows inserted directly.
+
+    Triggers on context_facts fill it during the inserts. A store method that rebuilds
+    the index is then called too. With neither, an external-content FTS5 table gets its
+    own 'rebuild' command.
+    """
+    fts, triggers = _word_index(db)
+    name = _index_method(facts)
+    if name is not None:
+        result = getattr(facts, name)()
+        if inspect.isawaitable(result):
+            await result
+        return f"FactStore.{name}() called" + (f"; triggers {', '.join(triggers)}" if triggers else "")
+    if not fts:
+        return "no word index"
+    if triggers:
+        return f"filled by triggers {', '.join(triggers)}"
+    with sqlite3.connect(db) as conn:
+        for table in fts:
+            conn.execute(f"INSERT INTO {table}({table}) VALUES('rebuild')")  # noqa: S608 - names from sqlite_master
+    return f"FTS5 'rebuild' run on {', '.join(fts)}"
+
+
+def _insert_rows(db: Path, rows: list[tuple[str, str, list[float]]]) -> None:
+    """Insert (id, text, vector) rows as FactStore writes a new user fact, through north's own connection."""
+    now = datetime.now(UTC).isoformat()
+    values = {
+        "category": "user",
+        "updated_at": now,
+        "subject": "user",
+        "confidence": 0.8,
+        "status": "active",
+        "observed_at": now,
+        "dates_checked": 1,
+        "confirmed": 1,
+    }
+    with open_db_connection(db) as conn:
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(context_facts)")]
+        names = ["id", "content", "embedding", *(c for c in values if c in columns)]
+        sql = f"INSERT INTO context_facts ({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})"  # noqa: S608
+        extra = [values[c] for c in names[3:]]
+        conn.executemany(sql, [(fid, text, json.dumps(vec), *extra) for fid, text, vec in rows])
+
+
+async def search_only(q: dict[str, Any], embed: Embedder, work: Path) -> dict[str, Any]:
+    """Every non-empty turn as its own fact, with no duplicate check: what the search finds on its own."""
+    order, _ = _turns_of(q)
+    facts, gateway = _new_gateway(work, embed)
+    vectors = await embed([text for text, _, _ in order])
+    ids = [uuid.uuid4().hex for _ in order]
+    t0 = time.perf_counter()
+    _insert_rows(
+        work / "facts.db", [(fid, text, vec) for fid, (text, _, _), vec in zip(ids, order, vectors, strict=True)]
+    )
+    word_index = await _fill_word_index(facts, work / "facts.db")
+    facts.invalidate_cache()
+    store_seconds = time.perf_counter() - t0
+    fts, _ = _word_index(work / "facts.db")
+    with sqlite3.connect(work / "facts.db") as conn:
+        stored = conn.execute("SELECT COUNT(*) FROM context_facts WHERE status = 'active'").fetchone()[0]
+        indexed = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in fts}  # noqa: S608
+    result = await _search(gateway, q, {fid: [(sid, ev)] for fid, (_, sid, ev) in zip(ids, order, strict=True)})
+    return {
+        **result,
+        "facts_stored": stored,
+        "word_index": word_index,
+        "word_index_rows": indexed,
+        "store_seconds": round(store_seconds, 2),
+    }
+
+
+async def longmemeval_question(q: dict[str, Any], embed: Embedder, work: Path) -> dict[str, Any]:
+    row = {"question_id": q["question_id"], "question_type": q["question_type"]}
+    row["as_stored"] = await as_stored(q, embed, work / "as_stored")
+    row["search_only"] = await search_only(q, embed, work / "search_only")
+    if close_all_pools is not None:
+        close_all_pools()
+    shutil.rmtree(work, ignore_errors=True)
+    return row
 
 
 def _row_with(db: Path, text: str) -> bool:
@@ -326,46 +463,64 @@ def _active_rows(db: Path) -> dict[str, str]:
         return dict(conn.execute("SELECT id, content FROM context_facts WHERE status = 'active'").fetchall())
 
 
-def summarize_longmemeval(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    def block(part: list[dict[str, Any]]) -> dict[str, Any]:
-        n = len(part)
+def _block(part: list[dict[str, Any]]) -> dict[str, Any]:
+    n = len(part)
+    out = {
+        "questions": n,
+        "turn_hit_rate": rate(sum(r["turn_hit"] for r in part), n),
+        "session_hit_rate": rate(sum(r["session_hit"] for r in part), n),
+        "facts_returned_mean": round(statistics.mean(r["facts_returned"] for r in part), 2) if n else 0,
+        "facts_returned_median": statistics.median(r["facts_returned"] for r in part) if n else 0,
+    }
+    if part and "evidence_kept" in part[0]:
+        # Only questions where FactStore kept at least one evidence turn.
         kept = [r for r in part if r["evidence_kept"]]
-        return {
-            "questions": n,
-            "turn_hit_rate": rate(sum(r["turn_hit"] for r in part), n),
-            # Only questions where FactStore kept at least one evidence turn: the search
-            # part of the turn hit rate, apart from what the duplicate check removed.
-            "questions_with_evidence_kept": len(kept),
-            "turn_hit_rate_when_evidence_kept": rate(sum(r["turn_hit"] for r in kept), len(kept)),
-            "session_hit_rate": rate(sum(r["session_hit"] for r in part), n),
-            "facts_returned_mean": round(statistics.mean(r["facts_returned"] for r in part), 2) if n else 0,
-            "facts_returned_median": statistics.median(r["facts_returned"] for r in part) if n else 0,
-        }
+        out["questions_with_evidence_kept"] = len(kept)
+        out["turn_hit_rate_when_evidence_kept"] = rate(sum(r["turn_hit"] for r in kept), len(kept))
+    return out
 
-    times = [r["recall_ms"] for r in rows]
-    reasons: collections.Counter[str] = collections.Counter()
+
+def _measure(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
+    part = [r[key] for r in rows]
+    by_type: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for r in rows:
-        reasons.update(r["drop_reasons"])
-    by_type = collections.defaultdict(list)
-    for r in rows:
-        by_type[r["question_type"]].append(r)
+        by_type[r["question_type"]].append(r[key])
+    times = [p["recall_ms"] for p in part]
     return {
-        "overall": block(rows),
-        "by_type": {kind: block(part) for kind, part in sorted(by_type.items())},
+        "overall": _block(part),
+        "by_type": {kind: _block(p) for kind, p in sorted(by_type.items())},
         "recall_ms_median": round(statistics.median(times), 1),
         "recall_ms_p95": round(quantile(times, 0.95), 1),
-        "turns": sum(r["turns"] for r in rows),
-        "empty_turns_skipped": sum(r["empty_turns"] for r in rows),
-        "turns_lost": sum(r["turns_lost"] for r in rows),
-        "evidence_turns": sum(r["evidence_turns"] for r in rows),
-        "evidence_turns_lost": sum(r["evidence_turns_lost"] for r in rows),
-        "questions_with_evidence_lost": sum(r["evidence_turns_lost"] > 0 for r in rows),
-        "add_fact_false_by_reason": dict(reasons),
+        "store_seconds_median": round(statistics.median(p["store_seconds"] for p in part), 2),
+    }
+
+
+def summarize_longmemeval(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    stored = [r["as_stored"] for r in rows]
+    reasons: collections.Counter[str] = collections.Counter()
+    for s in stored:
+        reasons.update(s["drop_reasons"])
+    return {
+        "as_stored": {
+            **_measure(rows, "as_stored"),
+            "turns": sum(s["turns"] for s in stored),
+            "empty_turns_skipped": sum(s["empty_turns"] for s in stored),
+            "turns_lost": sum(s["turns_lost"] for s in stored),
+            "evidence_turns": sum(s["evidence_turns"] for s in stored),
+            "evidence_turns_lost": sum(s["evidence_turns_lost"] for s in stored),
+            "questions_with_evidence_lost": sum(s["evidence_turns_lost"] > 0 for s in stored),
+            "add_fact_false_by_reason": dict(reasons),
+        },
+        "search_only": {
+            **_measure(rows, "search_only"),
+            "facts_stored": sum(r["search_only"]["facts_stored"] for r in rows),
+            "word_index": sorted({r["search_only"]["word_index"] for r in rows}),
+        },
     }
 
 
 def part_longmemeval(scratch: Path) -> dict[str, Any]:
-    """One process per worker, each with its own FactStore per question; recall times are per call."""
+    """One process per worker, each with its own FactStores per question; recall times are per call."""
     sample = load_sample(ARGS.longmemeval, ARGS.sample, ARGS.seed)
     texts = [(t.get("content") or "").strip() for q in sample for s in q["haystack_sessions"] for t in s]
     t0 = time.perf_counter()
@@ -379,9 +534,11 @@ def part_longmemeval(scratch: Path) -> dict[str, Any]:
         for future in as_completed(futures):
             r = future.result()
             rows.append(r)
+            a, s = r["as_stored"], r["search_only"]
             print(
-                f"  [{len(rows)}/{len(sample)}] {r['question_type']:<26} turn={int(r['turn_hit'])} "
-                f"session={int(r['session_hit'])} facts={r['facts_returned']} lost={r['turns_lost']} "
+                f"  [{len(rows)}/{len(sample)}] {r['question_type']:<26} as stored: turn={int(a['turn_hit'])} "
+                f"session={int(a['session_hit'])} facts={a['facts_returned']} lost={a['turns_lost']} | "
+                f"search only: turn={int(s['turn_hit'])} session={int(s['session_hit'])} facts={s['facts_returned']} "
                 f"({time.perf_counter() - t0:.0f}s)",
                 flush=True,
             )
@@ -514,29 +671,40 @@ def print_summary(report: dict[str, Any]) -> None:
     print(f"\n== memory check: {report['label']}  ({report['checkout']}, {report['git_head']})")
     lme = report.get("longmemeval")
     if lme:
-        s = lme["summary"]
-        o = s["overall"]
+        a, s = lme["summary"]["as_stored"], lme["summary"]["search_only"]
+        ao, so = a["overall"], s["overall"]
+        print(f"1. LongMemEval ({ao['questions']} questions)          as stored | search only")
+        print(f"   turn hit                             {ao['turn_hit_rate']:>8.0%} | {so['turn_hit_rate']:>6.0%}")
         print(
-            f"1. LongMemEval ({o['questions']} questions): turn hit {o['turn_hit_rate']:.0%}, "
-            f"session hit {o['session_hit_rate']:.0%}, facts returned mean {o['facts_returned_mean']}, "
-            f"recall {s['recall_ms_median']} ms median / {s['recall_ms_p95']} ms p95"
+            f"   session hit                          {ao['session_hit_rate']:>8.0%} | {so['session_hit_rate']:>6.0%}"
         )
         print(
-            f"   turn hit when an evidence turn was kept: {o['turn_hit_rate_when_evidence_kept']:.0%} "
-            f"of {o['questions_with_evidence_kept']}"
+            f"   facts returned (mean)                {ao['facts_returned_mean']:>8} | {so['facts_returned_mean']:>6}"
         )
-        for kind, b in s["by_type"].items():
+        print(f"   recall ms (median)                   {a['recall_ms_median']:>8} | {s['recall_ms_median']:>6}")
+        print(f"   recall ms (p95)                      {a['recall_ms_p95']:>8} | {s['recall_ms_p95']:>6}")
+        print(
+            f"   store seconds per question (median)  {a['store_seconds_median']:>8} | {s['store_seconds_median']:>6}"
+        )
+        print("   by type: turn / session hit, facts   as stored        | search only")
+        for kind, b in a["by_type"].items():
+            c = s["by_type"][kind]
             print(
-                f"   {kind:<26} n={b['questions']:<3} turn {b['turn_hit_rate']:>4.0%}  "
-                f"session {b['session_hit_rate']:>4.0%}  facts {b['facts_returned_mean']}  "
-                f"turn|kept {b['turn_hit_rate_when_evidence_kept']:.0%} of {b['questions_with_evidence_kept']}"
+                f"   {kind:<26} n={b['questions']:<3} {b['turn_hit_rate']:>4.0%} / {b['session_hit_rate']:>4.0%}, "
+                f"{b['facts_returned_mean']:>4} | {c['turn_hit_rate']:>4.0%} / {c['session_hit_rate']:>4.0%}, "
+                f"{c['facts_returned_mean']:>4}"
             )
         print(
-            f"   turns {s['turns']}, lost by FactStore {s['turns_lost']}, "
-            f"evidence turns lost {s['evidence_turns_lost']}/{s['evidence_turns']}"
+            f"   as stored: turn hit {ao['turn_hit_rate_when_evidence_kept']:.0%} on the "
+            f"{ao['questions_with_evidence_kept']} questions that kept an evidence turn"
         )
-        for reason, count in s["add_fact_false_by_reason"].items():
+        print(
+            f"   as stored: turns {a['turns']}, lost by FactStore {a['turns_lost']}, "
+            f"evidence turns lost {a['evidence_turns_lost']}/{a['evidence_turns']}"
+        )
+        for reason, count in a["add_fact_false_by_reason"].items():
             print(f"     add_fact False: {count:>5}  {reason}")
+        print(f"   search only: {s['facts_stored']} facts stored; word index: {'; '.join(s['word_index'])}")
         print(
             f"   embedding {lme['embed_seconds']} s ({lme['turns_embedded_this_run']} new turns), "
             f"store and search {lme['store_and_search_seconds']} s, {lme['workers']} workers"

@@ -39,6 +39,16 @@ The result goes to `~/.north/experiments/memory_check/results/<label>.json`, and
    - Facts returned, and recall milliseconds (median, p95).
    - Turns that `FactStore` drops or overwrites, with the reason, and the evidence turns lost.
      `turn_hit_rate_when_evidence_kept` shows the search apart from these losses.
+
+   The check makes two measures and reports them side by side:
+   - **As stored**: each turn goes through `FactStore.add_fact`, so the duplicate check applies.
+   - **Search only**: each non-empty turn is its own fact, with no duplicate check.
+     The rows go straight into `context_facts` with the cached vectors, with the columns that `FactStore` writes (status `active`, category `user`).
+     Then `invalidate_cache()` runs, and the same `recall()` runs.
+     If the checkout's `FactStore` keeps an FTS5 word index, triggers fill it during the inserts.
+     If the store has a method that rebuilds a word index (a name such as `rebuild_word_index`), the check calls it after the inserts.
+     If there are no triggers and no such method, the check runs the FTS5 `rebuild` command.
+     The JSON records which of these happened (`word_index`).
 2. **The user's questions** on a copy of the live memory.
    A fact question is found if an expected fact is in `fact_ids` or shown in the profile as `- <fact>`.
    A note question is found if the expected note is in `episode_ids`.
