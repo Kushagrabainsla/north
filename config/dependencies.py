@@ -26,7 +26,7 @@ from config.settings import settings
 from config.strategy import NorthSettings
 from inference import InferenceRouter
 from inference.exceptions import EmbeddingCountMismatchError
-from inference.models import DatesFn, EmbedFn, GlossaryFn, SupersedeFn
+from inference.models import DatesFn, EmbedFn
 from inference.runtime import build_inference_router_from_settings
 from jobs import JobProcessor, SQLiteJobProcessor
 from ledger import INFERENCE_CALL, LedgerEntry, LedgerSource, LedgerStatus, LedgerWriter, SQLiteLedgerWriter
@@ -189,65 +189,6 @@ class _CachingEmbedder:
         return vectors
 
 
-def _build_supersede_fn(cost_tracker: CostTracker) -> SupersedeFn:
-    async def _supersede_fn(new_fact: str, candidates: list[str]) -> list[int]:
-        """Which of *candidates* does *new_fact* make untrue? Returns their indices.
-
-        Deliberately conservative: the model is told to answer only when the new
-        fact genuinely replaces the old one, because wrongly retiring a fact
-        loses information that nothing else will put back. "Related" and "about
-        the same topic" are not enough - the old claim has to now be false.
-        """
-        from inference.models import CompletionRequest
-        from utils.text import extract_json
-
-        numbered = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates))
-        prompt = load_prompt("prompts/fact_supersede.md").format(new_fact=new_fact, numbered=numbered)
-        response = await cost_tracker.complete(
-            CompletionRequest(
-                prompt=prompt,
-                component="fact_supersede",
-                json_mode=True,
-            )
-        )
-        result = extract_json(response.text.strip())
-        if not isinstance(result, dict):
-            return []
-        raw = result.get("superseded") or []
-        return [int(i) for i in raw if isinstance(i, int | str) and str(i).lstrip("-").isdigit()]
-
-    return _supersede_fn
-
-
-def _build_glossary_fn(cost_tracker: CostTracker) -> GlossaryFn:
-    async def _glossary_fn(context: dict[str, list[str]]) -> dict[str, str]:
-        """Say what each short name means, in a few words, or nothing at all.
-
-        Answering "no idea" has to be cheap and expected. A wrong expansion is
-        spliced into every fact using that name, so silence costs one unfindable
-        fact while a guess corrupts many.
-        """
-        from inference.models import CompletionRequest
-        from utils.text import extract_json
-
-        blocks = "\n\n".join(f"{token}:\n" + "\n".join(f"  - {c}" for c in facts) for token, facts in context.items())
-        prompt = load_prompt("prompts/fact_glossary.md").format(blocks=blocks)
-        response = await cost_tracker.complete(
-            CompletionRequest(prompt=prompt, component="fact_glossary", json_mode=True)
-        )
-        parsed = extract_json(response.text.strip())
-        raw = parsed.get("glossary") if isinstance(parsed, dict) else None
-        if not isinstance(raw, dict):
-            return {}
-        return {
-            k: v.strip()
-            for k, v in raw.items()
-            if isinstance(k, str) and isinstance(v, str) and v.strip() and v.strip().lower() != "null"
-        }
-
-    return _glossary_fn
-
-
 def _build_dates_fn(cost_tracker: CostTracker) -> DatesFn:
     async def _dates_fn(facts: list[tuple[str, str]]) -> dict[int, tuple[str | None, str | None]]:
         """The days each fact's own text says it is true from and until, keyed by index.
@@ -325,8 +266,6 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
         db_path=settings.north_home / "facts.db",
         embed_fn=embed_fn,
         embedding_model=embedding_model,
-        supersede_fn=_build_supersede_fn(cost_tracker),
-        glossary_fn=_build_glossary_fn(cost_tracker),
         dates_fn=_build_dates_fn(cost_tracker),
     )
     memory = LocalMemoryGateway(

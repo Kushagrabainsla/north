@@ -336,16 +336,14 @@ async def _refresh_fact_store(fact_store, context_store=None) -> None:
     """
     embedded = await fact_store.backfill_embeddings()
     merged = await fact_store.deduplicate()
-    explained = await fact_store.expand_identifiers()
     dated = await fact_store.date_facts()
     if context_store is not None:
         await move_rule_and_goal_facts(fact_store, context_store)
-    if embedded or merged or explained or dated:
+    if embedded or merged or dated:
         logger.info(
-            "Fact store: re-embedded %d fact(s), merged %d duplicate(s), explained %d identifier use(s), dated %d",
+            "Fact store: re-embedded %d fact(s), merged %d duplicate(s), dated %d",
             embedded,
             merged,
-            explained,
             dated,
         )
     await _rebuild_profile(fact_store, context_store)

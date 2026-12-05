@@ -49,8 +49,6 @@ _MEMORY_COMPONENTS = frozenset(
         "extraction_pipeline",
         "episode_consolidator",
         "context_injector",
-        "fact_supersede",
-        "fact_glossary",
         "fact_dates",
         "memory_use",
     }

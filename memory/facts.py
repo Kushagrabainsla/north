@@ -15,13 +15,12 @@ import contextlib
 import json
 import logging
 import re
-import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from inference.models import DatesFn, EmbedFn, GlossaryFn, SupersedeFn
+from inference.models import DatesFn, EmbedFn
 from memory.dedup import normalize_for_dedup as _normalize_for_dedup
 from utils.db import open_db_connection
 from utils.ids import generate_id
@@ -149,44 +148,6 @@ _DEDUP_SCAN_LIMIT: int = 500
 # A fact is only *retrieved* while its status is this. Superseded rows stay in
 # the table - they are the record of what was once true, and deleting them would
 # make the change invisible - but they never reach a prompt again.
-# Short names that mean nothing on their own: course codes, project codenames,
-# acronyms. A fact using one without saying what it means cannot be found by
-# someone who only knows the meaning - "who teaches my distributed computing
-# class" never matches "the user's CS 249 instructor is ...".
-_IDENTIFIER_RE = re.compile(r"\b(?:[A-Z]{2,4}\s?\d{2,3}|[A-Z]{3,}[a-zA-Z]*)\b")
-# Acronyms so common they are their own meaning, or too generic to expand well.
-_IDENTIFIER_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "THE",
-        "AND",
-        "USD",
-        "GPA",
-        "PHD",
-        "SJSU",
-        "USA",
-        "API",
-        "APIs",
-        "PDF",
-        "SQL",
-        "AWS",
-        "GPU",
-        "GPUs",
-        "CPU",
-        "RAM",
-        "URL",
-        "HTTP",
-        "JSON",
-        "YAML",
-        "CSV",
-        "PST",
-        "UTC",
-        "AI",
-        "ML",
-    }
-)
-# An identifier used in only one fact has nothing to disambiguate against.
-_IDENTIFIER_MIN_USES: int = 2
-
 _STATUS_ACTIVE: str = "active"
 _STATUS_SUPERSEDED: str = "superseded"
 # What a fact is about: one thing with one current value, such as "penicillin
@@ -207,21 +168,6 @@ _ABOUT_LABELS_SHOWN: int = 200
 _CURRENT_SQL = f"status = '{_STATUS_ACTIVE}' AND (valid_until IS NULL OR valid_until >= ?)"
 # Facts per call when older facts are given the dates their text states.
 _DATES_BATCH = 40
-# The band where a new fact is close enough to an old one to be *about the same
-# thing*, but not close enough to be the same claim. Below _DEDUP_SIMILARITY_
-# THRESHOLD the store already merges; this is the range underneath it, where a
-# contradiction can hide. Measured on real facts: "the user currently interns at
-# LinkedIn" scores 0.81 against the fact recording that the internship ended and
-# 0.68 against the fact dating its end - both would have been missed entirely by
-# a check that only looked at near-identical text.
-_SUPERSEDE_MIN_SIMILARITY: float = 0.60
-# At most this many candidates are shown to the supersede check, so one insert
-# cannot turn into an unbounded prompt. Not smaller: the fact most in need of
-# retiring is often *not* the most similar one. Recording that an internship
-# ended scores 0.84 against another fact about it ending, but only 0.70 against
-# the stale "currently interns at ..." that actually had to go - which sat 8th.
-# A cap of 5 silently missed every fact worth superseding.
-_SUPERSEDE_MAX_CANDIDATES: int = 20
 # What the store gives up last when it hits the cap. Retention used to be pure
 # recency, which is exactly backwards for a memory: `_touch_sync` bumps
 # `updated_at` every time a duplicate is re-seen, so boilerplate that recurs in
@@ -241,28 +187,6 @@ _TOPIC_RETENTION_RANK: dict[str, int] = {
     "other": 5,
 }
 _DEFAULT_RETENTION_RANK: int = 5
-
-
-# A meaning is redundant once most of its distinctive words are already in the
-# fact. Comparing the whole phrase is not enough: "CS 249 Distributed Computing
-# seminar" does not contain the string "San José State distributed computing
-# course", so a phrase check annotated it anyway and produced "CS 249 (San José
-# State distributed computing course) Distributed Computing seminar".
-_EXPLAIN_OVERLAP: float = 0.6
-_EXPLAIN_STOPWORDS: frozenset[str] = frozenset(
-    {"a", "an", "the", "of", "for", "and", "or", "to", "in", "on", "at", "with", "system", "course"}
-)
-
-
-def _already_explained(fact: str, meaning: str) -> bool:
-    """True when *fact* already carries most of what *meaning* would add."""
-    normalized = unicodedata.normalize("NFKD", meaning.lower()).encode("ascii", "ignore").decode()
-    words = [w for w in re.findall(r"[a-z0-9]+", normalized) if w not in _EXPLAIN_STOPWORDS]
-    if not words:
-        return True
-    lowered = unicodedata.normalize("NFKD", fact.lower()).encode("ascii", "ignore").decode()
-    present = sum(1 for w in words if w in lowered)
-    return present / len(words) >= _EXPLAIN_OVERLAP
 
 
 def _about_key(label: object) -> str | None:
@@ -426,17 +350,10 @@ class FactStore:
         db_path: Path,
         embed_fn: EmbedFn,
         embedding_model: str = "",
-        supersede_fn: SupersedeFn | None = None,
-        glossary_fn: GlossaryFn | None = None,
         dates_fn: DatesFn | None = None,
     ) -> None:
         self._db_path = db_path
         self._embed_fn = embed_fn
-        # Both optional: without them the store simply never supersedes and never
-        # explains an identifier, which is the behaviour this replaces rather
-        # than a new failure mode.
-        self._supersede_fn = supersede_fn
-        self._glossary_fn = glossary_fn
         self._dates_fn = dates_fn
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with open_db_connection(self._db_path) as conn:
@@ -455,126 +372,6 @@ class FactStore:
         # must not interleave loads and clobber each other's cache.
         self._cache_lock = asyncio.Lock()
 
-    async def retire_contradicted(self, content: str, about: str | None, written_at: str) -> int:
-        """Run the contradiction check of a fact written with ``check_contradictions=False``.
-
-        The check asks a model, and it took 13 s on average in north's ledger, so a
-        writer that a task waits on (`remember`) stores the fact first and runs this
-        later. Only facts last written at or before *written_at* (the time of that
-        write) can be retired: a fact stored or restated after it is newer, and
-        this fact must not retire it. Returns how many facts it retired. Never raises.
-        """
-        return await self._supersede_contradicted(
-            content, await self._embedding(content), _about_key(about), written_before=written_at
-        )
-
-    async def _supersede_contradicted(
-        self, content: str, new_emb: list[float], about: str | None = None, written_before: str | None = None
-    ) -> int:
-        """Retire active facts that *content* makes untrue. Returns how many.
-
-        Across every topic, not only the new fact's own: "I finished my internship",
-        learned in chat and filed under user, has to be able to retire "interns at
-        X", filed under jobs when North read the offer letter.
-
-        Only runs against facts in the band below the dedup threshold: close
-        enough to be about the same subject, far enough not to be the same claim.
-        Above that band the store already merges the rows, and below it the two
-        facts are about different things and cannot contradict.
-
-        A failure here is not allowed to fail the write. The new fact is the more
-        current of the two, so storing it and leaving the old one active is a
-        strictly better outcome than losing it.
-        """
-        if self._supersede_fn is None or not new_emb:
-            return 0
-        try:
-            candidates = await asyncio.to_thread(
-                self._candidates_in_band_sync,
-                new_emb,
-                _SUPERSEDE_MIN_SIMILARITY,
-                _DEDUP_SIMILARITY_THRESHOLD,
-                about,
-                written_before,
-            )
-            if not candidates:
-                return 0
-            stale = await self._supersede_fn(content, [c[1] for c in candidates])
-            retired = [candidates[i][0] for i in stale if 0 <= i < len(candidates)]
-            if not retired:
-                return 0
-            await asyncio.to_thread(self._mark_superseded_sync, retired, None)
-            self.invalidate_cache()
-            for fact_id, text in candidates:
-                if fact_id in retired:
-                    logger.info("FactStore: superseded %r - contradicted by %r", text[:80], content[:80])
-            return len(retired)
-        except Exception:
-            logger.warning("FactStore: supersede check failed - the older fact stays active", exc_info=True)
-            return 0
-
-    def _candidates_in_band_sync(
-        self,
-        emb: list[float],
-        low: float,
-        high: float,
-        about: str | None = None,
-        written_before: str | None = None,
-    ) -> list[tuple[str, str]]:
-        """Active facts whose similarity to *emb* falls in [low, high).
-
-        For a fact with a label, only facts with none: one labelled differently
-        is about something else, and one labelled the same was already replaced.
-        With *written_before*, only facts last written at or before that time.
-        """
-        emb_json = json.dumps(emb)
-        unlabelled = "AND about IS NULL" if about is not None else ""
-        # Every stored time is an ISO string in UTC, so they compare as text. The column has
-        # numeric affinity: a bare "9999" would become a number, and SQLite sorts every number
-        # before every text, so no fact would match. A full date stays text and sorts last.
-        before = written_before or "9999-12-31T23:59:59+00:00"
-        sql = f"""
-        SELECT id, content FROM (
-            SELECT id, content, (1.0 - vec_distance_cosine(embedding, ?)) AS sim
-            FROM context_facts
-            WHERE status = ? {unlabelled} AND updated_at <= ?
-              AND embedding IS NOT NULL AND embedding != '' AND embedding != '[]'
-            ORDER BY updated_at DESC LIMIT ?
-        )
-        WHERE sim >= ? AND sim < ?
-        ORDER BY sim DESC LIMIT ?
-        """  # noqa: S608 - the only interpolation is a fixed clause
-        try:
-            with open_db_connection(self._db_path) as conn:
-                rows = conn.execute(
-                    sql,
-                    (emb_json, _STATUS_ACTIVE, before, _DEDUP_SCAN_LIMIT, low, high, _SUPERSEDE_MAX_CANDIDATES),
-                ).fetchall()
-            return [(r["id"], r["content"]) for r in rows]
-        except Exception:
-            # No sqlite-vec: fall back to scoring in Python over the recent window.
-            with open_db_connection(self._db_path) as conn:
-                rows = conn.execute(
-                    f"SELECT id, content, embedding FROM context_facts "  # noqa: S608 - a fixed clause
-                    f"WHERE status = ? {unlabelled} AND updated_at <= ? ORDER BY updated_at DESC LIMIT ?",
-                    (_STATUS_ACTIVE, before, _DEDUP_SCAN_LIMIT),
-                ).fetchall()
-            scored: list[tuple[float, str, str]] = []
-            for row in rows:
-                if not row["embedding"]:
-                    continue
-                try:
-                    existing = json.loads(row["embedding"])
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if not existing or len(existing) != len(emb):
-                    continue
-                sim = cosine_similarity(emb, existing)
-                if low <= sim < high:
-                    scored.append((sim, row["id"], row["content"]))
-            scored.sort(reverse=True)
-            return [(i, c) for _, i, c in scored[:_SUPERSEDE_MAX_CANDIDATES]]
-
     def _mark_superseded_sync(self, fact_ids: list[str], replaced_by: str | None) -> int:
         if not fact_ids:
             return 0
@@ -586,62 +383,6 @@ class FactStore:
                 f"WHERE id IN ({placeholders})",
                 (_STATUS_SUPERSEDED, replaced_by, now, *fact_ids),
             ).rowcount
-
-    async def expand_identifiers(self) -> int:
-        """Annotate bare identifiers in stored facts with what they mean.
-
-        Facts written recently carry their own context, because extraction now
-        requires it. Facts that predate that rule - and facts recovered from a
-        backup - do not, and no retriever can bridge the gap: the join was never
-        stored. Measured on real facts, annotating the identifier raises the
-        similarity of the question that wanted them by 0.11 to 0.16, which is the
-        difference between unreachable and top of the list.
-
-        The model is only asked for a glossary - "PACER" means what? - and the
-        text change itself is a deterministic insertion after the first mention.
-        Letting a model rewrite whole facts is how a name fact previously ended
-        up glued to an unrelated sentence and got worse, not better.
-
-        Idempotent: a fact already carrying the meaning is left alone, so this
-        converges and later runs do nothing.
-        """
-        if self._glossary_fn is None:
-            return 0
-        facts = await asyncio.to_thread(self._active_id_rows_sync)
-        if not facts:
-            return 0
-        uses: dict[str, int] = {}
-        for _, content in facts:
-            for token in set(_IDENTIFIER_RE.findall(content)):
-                if token.upper() not in _IDENTIFIER_STOPWORDS:
-                    uses[token] = uses.get(token, 0) + 1
-        candidates = sorted(k for k, n in uses.items() if n >= _IDENTIFIER_MIN_USES)
-        if not candidates:
-            return 0
-        context = {token: [c for _, c in facts if token in c][:6] for token in candidates}
-        try:
-            glossary = await self._glossary_fn(context)
-        except Exception:
-            logger.warning("FactStore: identifier glossary failed - facts left as they are", exc_info=True)
-            return 0
-
-        updates: list[tuple[str, str]] = []
-        for fact_id, content in facts:
-            new = content
-            for token, meaning in (glossary or {}).items():
-                if not meaning or token not in new:
-                    continue
-                if _already_explained(new, meaning):
-                    continue
-                new = new.replace(token, f"{token} ({meaning})", 1)
-            if new != content:
-                updates.append((fact_id, new))
-        if not updates:
-            return 0
-        for fact_id, new in updates:
-            await self.update_fact(fact_id, new)
-        logger.info("FactStore: explained bare identifiers in %d fact(s)", len(updates))
-        return len(updates)
 
     async def date_facts(self) -> int:
         """Give older facts the dates their own text states. Returns how many got one.
@@ -698,11 +439,6 @@ class FactStore:
                 "valid_until = COALESCE(?, valid_until), dates_checked = 1 WHERE id = ?",
                 updates,
             )
-
-    def _active_id_rows_sync(self) -> list[tuple[str, str]]:
-        with open_db_connection(self._db_path) as conn:
-            rows = conn.execute("SELECT id, content FROM context_facts WHERE status = ?", (_STATUS_ACTIVE,)).fetchall()
-        return [(r["id"], r["content"]) for r in rows]
 
     async def deduplicate(self) -> int:
         """Retire near-duplicate facts, keeping the most informative of each set.
@@ -933,15 +669,12 @@ class FactStore:
         about: str | None = None,
         said_at: datetime | None = None,
         confirmed: bool = True,
-        check_contradictions: bool = True,
     ) -> bool:
         """Embed and persist one fact with full provenance. Returns True when a new row was inserted.
 
         This is the extended version used by bootstrap and other provenance-aware writers.
         *confirmed* is False for a fact north found itself and the user has not stated; a
-        later confirmed statement of the same fact confirms it. With *check_contradictions*
-        False, the model check for older facts this one makes untrue does not run here; the
-        caller runs it later with `retire_contradicted`.
+        later confirmed statement of the same fact confirms it.
         """
         content = content.strip()
         if not content:
@@ -969,7 +702,6 @@ class FactStore:
                 source_mtime=source_mtime,
                 evidence=evidence,
                 confirmed=confirmed,
-                check_contradictions=check_contradictions,
             )
 
         # Exact-match dedup runs BEFORE any embedding call: identical content
@@ -1002,7 +734,7 @@ class FactStore:
                 self._find_similar_sync, category, new_emb, _DEDUP_SIMILARITY_THRESHOLD
             )
 
-        inserted, fact_id = await asyncio.to_thread(
+        inserted, _ = await asyncio.to_thread(
             self._insert_or_replace_sync,
             content,
             category,
@@ -1020,11 +752,6 @@ class FactStore:
             confirmed=confirmed,
         )
         self.invalidate_cache()
-        # Runs after the write, not before: learning that "the internship ended"
-        # is only worth acting on once that fact is safely stored, and a new fact
-        # is the more current of any pair it contradicts.
-        if inserted and check_contradictions:
-            await self._supersede_contradicted(content, new_emb)
         return inserted
 
     async def _state_about(
@@ -1039,6 +766,9 @@ class FactStore:
     ) -> bool:
         """Store a fact about *about*, and keep only the newest thing said about it current.
 
+        Only this and the duplicate check retire a fact: a model that judged which older facts a new one
+        makes untrue retired the user's visa status after one answer on a job form.
+
         Newest by when it was said, not when it was stored: extraction reads a
         backlog several messages at a time, and a correction stored before the
         message it corrects must still win. Saying something again makes it
@@ -1050,10 +780,8 @@ class FactStore:
         subject = str(provenance.get("subject") or "user")
         said = said_at.isoformat()
         confirmed = bool(provenance.get("confirmed", True))
-        check = bool(provenance.pop("check_contradictions", True))
         fact_id = await asyncio.to_thread(self._restate_sync, category, subject, about, content, said, dates, confirmed)
         inserted = fact_id is None
-        new_emb: list[float] = []
         if inserted:
             new_emb = await self._embedding(content)
             _, fact_id = await asyncio.to_thread(
@@ -1079,9 +807,6 @@ class FactStore:
         self.invalidate_cache()
         if retired:
             logger.info("FactStore: %d older fact(s) about %r replaced by %r", retired, about, content[:80])
-        if inserted and check:
-            # A fact stored before labels existed can still contradict this one.
-            await self._supersede_contradicted(content, new_emb, about)
         return inserted
 
     async def _embedding(self, content: str) -> list[float]:
@@ -1408,16 +1133,20 @@ class FactStore:
             return self._cache
 
     def _find_exact_sync(self, category: str, content: str) -> bool:
-        """True if an identical fact already exists in *category*."""
+        """True if an identical current fact exists in *category*.
+
+        A retired one does not count, here or in the two lookups below: the fact was
+        found retired and left so, and saying it again changed nothing.
+        """
         with open_db_connection(self._db_path) as conn:
             row = conn.execute(
-                "SELECT 1 FROM context_facts WHERE category = ? AND content = ? LIMIT 1",
-                (category, content),
+                "SELECT 1 FROM context_facts WHERE status = ? AND category = ? AND content = ? LIMIT 1",
+                (_STATUS_ACTIVE, category, content),
             ).fetchone()
         return row is not None
 
     def _find_normalized_sync(self, category: str, content: str) -> str | None:
-        """Find existing fact with normalized text match in *category*.
+        """Find a current fact with normalized text match in *category*.
 
         Returns the id of the matching fact if found, else None.
         """
@@ -1426,8 +1155,9 @@ class FactStore:
             return None
         with open_db_connection(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT id, content FROM context_facts WHERE category = ? ORDER BY updated_at DESC LIMIT ?",
-                (category, _DEDUP_SCAN_LIMIT),
+                "SELECT id, content FROM context_facts WHERE status = ? AND category = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (_STATUS_ACTIVE, category, _DEDUP_SCAN_LIMIT),
             ).fetchall()
         for row in rows:
             existing_normalized = _normalize_for_dedup(row["content"])
@@ -1447,8 +1177,8 @@ class FactStore:
             conn.execute(
                 "UPDATE context_facts SET updated_at = ?, valid_from = COALESCE(?, valid_from), "
                 "valid_until = COALESCE(?, valid_until), confirmed = MAX(confirmed, ?) "
-                "WHERE category = ? AND content = ?",
-                (datetime.now(UTC).isoformat(), *dates, int(confirmed), category, content),
+                "WHERE status = ? AND category = ? AND content = ?",
+                (datetime.now(UTC).isoformat(), *dates, int(confirmed), _STATUS_ACTIVE, category, content),
             )
 
     def _touch_by_id_sync(
@@ -1463,7 +1193,7 @@ class FactStore:
             )
 
     def _find_similar_sync(self, category: str, emb: list[float], threshold: float) -> str | None:
-        """Return the id of a recent fact in *category* with similarity >= threshold, or None.
+        """Return the id of a recent current fact in *category* with similarity >= threshold, or None.
 
         Bounded to the most recent _DEDUP_SCAN_LIMIT rows so insert cost does
         not grow with total store size.
@@ -1474,14 +1204,15 @@ class FactStore:
             SELECT id FROM (
                 SELECT id, (1.0 - vec_distance_cosine(embedding, ?)) as sim
                 FROM context_facts
-                WHERE category = ? AND embedding IS NOT NULL AND embedding != '' AND embedding != '[]'
+                WHERE status = ? AND category = ?
+                  AND embedding IS NOT NULL AND embedding != '' AND embedding != '[]'
                 ORDER BY updated_at DESC LIMIT ?
             )
             WHERE sim >= ?
             ORDER BY sim DESC LIMIT 1
             """
             with open_db_connection(self._db_path) as conn:
-                row = conn.execute(sql, (emb_json, category, _DEDUP_SCAN_LIMIT, threshold)).fetchone()
+                row = conn.execute(sql, (emb_json, _STATUS_ACTIVE, category, _DEDUP_SCAN_LIMIT, threshold)).fetchone()
                 if row is not None:
                     return row["id"]
                 return None
@@ -1490,8 +1221,9 @@ class FactStore:
 
         with open_db_connection(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT id, embedding FROM context_facts WHERE category = ? ORDER BY updated_at DESC LIMIT ?",
-                (category, _DEDUP_SCAN_LIMIT),
+                "SELECT id, embedding FROM context_facts WHERE status = ? AND category = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (_STATUS_ACTIVE, category, _DEDUP_SCAN_LIMIT),
             ).fetchall()
         for row in rows:
             if not row["embedding"]:
