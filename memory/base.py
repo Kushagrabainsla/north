@@ -63,9 +63,21 @@ class MemoryGateway(ABC):
     ) -> MemoryContext:
         """Return the memory relevant to *query* for *principal*.
 
-        Facts are the primary path; the user document is the fallback when no
-        facts exist yet. Episodes are filtered to the principal's domains.
+        The matching facts and episodes, and for a principal that may read every
+        topic the core card of the profile. Episodes are filtered to the
+        principal's domains.
         """
+
+    @abstractmethod
+    async def search(
+        self,
+        principal: MemoryPrincipal,
+        query: str,
+        *,
+        fact_limit: int = 10,
+        note_limit: int = 5,
+    ) -> MemoryContext:
+        """The facts and notes matching *query*, by the same search as recall, without the core card."""
 
     @abstractmethod
     async def check(self) -> None:

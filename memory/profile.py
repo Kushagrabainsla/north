@@ -1,4 +1,4 @@
-"""Your profile: the readable summary agents get, built from your facts and your documents.
+"""Your profile: the readable summary of your facts and your documents; tasks get its core card.
 
 One home for each thing North knows. Facts about you live in the fact store; your
 judgement rules and north stars live in their documents, which you edit on the
@@ -76,12 +76,31 @@ async def rebuild_profile(fact_store: FactStore | None, context_store: ContextSt
         logger.warning("Could not rebuild the user profile document", exc_info=True)
 
 
+def core_card(profile: str) -> str:
+    """The part of the profile every task gets: the title, the core topics, and the goal and rule documents.
+
+    The other topics are found by the search when a task names them. In 47 judged
+    tasks, User, Judgement rules, Identity and North stars were the sections used;
+    Education, Projects, Skills, Schedule, Health and Finances were used in none.
+    Empty when the profile has no core section, so a bare title is not sent.
+    """
+    core = _CORE_TOPICS | {title.lower() for _, title in _DOCUMENT_SECTIONS}
+    kept = [text for heading, text in document_sections(profile) if _is_core(heading, text, core)]
+    if all(text.startswith("# ") and "\n" not in text for text in kept):
+        return ""
+    return "\n\n".join(kept)
+
+
+def _is_core(heading: str, text: str, core: frozenset[str] | set[str]) -> bool:
+    """True for the title or text before the first topic, and for a section whose heading is in *core*."""
+    return not text.startswith("## ") or heading.lower() in core
+
+
 def _core_first(profile: str, documents: list[str]) -> list[str]:
     """The title and core topics, then the goal and rule documents, then the other topics."""
     head, rest = [], []
     for heading, text in document_sections(profile) if profile else []:
-        is_core = not text.startswith("## ") or heading.lower() in _CORE_TOPICS
-        (head if is_core else rest).append(text)
+        (head if _is_core(heading, text, _CORE_TOPICS) else rest).append(text)
     return [*(head or ["# User Profile"]), *documents, *rest]
 
 

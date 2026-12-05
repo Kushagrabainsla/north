@@ -115,6 +115,7 @@ from tools.universal.offered_before import OfferedBeforeTool
 from tools.universal.query_metrics import QueryMetricsTool
 from tools.universal.remember import RememberTool
 from tools.universal.run_flow import RunFlowTool
+from tools.universal.search_memory import SearchMemoryTool
 from tools.universal.update_plan import UpdatePlanTool
 from tools.universal.use_flow import UseFlowTool
 from tools.universal.use_skill import UseSkillTool
@@ -261,6 +262,8 @@ def _build_tool_registry(
         tool_registry.register(ForgetTool(deps.memory))
         # Its pair: a fact north finds in a file or a page is kept, as unconfirmed (issue #82, item 9).
         tool_registry.register(RememberTool(deps.memory))
+        # A task gets only the core card of the profile; this finds the rest when a task needs it.
+        tool_registry.register(SearchMemoryTool(deps.memory))
     deps.offered_store = SeenStore(settings.north_home / "jobs.db")  # shared with the agents: one memory
     tool_registry.register(OfferedBeforeTool(deps.offered_store))
     tool_registry.register(GetTaskStatusTool(ledger=deps.ledger))

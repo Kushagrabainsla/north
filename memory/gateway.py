@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from memory.base import ContextStore, MemoryGateway
 from memory.models import ContextDocument, MemoryContext, MemoryPrincipal
-from memory.profile import move_rule_and_goal_facts, rebuild_profile
+from memory.profile import core_card, move_rule_and_goal_facts, rebuild_profile
 from utils.prompts import load_prompt
 from utils.repository import repository_identity
 
@@ -30,15 +30,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Per-document cap before truncation in the whole-document fallback path.
-# ~12k chars is roughly 3k tokens - rich personal context without blowing the
-# context window on a single large document.
+# A cap on the core card, for long judgement-rule or goal documents. ~12k chars
+# is roughly 3k tokens.
 _MAX_DOCUMENT_CHARS = 12_000
-
-# The document read into agent context when no atomic facts exist yet. The other
-# documents are consumed by dedicated checks (judgement filter, north-star) or
-# injected as the persona (soul), not dumped into every agent prompt.
-_RECALL_DOCS = (ContextDocument.USER,)
 
 # Episode domains every agent may read in addition to its own (open-ended work).
 _SHARED_EPISODE_DOMAINS = frozenset({"general"})
@@ -108,34 +102,30 @@ class LocalMemoryGateway(MemoryGateway):
         fact_limit: int = 10,
         episode_limit: int = 3,
     ) -> MemoryContext:
-        facts, episodes = await asyncio.gather(
-            self._recall_facts(query, fact_limit, principal.allowed_fact_topics),
-            self._recall_episodes(principal, query, episode_limit),
-        )
-        # A principal allowed to read every topic always gets the profile
-        # document, not just when facts come back empty.
+        facts, episodes = await self._search(principal, query, fact_limit, episode_limit)
+        # A principal allowed to read every topic always gets the core card of the
+        # profile, not just when facts come back empty.
         #
         # Broad questions - "what do you know about me?", "who am I" - have no
         # single best fact, and ranking cannot find one: against a real store
         # every fact scored within 0.09 of the top, so the cutoff kept three
         # essentially arbitrary ones and the user's own name sat at rank 17. north
         # answered that it knew three things, none of them who it was talking to.
+        # Detecting such a question from the scores does not work either: the
+        # "peakiness" of broad and focused questions overlaps completely.
         #
-        # Detecting such a question from the scores was tried and does not work:
-        # measured over broad and focused questions the "peakiness" of the two
-        # populations overlaps completely (0.167-0.212 against 0.147-0.271).
-        # The profile is ~1k tokens and is the one thing that actually answers
-        # the question, so it is simply always there. Topic-scoped callers still
-        # never see it - it is the whole profile, and serving it to them would
-        # return by another route exactly what the scoping excluded, which is
-        # also what keeps this affordable: the cost lands only on the agent whose
-        # job is knowing the user.
+        # Only the core card, not the whole profile (9-12k characters): in 47
+        # judged tasks the other topics were used once. They come through the
+        # search when a task names them, and through the search_memory tool.
+        # Topic-scoped callers never see the card: it would return by another
+        # route what the scoping excluded.
         unrestricted = principal.allowed_fact_topics is None
-        documents = await self._read_documents() if unrestricted else []
+        documents = await self._read_core_card() if unrestricted else []
         if documents:
-            # The profile renders facts as "- <fact>" lines. A recalled fact that the
-            # profile already shows is the same text twice: 31% of recalled facts in
-            # 196 replayed tasks (experiments/memory_recall, #86).
+            # The card renders facts as "- <fact>" lines. A recalled fact that the
+            # card already shows is the same text twice: 31% of recalled facts in
+            # 196 replayed tasks (experiments/memory_recall, #86). Only the card
+            # counts, so a fact from another topic still comes through.
             shown = "\n".join(documents)
             facts = [(fid, text) for fid, text in facts if f"- {text}" not in shown]
         return MemoryContext(
@@ -145,6 +135,32 @@ class LocalMemoryGateway(MemoryGateway):
             fact_ids=[fid for fid, _ in facts],
             episode_ids=[eid for eid, _ in episodes],
         )
+
+    async def search(
+        self,
+        principal: MemoryPrincipal,
+        query: str,
+        *,
+        fact_limit: int = 10,
+        note_limit: int = 5,
+    ) -> MemoryContext:
+        facts, notes = await self._search(principal, query, fact_limit, note_limit)
+        return MemoryContext(
+            facts=[text for _, text in facts],
+            episodes=[text for _, text in notes],
+            fact_ids=[fid for fid, _ in facts],
+            episode_ids=[eid for eid, _ in notes],
+        )
+
+    async def _search(
+        self, principal: MemoryPrincipal, query: str, fact_limit: int, note_limit: int
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """(fact id, text) and (note id, text) pairs for *query*: the one search recall and search share."""
+        facts, notes = await asyncio.gather(
+            self._recall_facts(query, fact_limit, principal.allowed_fact_topics),
+            self._recall_episodes(principal, query, note_limit),
+        )
+        return facts, notes
 
     @property
     def use_store(self) -> MemoryUseStore | None:
@@ -327,18 +343,15 @@ class LocalMemoryGateway(MemoryGateway):
             logger.warning("MemoryGateway: episodic search failed", exc_info=True)
             return []
 
-    async def _read_documents(self) -> list[str]:
-        """Read the whole-document fallback set concurrently, truncating large ones."""
-        raw_parts = await asyncio.gather(*(self._safe_read(doc) for doc in _RECALL_DOCS))
-        out: list[str] = []
-        for text in raw_parts:
-            if not text:
-                continue
-            if len(text) > _MAX_DOCUMENT_CHARS:
-                omitted = len(text) - _MAX_DOCUMENT_CHARS
-                text = text[:_MAX_DOCUMENT_CHARS] + f"\n\n[…{omitted} chars omitted - document too large]"
-            out.append(text)
-        return out
+    async def _read_core_card(self) -> list[str]:
+        """The core card of the profile as a one-item list, cut at _MAX_DOCUMENT_CHARS; [] when it is empty."""
+        text = core_card(await self._safe_read(ContextDocument.USER))
+        if not text:
+            return []
+        if len(text) > _MAX_DOCUMENT_CHARS:
+            omitted = len(text) - _MAX_DOCUMENT_CHARS
+            text = text[:_MAX_DOCUMENT_CHARS] + f"\n\n[…{omitted} chars omitted - document too large]"
+        return [text]
 
     async def _safe_read(self, doc: ContextDocument) -> str:
         try:
