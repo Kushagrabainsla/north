@@ -427,7 +427,9 @@ async def search_only(q: dict[str, Any], embed: Embedder, work: Path) -> dict[st
         work / "facts.db", [(fid, text, vec) for fid, (text, _, _), vec in zip(ids, order, vectors, strict=True)]
     )
     word_index = await _fill_word_index(facts, work / "facts.db")
-    facts.invalidate_cache()
+    # A store with an in-memory fact cache must reread the table; one that reads the database has none.
+    if hasattr(facts, "invalidate_cache"):
+        facts.invalidate_cache()
     store_seconds = time.perf_counter() - t0
     fts, _ = _word_index(work / "facts.db")
     with sqlite3.connect(work / "facts.db") as conn:
