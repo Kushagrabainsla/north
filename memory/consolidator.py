@@ -16,6 +16,7 @@ import asyncio
 import datetime
 import logging
 import os
+import string
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -73,6 +74,14 @@ _TEMP_ROOTS = tuple(
 )
 # The failure types the orchestrator records when the model was not there (failure_handler.classify_error).
 _NO_MODEL_ERRORS = frozenset({"model_unavailable", "rate_limit"})
+# A task that called no tool and whose note says "Next time: nothing new" did
+# nothing and taught nothing. On one install 33 notes said "nothing new", 8 of
+# them greetings, and the memory-use judge found tasks used none of them. A
+# task that called a tool is real work, so its note stays even when it says
+# nothing new.
+_NOTHING_NEW = "nothing new"
+# The row the orchestrator writes when an agent run ends with its answer; it lists the tools the run called.
+_AGENT_COMPLETED = "agent_completed"
 
 # Ledger sources whose `input` is the user's original task prompt.
 _PROMPT_SOURCES = frozenset(
@@ -173,6 +182,8 @@ class EpisodeConsolidator:
         domain = self._extract_domain(rows)
         result = self._extract_result(rows, outcome)
         summary = await self._summarize(prompt, result, outcome)
+        if _called_no_tool(rows) and _taught_nothing(summary):
+            return False
         identity = repository_identity(workspace) if workspace else None
         await self._memory.record_note(
             task_id=task_id,
@@ -229,7 +240,7 @@ class EpisodeConsolidator:
                 "",
             )
             outputs.append(f"Failure: {terminal}".strip() if terminal else "The task failed.")
-        tools = list(dict.fromkeys(tool for entry in reversed(rows) for tool in entry.tools_used or []))
+        tools = _tools_used(rows)
         if tools:
             outputs.append("Tools used: " + ", ".join(tools))
         feedback = EpisodeConsolidator._extract_approval_feedback(rows)
@@ -327,3 +338,31 @@ def _in_temp_folder(workspace: str) -> bool:
 def _ended_for_want_of_a_model(rows: list[LedgerEntry]) -> bool:
     """The task stopped because no model could answer, so it says nothing about the task."""
     return any(entry.error_type in _NO_MODEL_ERRORS for entry in rows)
+
+
+def _tools_used(rows: list[LedgerEntry]) -> list[str]:
+    """Every tool the task called, first call first.
+
+    The agent lists each tool it called (failed calls too) on its agent_completed
+    row; the ledger has no row per call.
+    """
+    return list(dict.fromkeys(tool for entry in reversed(rows) for tool in entry.tools_used or []))
+
+
+def _called_no_tool(rows: list[LedgerEntry]) -> bool:
+    """The ledger shows that the task called no tool.
+
+    Only an agent_completed row lists tools, so a run that never wrote one
+    (cancelled, failed, stopped) may have called many: on one install a
+    cancelled Kasa task had 77 rows, approvals among them, and no tools listed.
+    So each run of the task must have ended with its agent_completed row.
+    """
+    finished = {e.run_id for e in rows if e.source == LedgerSource.AGENT and e.action == _AGENT_COMPLETED}
+    started = {e.run_id for e in rows if e.run_id}
+    return bool(finished) and started <= finished and not _tools_used(rows)
+
+
+def _taught_nothing(summary: str) -> bool:
+    """The note's "Next time" line is "nothing new": the model found no lesson in the task."""
+    _, found, next_time = summary.rpartition(f"\n{_NOTE_LINES['next_time']}:")
+    return bool(found) and next_time.strip(string.whitespace + string.punctuation).casefold() == _NOTHING_NEW

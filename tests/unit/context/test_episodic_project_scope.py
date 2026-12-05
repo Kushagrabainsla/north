@@ -1,8 +1,11 @@
 """Project/workspace provenance keeps episodic retrieval relevant."""
 
+import re
 from pathlib import Path
 
 from memory.episodic import EpisodicStore
+
+_DAY = re.compile(r"^[A-Z][a-z]{2} \d{1,2}(, \d{4})?: ")  # each recalled note starts with its day
 
 
 async def test_search_filters_episodes_to_current_project(tmp_path: Path) -> None:
@@ -29,7 +32,7 @@ async def test_search_filters_episodes_to_current_project(tmp_path: Path) -> Non
         workspace_id="workspace:north",
     )
 
-    assert results == ["North loads tools from tools/registry.py."]
+    assert [_DAY.sub("", note) for note in results] == ["North loads tools from tools/registry.py."]
 
 
 async def test_search_prefers_current_workspace_within_project(tmp_path: Path) -> None:
@@ -57,4 +60,4 @@ async def test_search_prefers_current_workspace_within_project(tmp_path: Path) -
         max_results=1,
     )
 
-    assert results == ["The project uses the current orchestrator configuration."]
+    assert [_DAY.sub("", note) for note in results] == ["The project uses the current orchestrator configuration."]

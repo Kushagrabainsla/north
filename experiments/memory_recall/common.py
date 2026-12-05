@@ -183,7 +183,7 @@ class MemorySnapshot:
             Item(
                 id=f"episode:{e['id']}",
                 kind="episode",
-                text=_label(e["summary"], e["outcome"] or "success"),
+                text=_label(e["summary"], e["outcome"] or "success", e["timestamp"]),
                 score=cosine(qvec, e["embedding"]),
                 meta={"timestamp": e["timestamp"]},
             )

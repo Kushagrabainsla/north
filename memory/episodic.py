@@ -4,8 +4,9 @@ After a task reaches a terminal state (success, failed, or cancelled) an
 episode is recorded here, one row per task. Before each agent run the memory
 gateway queries this store for the top-k most semantically similar past
 episodes and injects them as context, so north avoids repeating past mistakes
-and re-asking settled questions. Failed and cancelled episodes are labelled on
-retrieval so they read as cautionary, not as a template to copy.
+and re-asking settled questions. A recalled episode starts with the day it was
+written, so an old note reads as old. Failed and cancelled episodes are labelled
+on retrieval so they read as cautionary, not as a template to copy.
 
 Retrieval merges a meaning ranking and a word ranking by rank (utils/search.py),
 lifts newer notes a little, and drops near copies. Without the embed function
@@ -19,7 +20,7 @@ import contextlib
 import json
 import logging
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -27,6 +28,7 @@ from inference.models import EmbedFn
 from utils.db import open_db_connection
 from utils.ids import generate_id
 from utils.search import RRF_K, any_word_query, build_word_index, diverse, reciprocal_rank_fusion
+from utils.time import local_timezone, localnow
 from utils.vector_space import ensure_vector_space_reembed
 
 logger = logging.getLogger(__name__)
@@ -71,19 +73,41 @@ _ADDED_COLUMNS: dict[str, str] = {
 }
 
 
-def _label(summary: str, outcome: str) -> str:
-    """Prefix non-success summaries so retrieval marks them as cautionary.
+_OUTCOME_TAGS = {"failed": "[FAILED] ", "cancelled": "[CANCELLED] ", "partial": "[PARTIAL] "}
 
-    A failed past attempt injected as plain context invites the model to repeat
-    it; the label makes it an avoid-this signal instead.
+
+def _label(summary: str, outcome: str, timestamp: str | None, today: date | None = None) -> str:
+    """The note as a task reads it: the day it was written, then a tag for a non-success.
+
+    The day: without it a note from October reads like one from today, so the
+    model cannot tell an old state from the current one. LongMemEval (Wu et
+    al., ICLR 2025) found time stamps on memories improve time questions by
+    7-11%. The day is in the zone set on the Settings page; the year shows only
+    when it is not this year (*today*, which defaults to now there).
+
+    The tag: a failed past attempt injected as plain context invites the model
+    to repeat it; the tag makes it an avoid-this signal instead.
     """
-    if outcome == "failed":
-        return f"[FAILED] {summary}"
-    if outcome == "cancelled":
-        return f"[CANCELLED] {summary}"
-    if outcome == "partial":
-        return f"[PARTIAL] {summary}"
-    return summary
+    text = _OUTCOME_TAGS.get(outcome, "") + summary
+    written = _written_at(timestamp)
+    if written is None:
+        return text
+    day = written.astimezone(local_timezone()).date()
+    shown = f"{day:%b} {day.day}"
+    if day.year != (today or localnow().date()).year:
+        shown += f", {day.year}"
+    return f"{shown}: {text}"
+
+
+def _written_at(timestamp: str | None) -> datetime | None:
+    """When a note was written, as an aware time; None when the stored text is not a time."""
+    try:
+        written = datetime.fromisoformat(timestamp) if timestamp else None
+    except (TypeError, ValueError):
+        return None
+    if written is not None and written.tzinfo is None:
+        written = written.replace(tzinfo=UTC)  # record() writes UTC
+    return written
 
 
 # The cosine a note needs to enter by meaning, kept from before this search. With
@@ -139,12 +163,9 @@ def _relevance(fused: dict[str, float], rankings: int) -> dict[str, float]:
 
 def _recency(timestamp: str, now: datetime) -> float:
     """1.0 for a note written now, halving every _RECENCY_HALF_LIFE_DAYS; 0 for an unreadable time."""
-    try:
-        written = datetime.fromisoformat(timestamp)
-    except (TypeError, ValueError):
+    written = _written_at(timestamp)
+    if written is None:
         return 0.0
-    if written.tzinfo is None:
-        written = written.replace(tzinfo=UTC)
     age_days = max((now - written).total_seconds(), 0.0) / 86_400
     return 0.5 ** (age_days / _RECENCY_HALF_LIFE_DAYS)
 
@@ -285,7 +306,11 @@ class EpisodicStore:
                 scores[episode_id] += _WORKSPACE_TIER
         vectors = {episode_id: _vector(row["embedding"]) for episode_id, row in rows.items()}
         chosen = diverse({i: s for i, s in scores.items() if i in rows}, vectors, max_results)
-        return [(i, _label(rows[i]["summary"], rows[i]["outcome"] or "success")) for i in chosen if rows[i]["summary"]]
+        return [
+            (i, _label(rows[i]["summary"], rows[i]["outcome"] or "success", rows[i]["timestamp"]))
+            for i in chosen
+            if rows[i]["summary"]
+        ]
 
     def _meaning_ranking_sync(self, qvec: list[float], scope: _Scope) -> list[str]:
         """Ids of the episodes above _MEANING_FLOOR, best first; [] when sqlite-vec is unavailable."""

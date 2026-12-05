@@ -140,7 +140,7 @@ async def test_a_failed_run_does_not_stop_the_next_end_from_learning() -> None:
 async def test_catching_up_reads_past_one_batch(tmp_path: Path, monkeypatch) -> None:
     """A long task writes more rows than one batch holds; its ending row must still be read."""
     monkeypatch.setattr(consolidator_module, "_BATCH_SIZE", 2)
-    rows = [row for index in range(3) for row in _task(f"task-{index}", f"Write report {index}.")]
+    rows = [row for index in range(3) for row in _task(f"task-{index}", f"Write report {index}.", tools=["write_file"])]
     store = EpisodicStore(tmp_path / "episodic.db")
     consolidator = EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path)
 
