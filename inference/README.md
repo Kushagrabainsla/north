@@ -87,6 +87,8 @@ All files are in north's home (`~/.north` by default).
 - `cooldowns.json`: payment cooldowns that must survive a restart.
 - `rate_limit_status.json`: rate-limit records with reset times.
 - `cache/litellm_models.json`: the LiteLLM table, fetched once a day.
+- `cache/openrouter_models.json`: OpenRouter's public model list with its measured scores, fetched once a day when
+  no OpenRouter account is connected.
 - `credentials/openai_codex.json`: the Codex OAuth token.
 - `tools.db`: the per-model success and speed averages, kept through
   `tools.confidence.ConfidenceTracker`.
