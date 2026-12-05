@@ -5,10 +5,10 @@ from __future__ import annotations
 from experiments.tool_selection.retrieval_benchmark import (
     ToolDoc,
     _adaptive_k,
-    bm25_rank,
     discover_tool_docs,
+    fuse_tool_rankings,
     load_cases,
-    reciprocal_rank_fusion,
+    word_rank,
 )
 
 
@@ -31,20 +31,16 @@ def test_enriched_profile_contains_argument_semantics() -> None:
     assert "Argument location: City to inspect." in doc.enriched_profile
 
 
-def test_bm25_uses_tool_names_and_argument_descriptions() -> None:
+def test_word_rank_uses_tool_names_and_argument_descriptions() -> None:
     documents = {
         "weather_lookup": "Tool name: weather lookup. Argument location: City to inspect.",
         "write_file": "Write content to a workspace file.",
     }
-    assert bm25_rank("inspect city weather", documents)[0] == "weather_lookup"
+    assert word_rank("inspect city weather", documents)[0] == "weather_lookup"
 
 
 def test_fusion_hard_boosts_an_explicit_tool_identifier() -> None:
-    result = reciprocal_rank_fusion(
-        ["web_search", "read_file"],
-        ["web_search", "read_file"],
-        exact_query="Use read_file first",
-    )
+    result = fuse_tool_rankings(["web_search", "read_file"], ["web_search", "read_file"], "Use read_file first")
     assert result[0] == "read_file"
 
 

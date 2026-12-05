@@ -17,7 +17,7 @@ The agent loop picks a small set of tools from that catalog for each task and ca
 | `_path.py` | `resolve_path`, `target_path`, `is_sensitive_path`, `personal_dir`, `edited_paths`, `named_paths` | The fail-closed path gate. Blocks credential folders and north's home, except task folders and personal data. Also finds the paths that a shell command names or edits. |
 | `_diff.py` | `unified_diff` | A diff with a size limit, for a file-write card. |
 | `confidence.py` | `ConfidenceTracker`, `RELIABLE_TOOLS` | SQLite scores per (agent, tool), updated as a moving average. Also keeps model scores and speeds for `inference/dispatcher.py`. |
-| `retrieval.py`, `tool_index.py` | `tool_retrieval_profile`, `bm25_rank`, `reciprocal_rank_fusion`, `ToolIndex` | Tool search: an embedding index and BM25, fused by rank. |
+| `retrieval.py`, `tool_index.py` | `tool_retrieval_profile`, `ToolIndex`, `fuse_tool_rankings` | Tool search: an embedding index and an FTS5 word index in `tool_index.db`, merged by rank with the shared search (`utils/search.py`). A tool that the prompt names goes first. |
 | `output_spill.py` | `OutputSpillStore`, `store_overflow`, `overflow_note` | Keeps the full text of a result that was too long for the model. The store has a limit, so a handle can expire. |
 | `learned_env.py` | `ToolEnvironments`, `script_dependencies`, `pin_problems` | Makes one `uv` environment per learned tool, from its PEP 723 `# /// script` block. Each package must be pinned to one version. |
 | `learned_remote.py` | `RunnerTool`, `LearnedRuntime` | A learned tool as north sees it. Its code runs in its own process, under the OS sandbox, through north's MCP client. The process starts on the first call and stops after `IDLE_SECONDS`. |

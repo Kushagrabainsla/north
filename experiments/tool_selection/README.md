@@ -57,6 +57,10 @@ The offline harness imports the production profile, BM25, and fusion functions
 from `tools/retrieval.py`; benchmark logic therefore cannot drift into a second
 implementation of the algorithm it is meant to justify.
 
+Since 2026-12-05 the word side is the shared FTS5 search (`utils/search.py`,
+`tools/tool_index.py`), and the harness uses it. The results above were
+measured with the earlier pure-Python BM25 and were not run again.
+
 ## Limitations
 
 - The labels are curated, not sampled from production traffic.

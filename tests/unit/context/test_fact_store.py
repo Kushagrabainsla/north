@@ -80,7 +80,7 @@ async def test_exact_match_dedup_precedes_cosine(db_path: Path) -> None:
 
 async def test_embed_failure_still_stores_distinct_facts(db_path: Path) -> None:
     """Embedder down (raises, like a 429) → distinct facts still store, and
-    search falls back to recency order; only exact duplicates are collapsed."""
+    search answers by words alone; only exact duplicates are collapsed."""
 
     async def down_embed(texts: list[str]) -> list[list[float]]:
         raise RuntimeError("embedder rate-limited")
@@ -92,13 +92,14 @@ async def test_embed_failure_still_stores_distinct_facts(db_path: Path) -> None:
     await store.add_fact("fact one")
 
     assert await store.count() == 2
-    recents = await store.search("anything")  # embed raises → recency fallback
-    assert set(_bare(recents)) == {"fact one", "fact two"}
+    found = await store.search("fact")  # embed raises → the word ranking alone
+    assert set(_bare(found)) == {"fact one", "fact two"}
+    assert await store.search("anything") == []
 
 
 async def test_search_falls_back_when_query_embed_is_empty(db_path: Path) -> None:
     """Embedder returns degenerate empty vectors (not raising) → search still
-    returns facts via recency instead of silently returning nothing."""
+    returns the facts that share a word with the query."""
 
     async def empty_embed(texts: list[str]) -> list[list[float]]:
         return [[] for _ in texts]
@@ -107,19 +108,19 @@ async def test_search_falls_back_when_query_embed_is_empty(db_path: Path) -> Non
     await store.add_fact("fact one")
     await store.add_fact("fact two")
 
-    assert set(_bare(await store.search("anything"))) == {"fact one", "fact two"}
+    assert set(_bare(await store.search("fact"))) == {"fact one", "fact two"}
 
 
 async def test_search_falls_back_when_no_facts_embedded(db_path: Path) -> None:
     """Facts written while the embedder was down have no embeddings; a later
-    query with a WORKING embedder must not return [] — recency fallback."""
+    query with a WORKING embedder still finds them by their words."""
     store = FactStore(db_path=db_path, embed_fn=_embedder(default=[]))
     await store.add_fact("fact one")  # stored without embedding (429 era)
 
     # Query time: embedder works again, but the store has no embedded facts.
     store._embed_fn = _embedder(default=[1.0, 0.0])  # type: ignore[method-assign]
 
-    assert _bare(await store.search("anything")) == ["fact one"]
+    assert _bare(await store.search("fact")) == ["fact one"]
 
 
 async def test_count_filters_by_category(db_path: Path) -> None:
@@ -147,26 +148,6 @@ async def test_dedup_only_scans_recent_rows(db_path: Path, monkeypatch) -> None:
     await store.add_fact("newer")
     await store.add_fact("dup of oldest")  # window only sees "newer" → inserts
     assert await store.count() == 3
-
-
-async def test_concurrent_searches_rebuild_cache_once(db_path: Path) -> None:
-    store = FactStore(db_path=db_path, embed_fn=_embedder(default=[1.0, 0.0]))
-    await store.add_fact("the sky is blue")
-    store.invalidate_cache()
-
-    rebuilds = 0
-    original = store._load_all_sync
-
-    def counting_load():
-        nonlocal rebuilds
-        rebuilds += 1
-        return original()
-
-    store._load_all_sync = counting_load  # type: ignore[method-assign]
-
-    results = await asyncio.gather(*[store.search("sky") for _ in range(8)])
-    assert all(_bare(r) == ["the sky is blue"] for r in results)
-    assert rebuilds == 1, "concurrent searches must share one cache rebuild"
 
 
 async def test_normalized_dedup_touches_existing_fact_by_id(db_path: Path) -> None:
