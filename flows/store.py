@@ -166,6 +166,12 @@ class FlowRunStore:
             return run.flow_name if run is not None else ""
         return self.flow_names_for_tasks([task_id]).get(task_id, "") if task_id else ""
 
+    def ending_of(self, task_id: str) -> str | None:
+        """How the run that a step's task id belongs to ended, or None: a paused or waiting run can still go on."""
+        run = self.get(task_id.removeprefix("flow:")) if task_id.startswith("flow:") else self.latest_for_task(task_id)
+        ended = run is not None and run.status in ("completed", "failed", "rejected", "cancelled")
+        return run.status if ended else None
+
     def flow_names_for_tasks(self, task_ids: list[str]) -> dict[str, str]:
         """The flow each of *task_ids* ran for, where one did."""
         if not task_ids:

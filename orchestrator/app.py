@@ -400,7 +400,7 @@ def _build_agent_registry(agent_deps: AgentDependencies) -> AgentRegistry:
     return AgentRegistry(agents_dir=_AGENTS_DIR, deps=agent_deps)
 
 
-def _build_extraction_pipeline(deps) -> ExtractionPipeline:
+def _build_extraction_pipeline(deps, flow_store: FlowRunStore) -> ExtractionPipeline:
     return ExtractionPipeline(
         ledger=deps.ledger,
         context_store=deps.context_store,
@@ -410,6 +410,7 @@ def _build_extraction_pipeline(deps) -> ExtractionPipeline:
         min_output_chars=settings.extraction_min_output_chars,
         max_concurrent=settings.extraction_max_concurrent,
         fact_store=deps.fact_store,
+        flow_ending=flow_store.ending_of,
     )
 
 
@@ -791,7 +792,11 @@ def _launch_background_tasks(
         return f"Dated {dated} fact(s) and rewrote your profile."
 
     async def _episode_memory(_inputs: dict[str, Any]) -> str:
-        return f"Wrote {await episode_consolidator.run_once()} note(s) about finished tasks."
+        # A flow run's end starts no learning of its own, so your answers in one are learned here.
+        learned = await extraction_pipeline.run_once()
+        return (
+            f"Learned {learned} fact(s), and wrote {await episode_consolidator.run_once()} note(s) on finished tasks."
+        )
 
     async def _skill_learning(_inputs: dict[str, Any]) -> str:
         return f"Learned {await skill_distiller.run_once()} new skill(s)."
@@ -1142,7 +1147,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         RELIABLE_TOOLS,
     )
 
-    extraction_pipeline = _build_extraction_pipeline(deps)
+    extraction_pipeline = _build_extraction_pipeline(deps, flow_store)
     orchestrator = _build_orchestrator(
         deps, agent_registry, tool_registry, extraction_pipeline, approvals.interaction, approval_memory
     )

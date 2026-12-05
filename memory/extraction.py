@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,8 @@ _UNFINISHED_TASK_WAIT = datetime.timedelta(hours=24)
 # How many of a task's latest system rows are searched for the one that ended it.
 _TASK_ENDING_SCAN = 200
 _WATERMARK_FILENAME = "extraction_watermark.txt"
+# The ids of messages read from the ledger and not learned from yet.
+_WAITING_FILENAME = "extraction_waiting.json"
 
 _DOCUMENT_MAP: dict[str, ContextDocument] = {
     "user": ContextDocument.USER,
@@ -108,13 +111,18 @@ _BACKUP_INTERVAL_HOURS = 24  # minimum hours between full context backups
 class ExtractionPipeline:
     """Reads finished tasks' Ledger entries and extracts meaningful context deltas.
 
-    Runs when a task ends, and only then - never on a timer. A clock cannot know
-    whether a conversation is over, so a polled run read exchanges that were still
-    happening: a job-application task had its clarifying answers extracted seven
-    seconds before the user cancelled it, and north learned a standing approval
-    from a conversation that was being abandoned as it read.
+    Learns from a message only after its task or flow run has ended, whatever
+    starts the run. It once read exchanges that were still happening: a
+    job-application task had its clarifying answers extracted seven seconds before
+    the user cancelled it, and north learned a standing approval from a
+    conversation that was being abandoned as it read.
 
-    Tracks a timestamp watermark persisted to `north_home/extraction_watermark.txt`.
+    Each message waits for its own task only. The watermark persisted to
+    `north_home/extraction_watermark.txt` says how far the ledger was read, and
+    `extraction_waiting.json` holds the messages read and not learned from yet. One
+    mark for both made every later message wait for the oldest open task: one
+    answer in a flow held back 17 messages for 12 hours to 3.6 days.
+
     Qualifying entries are sent to the high_volume pool; successful extractions are
     appended to the appropriate context document and logged back to the Ledger with
     source=system.
@@ -131,11 +139,13 @@ class ExtractionPipeline:
         min_input_chars: int = 12,
         max_concurrent: int = _MAX_CONCURRENT_EXTRACTIONS,
         fact_store: FactStore | None = None,
+        flow_ending: Callable[[str], str | None] | None = None,
     ) -> None:
         self._ledger = ledger
         self._context_store = context_store
         self._inference_router = inference_router
         self._watermark_path = north_home / _WATERMARK_FILENAME
+        self._waiting_path = north_home / _WAITING_FILENAME
         self._archive_dir = north_home / "context_archive"
         self._north_home = north_home
         self._backup_dir = north_home / "context_backup"
@@ -143,17 +153,17 @@ class ExtractionPipeline:
         self._min_input_chars = min_input_chars
         self._max_concurrent = max_concurrent
         self._fact_store = fact_store
-        # Prevents concurrent _process_batch calls (background loop + per-task
-        # trigger) from reading the same watermark and double-processing entries.
+        # How the flow run that a task id belongs to ended: a flow run writes no ending to the ledger.
+        self._flow_ending = flow_ending
+        # Prevents concurrent runs (a task end and the hourly flow) from learning
+        # from the same message twice.
         self._lock = asyncio.Lock()
 
     async def run_once(self, since: datetime.datetime | None = None) -> int:
-        """Read the ledger up to its end, or up to a task still running; return extractions made.
+        """Read the ledger up to its end and learn from the exchanges that are over; return extractions made.
 
-        The only entry point. Called by the orchestrator when a task finishes. It
-        learns only from exchanges that are over: a message whose task has not
-        ended stops the run there, and the run that task's ending triggers picks
-        it up.
+        The only entry point. Called when a task finishes, and each hour. A message
+        whose task still runs waits for a later run, and holds back no other message.
         """
         return await self._process_batch(since_override=since)
 
@@ -187,10 +197,12 @@ class ExtractionPipeline:
                 endings[task_id] = "cancelled"
             else:
                 endings[task_id] = next((TASK_ENDINGS[row.action] for row in rows if row.action in TASK_ENDINGS), None)
+                if endings[task_id] is None and self._flow_ending is not None:
+                    endings[task_id] = await asyncio.to_thread(self._flow_ending, task_id)
         return endings
 
-    async def _select(self, entries: list[LedgerEntry]) -> tuple[list[LedgerEntry], LedgerEntry | None]:
-        """The messages to learn from, and the last entry this run may move past.
+    async def _learn_waiting(self) -> int:
+        """Learn from each waiting message whose exchange is over; return extractions made.
 
         Cancelling is the user saying the exchange does not count, and everything
         said inside it goes with it. Answers to north's clarifying questions are
@@ -198,32 +210,29 @@ class ExtractionPipeline:
         so only the task's ending says they were withdrawn. A job-application run
         cancelled mid-conversation once taught north "user gives standing approval
         for matching roles". So a message waits until its task has ended, and is
-        dropped if it ended cancelled; the selection stops at the first message
-        whose task is still running, and the second value is the entry before it.
-
-        The watermark advances only past the contiguous *prefix* of skipped
-        entries. A skipped entry after a kept one must not move it: the watermark
-        is one timestamp, so jumping past a newer skipped entry would also jump
-        past an older kept entry whose extraction later fails, dropping its retry.
+        dropped if it ended cancelled. A message whose extraction failed waits too.
         """
-        candidates = [entry for entry in entries if self._is_candidate(entry)]
-        endings = await self._task_endings({entry.task_id for entry in candidates if entry.task_id})
+        found = [await self._ledger.get(entry_id) for entry_id in _read_waiting(self._waiting_path)]
+        entries = [entry for entry in found if entry is not None]
+        endings = await self._task_endings({entry.task_id for entry in entries if entry.task_id})
         cutoff = utcnow() - _UNFINISHED_TASK_WAIT
-        selected: list[LedgerEntry] = []
-        last: LedgerEntry | None = None
+        waiting, ready = [], []
         for entry in entries:
-            if self._is_candidate(entry) and entry.task_id:
-                ending = endings.get(entry.task_id)
-                if ending is None and entry.timestamp > cutoff:
-                    return selected, last  # its task is still running: wait for it to end
-                if ending != "cancelled":
-                    selected.append(entry)
-            elif self._is_candidate(entry):
-                selected.append(entry)
-            if not selected:
-                self._save_watermark(entry.timestamp)
-            last = entry
-        return selected, last
+            ending = endings.get(entry.task_id) if entry.task_id else "completed"
+            if ending is None and entry.timestamp > cutoff:
+                waiting.append(entry.id)
+            elif ending != "cancelled":
+                ready.append(entry)
+
+        extractions = 0
+        for entry, result in zip(ready, await self._run_extractions_concurrently(ready), strict=True):
+            if isinstance(result, Exception):
+                logger.error("ExtractionPipeline: failed on entry %s - will retry", entry.id, exc_info=result)
+                waiting.append(entry.id)
+            else:
+                extractions += result
+        self._save_waiting(waiting)
+        return extractions
 
     async def _run_extractions_concurrently(self, entries: list[LedgerEntry]) -> list[int | Exception]:
         """Perform concurrent extraction checks with a semaphore rate-limit cap."""
@@ -239,28 +248,6 @@ class ExtractionPipeline:
 
         await asyncio.gather(*[_bounded(i, e) for i, e in enumerate(entries)])
         return results
-
-    def _process_extraction_results(
-        self,
-        entries: list[LedgerEntry],
-        results: list[int | Exception],
-        last_batch_entry: LedgerEntry | None = None,
-    ) -> tuple[int, bool]:
-        """Save watermarks in order until any error; return extractions made and whether all succeeded."""
-        extractions = 0
-        for entry, result in zip(entries, results, strict=True):
-            if isinstance(result, Exception):
-                logger.error(
-                    "ExtractionPipeline: failed on entry %s - watermark NOT advanced past this point, will retry",
-                    entry.id,
-                    exc_info=result,
-                )
-                return extractions, False
-            extractions += result
-            self._save_watermark(entry.timestamp)
-        if last_batch_entry is not None:
-            self._save_watermark(last_batch_entry.timestamp)
-        return extractions, True
 
     async def _process_batch(self, since_override: datetime.datetime | None = None) -> int:
         async with self._lock:
@@ -283,19 +270,15 @@ class ExtractionPipeline:
 
         await self._maybe_backup()
         since = since_override or self._load_watermark()
-        extractions = 0
-        while True:
-            # Oldest-first from the watermark, so it advances without skipping backlog entries.
-            entries = await self._ledger.query(LedgerFilters(since=since, limit=_BATCH_SIZE, order_asc=True))
-            if not entries:
-                return extractions
-            to_process, last = await self._select(entries)
-            results = await self._run_extractions_concurrently(to_process)
-            made, ok = self._process_extraction_results(to_process, results, last_batch_entry=last)
-            extractions += made
-            if not ok or last is not entries[-1]:
-                return extractions  # an error to retry, or a task still running
+        # Oldest-first from the watermark, so it advances without skipping backlog entries.
+        while entries := await self._ledger.query(LedgerFilters(since=since, limit=_BATCH_SIZE, order_asc=True)):
+            # Before the watermark: a stop between the two must repeat a message, never lose one.
+            self._save_waiting(
+                [*_read_waiting(self._waiting_path), *(entry.id for entry in entries if self._is_candidate(entry))]
+            )
+            self._save_watermark(entries[-1].timestamp)
             since = self._load_watermark()
+        return await self._learn_waiting()
 
     async def _process_entry(self, entry: LedgerEntry) -> int:
         """Ask the LLM for the durable facts in the user's message; return how many were stored."""
@@ -543,11 +526,26 @@ class ExtractionPipeline:
         # Advance by 1µs so the next batch's `>=` query excludes this entry.
         advanced = ts + datetime.timedelta(microseconds=1)
         self._watermark_path.parent.mkdir(parents=True, exist_ok=True)
-        # Write to a temp file then atomically rename so a crash mid-write
-        # never leaves the watermark in a partially-written state.
-        tmp = self._watermark_path.with_suffix(".tmp")
-        tmp.write_text(advanced.isoformat(), encoding="utf-8")
-        os.replace(tmp, self._watermark_path)
+        _write_whole(self._watermark_path, advanced.isoformat())
+
+    def _save_waiting(self, entry_ids: list[str]) -> None:
+        self._waiting_path.parent.mkdir(parents=True, exist_ok=True)
+        _write_whole(self._waiting_path, json.dumps(list(dict.fromkeys(entry_ids))))
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write to a temp file, then rename: a crash mid-write never leaves half a file."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_waiting(path: Path) -> list[str]:
+    """The ids of the messages north has read and not learned from yet, oldest first."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
 
 
 def _read_watermark(path: Path) -> datetime.datetime | None:
@@ -567,11 +565,11 @@ async def learning_status(ledger: LedgerWriter, north_home: Path) -> dict[str, o
     """How far north has read your messages, so a stall shows on the Memory page.
 
     Learning once fell two weeks behind with nothing to say so. `waiting` counts
-    your messages north has not read yet, including ones whose task is still
+    your messages north has not learned from yet, including ones whose task is still
     running; `read_up_to` is where reading stopped.
     """
     watermark = _read_watermark(north_home / _WATERMARK_FILENAME)
-    waiting = 0
+    waiting = len(_read_waiting(north_home / _WAITING_FILENAME))
     for source in _USER_AUTHORED_SOURCES:
         rows = await ledger.query(LedgerFilters(source=source, since=watermark, limit=_WAITING_COUNT_CAP))
         waiting += sum(1 for row in rows if row.status not in _SKIPPED_STATUSES)

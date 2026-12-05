@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import memory.extraction as extraction
+from flows.store import FlowRunStore
 from ledger import SQLiteLedgerWriter
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
 from memory import FileContextStore
@@ -138,19 +139,62 @@ async def test_a_message_with_no_task_is_read(log, model, pipeline) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_message_waits_until_its_task_ends(log, model, pipeline) -> None:
-    """A task still running may yet be cancelled, so its messages wait, and so does what follows."""
+async def test_a_message_waits_for_its_own_task_and_holds_back_no_other(log, model, pipeline) -> None:
+    """One answer in an open flow held back every later message, for up to 3.6 days."""
     await log.say("task_open", "I always book aisle seats")
     await log.say("task_done", "I prefer morning meetings")
     await log.end("task_done")
 
     await pipeline.run_once()
-    assert model.asked == []
+    assert model.read("morning meetings") and not model.read("aisle seats")
 
     await log.end("task_open")
     await pipeline.run_once()
 
-    assert model.read("aisle seats") and model.read("morning meetings")
+    assert model.read("aisle seats")
+    assert len(model.asked) == 2  # each message was read one time
+
+
+@pytest.mark.asyncio
+async def test_an_answer_in_a_flow_is_learned_when_its_run_ends(tmp_path, log, model) -> None:
+    """A flow run writes no ending to the ledger, so the flow store says when it is over."""
+    runs = FlowRunStore(tmp_path / "flow_runs.db")
+    runs.create(run_id="run1", flow_name="outreach", task_id="task_flow")
+    runs.create(run_id="run2", flow_name="outreach", task_id="task_cancelled")
+    pipeline = ExtractionPipeline(
+        log.ledger, FileContextStore(tmp_path / "context"), model, tmp_path, flow_ending=runs.ending_of
+    )
+    await log.say("task_flow", "I never message recruiters", source=LedgerSource.CLARIFICATION)
+    await log.say("task_cancelled", "I always accept every offer", source=LedgerSource.CLARIFICATION)
+
+    runs.update("run1", status="waiting", current_step=0, outputs=[])
+    await pipeline.run_once()
+    assert model.asked == []
+
+    runs.update("run1", status="completed", current_step=1, outputs=[])
+    runs.update("run2", status="cancelled", current_step=0, outputs=[])
+    await pipeline.run_once()
+    assert model.read("never message recruiters") and not model.read("accept every offer")
+
+
+@pytest.mark.asyncio
+async def test_a_message_whose_extraction_failed_is_tried_again_alone(log, model, pipeline) -> None:
+    async def refuse_trains(request) -> SimpleNamespace:
+        if "trains" in request.prompt:
+            raise RuntimeError("the model is away")
+        return await answer(request)
+
+    answer, model.complete = model.complete, refuse_trains
+    for task, text in (("task_a", "I like trains"), ("task_b", "I really like boats")):
+        await log.say(task, text)
+        await log.end(task)
+
+    await pipeline.run_once()
+    assert model.read("boats") and not model.read("trains")
+
+    model.complete = answer
+    await pipeline.run_once()
+    assert model.read("trains") and len(model.asked) == 2
 
 
 @pytest.mark.asyncio
