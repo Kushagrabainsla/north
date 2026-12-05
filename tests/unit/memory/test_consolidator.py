@@ -1,5 +1,6 @@
 """Approval feedback is preserved in task episodic memory."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -127,12 +128,15 @@ class _Answering:
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
+        self.requests: list = []
 
     async def complete(self, request):
         from types import SimpleNamespace
 
         self.prompts.append(request.prompt)
-        return SimpleNamespace(text="Asked: ...\nDid: ...\nResult: ...\nNext time: nothing new")
+        self.requests.append(request)
+        note = {"asked": "a briefing", "did": "read the feeds", "result": "saved it", "next_time": "nothing new"}
+        return SimpleNamespace(text=json.dumps(note))
 
 
 class _ModelAway:
@@ -215,9 +219,22 @@ async def test_a_real_failure_is_kept_and_the_note_is_asked_for_its_lesson(tmp_p
 
     assert [episode["outcome"] for episode in await store.recent()] == ["failed"]
     asked = model.prompts[0]
-    assert "Its outcome: failed." in asked and "Next time:" in asked
+    assert "Its outcome: failed." in asked and '"next_time"' in asked
     assert "Tools used: fetch_url, write_file" in asked
     assert "write_file refused: path outside the workspace" in asked
+
+
+async def test_a_note_has_its_four_lines_and_a_reply_without_them_is_not_one(tmp_path: Path) -> None:
+    """A 7B model answered in its own form, and north kept what it invented as the note."""
+    store = EpisodicStore(tmp_path / "episodic.db")
+    model = _Answering()
+
+    await EpisodeConsolidator(_FakeLedger(_task("t-brief", "Compile a briefing")), store, model, tmp_path).run_once()
+
+    [note] = await store.recent()
+    assert note["summary"] == "Asked: a briefing\nDid: read the feeds\nResult: saved it\nNext time: nothing new"
+    # The router checks each reply with this, and asks the next model when it is False.
+    assert model.requests[0].matches_schema({"task": "Hey", "outcome": "a SmartVizo account"}) is False
 
 
 async def test_with_the_model_away_the_note_waits_instead_of_saving_a_cut_off(tmp_path: Path) -> None:
