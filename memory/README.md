@@ -31,9 +31,9 @@ The `memory` package holds what north knows about the user and about past tasks.
 - `LocalMemoryGateway.recall` adds `0.1 x (use rate - 0.5)` from `MemoryUseStore.boosts` to each fact's similarity before the relative cutoff. A fact that was never loaded does not move.
 - `approval/decider.py` recalls memory and reads `judgement_rules.md` to decide a card in autonomous mode.
 - `orchestrator/north_star.py` reads `north_stars.md`. `orchestrator/coding_briefing.py` recalls facts for a coding task.
-- `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`. At startup it runs the fact upkeep (`backfill_embeddings`, `deduplicate`, `expand_identifiers`, `date_facts`), then `rebuild_profile`.
+- `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`. At startup it runs the fact upkeep (`backfill_embeddings`, `deduplicate`, `date_facts`), then `rebuild_profile`.
 - The `Orchestrator` calls `ExtractionPipeline.run_once` when a task ends.
-- `tools/universal/remember.py` and `tools/universal/forget.py` write to `FactStore` and call `rebuild_profile`. `remember` answers at once; the model check for older facts that the new fact makes untrue runs in the background (`utils.tasks.spawn`), and it retires only facts written at or before the new one.
+- `tools/universal/remember.py` and `tools/universal/forget.py` write to `FactStore` and call `rebuild_profile`.
 - `skills/distiller.py` reads successful episodes with `EpisodicStore.list_successful`.
 - `web/api.py` calls `learning_status`. `bootstrap/onboarding.py` writes facts with `FactStore.add_fact_with_provenance`.
 - The public interface is `__all__` in `__init__.py`. Callers import `FactStore` and `EpisodicStore` from `memory.facts` and `memory.episodic`. The `__init__.py` docstring says that this prevents an import cycle.
@@ -53,6 +53,7 @@ All files are in north's home (`~/.north` by default).
 - Learn facts about the user only from the user's own words: `PROMPT`, `MIC`, `MANUAL_INJECTION` and `CLARIFICATION` ledger rows. Agent output can be wrong, and north must not learn it as fact.
 - Learn from a message only after its task has ended. If the user cancels a task, north learns nothing from it.
 - A fact about the user lives in `FactStore`. A judgement rule or a goal lives in its document. `user.md` is a view of both, made by `rebuild_profile`. Do not keep a second copy.
+- A fact is retired only by a newer fact with the same label (`about`). Do not let a model rewrite or retire stored facts: a wrong call destroys something that nothing puts back.
 - Keep recall thresholds relative to the best match. Absolute cosine values change when the embedding model changes.
 - Each store creates its own schema at construction with `CREATE TABLE IF NOT EXISTS` and guarded `ALTER TABLE` (CODING_STYLE §11.4). Use `utils.db.open_db_connection` (CODING_STYLE §11.1).
 - Do blocking file and database work in a thread, with `asyncio.to_thread` (CODING_STYLE §10.3).

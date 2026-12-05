@@ -23,8 +23,6 @@ from inference.routing.parts import DEFAULT_PART_PROFILES, kind_of
         ("extraction_pipeline:dedup", WorkKind.BACKGROUND),
         ("episode_consolidator", WorkKind.BACKGROUND),
         ("skill_distiller", WorkKind.BACKGROUND),
-        ("fact_supersede", WorkKind.BACKGROUND),
-        ("fact_glossary", WorkKind.BACKGROUND),
         ("fact_dates", WorkKind.BACKGROUND),
         ("context_injector", WorkKind.BACKGROUND),
         ("bootstrap", WorkKind.BACKGROUND),

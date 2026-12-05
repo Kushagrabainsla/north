@@ -84,6 +84,19 @@ async def test_the_newest_thing_said_wins_whatever_order_it_is_stored_in(store: 
     assert await _current(store) == {"User is not allergic to penicillin."}
 
 
+@pytest.mark.parametrize("embed", [_no_embeddings, _all_alike])
+async def test_a_retired_fact_said_again_with_no_label_is_current_again(tmp_path: Path, embed) -> None:
+    """The lookups found the retired copy and left it retired: 0 of 13 facts came back when said again."""
+    store = FactStore(tmp_path / "facts.db", embed)
+    await store.add_fact("User lives in Austin", about="home city", said_at=_T0)
+    await store.add_fact("User lives in Boston", about="home city", said_at=_T0 + timedelta(1))
+    assert await _current(store) == {"User lives in Boston"}
+
+    await store.add_fact("User lives in Austin")
+
+    assert "User lives in Austin" in await _current(store)
+
+
 async def test_facts_about_different_things_never_merge_however_alike_they_read(tmp_path: Path) -> None:
     store = FactStore(tmp_path / "facts.db", _all_alike)
     await store.add_fact("User is allergic to penicillin.", about="penicillin allergy", said_at=_T0)

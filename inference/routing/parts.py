@@ -163,8 +163,6 @@ _KINDS: dict[str, WorkKind] = {
     **dict.fromkeys(
         (
             *_BACKGROUND_PARTS,
-            "fact_supersede",
-            "fact_glossary",
             "fact_dates",
             "context_injector",
             "bootstrap",

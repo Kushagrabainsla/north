@@ -98,25 +98,6 @@ async def test_restating_a_fact_with_its_end_date_adds_the_date(db_path: Path) -
     assert fact["ended"] is True
 
 
-async def test_a_new_fact_in_one_topic_retires_a_contradicted_fact_in_another(db_path: Path) -> None:
-    """The bug: "I finished my internship" (filed under user) never met "interns at X" (filed under jobs)."""
-    asked: list[list[str]] = []
-
-    async def supersede(new_fact: str, candidates: list[str]) -> list[int]:
-        asked.append(candidates)
-        return [0]
-
-    vectors = {"User interns at LinkedIn": _RELATED, "User finished the LinkedIn internship": _NEW}
-    store = FactStore(db_path=db_path, embed_fn=_embedder(vectors), supersede_fn=supersede)
-    await store.add_fact_with_provenance("User interns at LinkedIn", category="jobs")
-
-    await store.add_fact("User finished the LinkedIn internship", category="user")
-
-    assert asked == [["User interns at LinkedIn"]]
-    statuses = {fact["content"]: fact["status"] for fact in await store.all_facts()}
-    assert statuses == {"User interns at LinkedIn": "superseded", "User finished the LinkedIn internship": "active"}
-
-
 async def test_older_facts_get_the_dates_their_text_states_once(db_path: Path) -> None:
     calls: list[list[tuple[str, str]]] = []
 
