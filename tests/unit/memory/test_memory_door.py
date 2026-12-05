@@ -90,6 +90,16 @@ async def test_a_deleted_fact_leaves_the_profile(memory) -> None:
     assert "User prefers tea" not in await _profile(memory)
 
 
+async def test_forgetting_the_last_fact_empties_the_profile(memory) -> None:
+    """The rebuild skipped its write when nothing was left, so user.md kept the forgotten fact."""
+    await memory.add_fact("User prefers tea", "preferences")
+    [tea] = await memory.list_facts("preferences")
+
+    await memory.forget_facts([tea["id"]])
+
+    assert "User prefers tea" not in await _profile(memory)
+
+
 async def test_upkeep_dates_and_moves_facts_then_refreshes(memory) -> None:
     await memory.add_fact("User wants a frontier-lab role.", "north_stars")
     await memory.add_fact("The internship runs May 26 through August 14", "schedule", dates_checked=False)
