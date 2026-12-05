@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from jobs.base import JobProcessor
     from jobs.cron_store import UserCronStore
     from ledger.base import LedgerWriter
-    from memory.base import ContextStore
+    from memory.base import MemoryGateway
     from memory.injection import ContextInjector
     from orchestrator.agent_runs import AgentRunStore
     from orchestrator.orchestrator import Orchestrator
@@ -51,7 +51,8 @@ class ApiServices:
     stream_manager: EventStreamManager | None = None
     ledger: LedgerWriter | None = None
     agent_registry: AgentRegistry | None = None
-    context_store: ContextStore | None = None
+    # The one door to memory: facts, task notes and the context documents.
+    memory: MemoryGateway | None = None
     context_injector: ContextInjector | None = None
     job_processor: JobProcessor | None = None
     inference_router: InferenceRouter | None = None
@@ -63,11 +64,7 @@ class ApiServices:
     # What north delivered to you (reminders, scheduled results), until dismissed.
     notice_store: Any | None = None
     conversation_store: Any | None = None
-    fact_store: Any | None = None
-    # What north has learned about the user, beyond the fact store: the
-    # episodes it consolidated from past tasks, and the approval decisions
-    # autonomous mode replays. Both are read by the Memory page.
-    episodic_store: Any | None = None
+    # The approval decisions autonomous mode replays, read by the Memory page.
     approval_memory: Any | None = None
     # The editable safe-action list behind the `auto` tier, so the rules north
     # runs without asking can be read and changed on the page rather than only

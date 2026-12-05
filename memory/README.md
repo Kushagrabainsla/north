@@ -1,15 +1,15 @@
 # memory
 
-The `memory` package holds what north knows about the user and about past tasks. It stores facts, task episodes and the context documents, and it learns new facts from the ledger. `LocalMemoryGateway` is the one read path for agents and internal checks. In `architecture/modules.yaml` the package is the module `intelligence.memory`, in the `intelligence` layer.
+The `memory` package holds what north knows about the user and about past tasks. It stores facts, task episodes and the context documents, and it learns new facts from the ledger. `LocalMemoryGateway` is the one door to memory: every read and every write of facts, task notes and documents goes through it. In `architecture/modules.yaml` the package is the module `intelligence.memory`, in the `intelligence` layer.
 
 ## Main parts
 
 | File | Key names | What it does |
 |---|---|---|
-| `base.py` | `ContextStore` (ABC), `MemoryGateway` (ABC) | The two interfaces. `ContextStore` reads and writes the context documents. `MemoryGateway` reads all memory. |
+| `base.py` | `ContextStore` (ABC), `MemoryGateway` (ABC) | The two interfaces. `ContextStore` reads, writes and deletes the context documents. `MemoryGateway` is the one door: it reads and writes all memory. |
 | `models.py` | `ContextDocument`, `MemoryPrincipal`, `MemoryContext` | The document names (`user.md`, `judgement_rules.md`, `north_stars.md`, `soul.md`), the caller identity and the recall result. |
-| `gateway.py` | `LocalMemoryGateway` | Recalls facts, episodes and the `user.md` profile for one principal. Scopes episodes by domain and facts by topic. |
-| `documents.py` | `SQLiteContextStore`, `FileContextStore` | `SQLiteContextStore` keeps the documents in `memory.db`. `FileContextStore` keeps them as markdown files. |
+| `gateway.py` | `LocalMemoryGateway` | Recalls facts, episodes and the `user.md` profile for one principal. Scopes episodes by domain and facts by topic. Writes facts, notes and documents, and refreshes the profile after each fact or document write. Runs the fact upkeep (`maintain`, `date_facts`). |
+| `documents.py` | `SQLiteContextStore` | Keeps the documents in `memory.db`. |
 | `facts.py` | `FactStore` | One SQLite row per fact, each with its own embedding. Adds, searches, supersedes, dates, merges and forgets facts. |
 | `memory_use.py` | `judge_later` | After a run ends, one background model call marks each recalled item used or not used. A use counts only when the judge quotes the answer or an action. The run gets a `memory_used` event. |
 | `use_store.py` | `MemoryUseStore` | Counts loads and uses for each item in `memory_use.db`. `boosts` gives the small recall bonus for facts that tasks use. |
@@ -17,9 +17,8 @@ The `memory` package holds what north knows about the user and about past tasks.
 | `consolidator.py` | `EpisodeConsolidator` | The single writer of `episodic.db`. Reads ended tasks from the ledger and records one episode for each task. |
 | `extraction.py` | `ExtractionPipeline`, `learning_status` | Reads the user's own messages from the ledger after a task ends. Writes facts, rules and goals. |
 | `task_end_learning.py` | `TaskEndLearning` | When a task ends, writes the episodes, then starts skill learning. One run at a time. |
-| `profile.py` | `rebuild_profile`, `move_rule_and_goal_facts` | Writes `user.md` from the facts and the rule and goal documents. |
+| `profile.py` | `rebuild_profile`, `move_rule_and_goal_facts` | Writes `user.md` from the facts and the rule and goal documents. Only the gateway calls it. |
 | `injection.py` | `ContextInjector` | Adds text, a file or a URL that the user gives to the context layer. |
-| `embeddings.py` | `EmbeddingIndex` | Paragraph embeddings of the context documents in SQLite. |
 | `backup.py` | `snapshot_memory` | Copies the memory databases into a time-stamped folder with the SQLite backup API. |
 | `dedup.py` | `normalize_for_dedup` | Normalizes fact text to find facts that say the same thing. |
 | `exceptions.py` | `ContextError`, `ContextReadError`, `ContextWriteError` | The package errors. |
@@ -31,18 +30,19 @@ The `memory` package holds what north knows about the user and about past tasks.
 - `LocalMemoryGateway.recall` adds `0.1 x (use rate - 0.5)` from `MemoryUseStore.boosts` to each fact's similarity before the relative cutoff. A fact that was never loaded does not move.
 - `approval/decider.py` recalls memory and reads `judgement_rules.md` to decide a card in autonomous mode.
 - `orchestrator/north_star.py` reads `north_stars.md`. `orchestrator/coding_briefing.py` recalls facts for a coding task.
-- `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`. At startup it runs the fact upkeep (`backfill_embeddings`, `deduplicate`, `date_facts`), then `rebuild_profile`.
+- `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`, and gives each one the gateway. At startup it calls `maintain` (`backfill_embeddings`, `deduplicate`, `date_facts`, `move_rule_and_goal_facts`, then the profile). The fact-upkeep flow calls `date_facts`.
 - The `Orchestrator` calls `ExtractionPipeline.run_once` when a task ends. The hourly flow for task notes calls it too, for the answers you gave in a flow.
-- `tools/universal/remember.py` and `tools/universal/forget.py` write to `FactStore` and call `rebuild_profile`.
-- `skills/distiller.py` reads successful episodes with `EpisodicStore.list_successful`.
-- `web/api.py` calls `learning_status`. `bootstrap/onboarding.py` writes facts with `FactStore.add_fact_with_provenance`.
-- The public interface is `__all__` in `__init__.py`. Callers import `FactStore` and `EpisodicStore` from `memory.facts` and `memory.episodic`. The `__init__.py` docstring says that this prevents an import cycle.
+- `tools/universal/remember.py` and `tools/universal/forget.py` call `add_fact`, `matching_facts` and `forget_facts`.
+- `skills/distiller.py` reads successful notes with `successful_notes`.
+- `web/api.py` reads and edits facts (`list_facts`, `add_fact`, `update_fact`, `delete_fact`) and lists notes (`recent_notes`). It calls `learning_status`. `orchestrator/api/context.py` reads, writes and deletes documents. `orchestrator/api/health.py` calls `check`.
+- `bootstrap/onboarding.py` writes facts with `add_fact` and their provenance (`dates_checked=False`), then calls `refresh_profile`.
+- The public interface is `__all__` in `__init__.py`. Only `config/dependencies.py` builds `FactStore` and `EpisodicStore`, from `memory.facts` and `memory.episodic`. The `__init__.py` docstring says that this prevents an import cycle.
 
 ## Data on disk
 
 All files are in north's home (`~/.north` by default).
 
-- `memory.db`: the context documents. `facts.db`: the facts. `episodic.db`: the episodes. `embeddings.db`: the document paragraph embeddings. `memory_use.db`: loads and uses for each recalled item.
+- `memory.db`: the context documents. `facts.db`: the facts. `episodic.db`: the episodes. `memory_use.db`: loads and uses for each recalled item.
 - `extraction_watermark.txt` and `episode_watermark.txt`: how far each reader got in the ledger.
 - `extraction_waiting.json`: the ids of your messages that north has read and not learned from yet.
 - `backups/<stamp>/`: daily snapshots of `facts.db`, `episodic.db`, `memory.db`, `ledger.db` and `web.db`. The last 7 are kept.
@@ -50,7 +50,8 @@ All files are in north's home (`~/.north` by default).
 
 ## Rules
 
-- Agents and internal checks read memory through `MemoryGateway`. Do not read the stores directly in a new agent or check (CODING_STYLE §7.3, "One layer per concern").
+- Read and write memory only through `MemoryGateway`. Outside `memory/` and `config/dependencies.py`, do not call a store, import `FactStore` or `EpisodicStore` at run time, or call `rebuild_profile` (CODING_STYLE §7.3, "One layer per concern"). `tests/unit/architecture/test_memory_one_door.py` enforces this.
+- Each fact or document write through the gateway refreshes `user.md` once. A note write does not, because notes are not in the profile.
 - Learn facts about the user only from the user's own words: `PROMPT`, `MIC`, `MANUAL_INJECTION` and `CLARIFICATION` ledger rows. Agent output can be wrong, and north must not learn it as fact.
 - Learn from a message only after its own task or flow run has ended. A message never waits for another task. If the user cancels a task, north learns nothing from it.
 - A fact about the user lives in `FactStore`. A judgement rule or a goal lives in its document. `user.md` is a view of both, made by `rebuild_profile`. Do not keep a second copy.

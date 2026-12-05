@@ -244,51 +244,50 @@ The Context Layer is a structured, persistent model of the user: goals, preferen
 
 ### 5.1 Storage
 
-Four markdown files. Human-readable, directly editable, git-versioned.
+Four documents, kept in SQLite (`~/.north/memory.db`) by `SQLiteContextStore`. The Memory page shows and edits them.
 
 ```
-context/
-  user.md              <- who you are. facts, preferences, schedule, background.
-  judgement_rules.md   <- how you decide. confidence-scored. self-updating.
-  north_stars.md       <- what you are working toward, across all time horizons.
-  soul.md              <- north's own persona: voice, values, sense of humour.
+user.md              <- who you are. a view built from your facts and the two documents below.
+judgement_rules.md   <- how you decide. confidence-scored. self-updating.
+north_stars.md       <- what you are working toward, across all time horizons.
+soul.md              <- north's own persona: voice, values, sense of humour.
 ```
 
-### 5.2 The ContextStore Interface
+Facts live in `~/.north/facts.db` (`FactStore`) and task notes in `~/.north/episodic.db` (`EpisodicStore`).
 
-Nothing in the system reads or writes context files directly. Everything goes through the `ContextStore` interface (defined in `memory/base.py`). Agents, tools, and internal checks read through the `MemoryGateway`, the single read path over facts, episodes, and documents. Context documents and facts are non-sensitive - there is no privacy tier between them - but that is not the same as unscoped. A `MemoryPrincipal` carries the calling agent's domain, and the gateway uses it to bound two things independently: which fact topics come back (Section 5.7) and which episodic task history comes back, scoped to a caller's own domain plus a shared set. This makes the storage backend swappable: files today, database tomorrow, without changing any other layer.
+### 5.2 One Door: the MemoryGateway
+
+Memory has one door: `MemoryGateway` (defined in `memory/base.py`, implemented by `LocalMemoryGateway` in `memory/gateway.py`). Every read and every write of facts, task notes and documents goes through it: agents, tools, the web API, onboarding, and the memory pipelines (extraction, consolidation, injection). Only `config/dependencies.py` builds the stores, and `tests/unit/architecture/test_memory_one_door.py` fails when other code calls a store directly.
+
+| Kind | Methods |
+|---|---|
+| Recall | `principal_for`, `recall`, `check` |
+| Facts | `add_fact`, `update_fact`, `delete_fact`, `forget_facts`, `matching_facts`, `list_facts`, `count_facts_in`, `fact_abouts`, `keeps_facts` |
+| Notes | `record_note`, `recent_notes`, `successful_notes` |
+| Documents | `read_document`, `read_persona`, `write_document`, `append_document`, `delete_document` |
+| Upkeep | `refresh_profile`, `maintain`, `date_facts` |
+
+Each fact or document write refreshes the profile (`user.md`) once after it succeeds, so no caller rebuilds it and none can forget to. A note write does not, because notes are not in the profile. `maintain` is the startup upkeep: re-embed, merge duplicates, date facts, move old rule and goal facts into their documents, then refresh.
+
+Context documents and facts are non-sensitive - there is no privacy tier between them - but that is not the same as unscoped. A `MemoryPrincipal` carries the calling agent's domain, and the gateway uses it to bound two things independently: which fact topics come back (Section 5.8) and which episodic task history comes back, scoped to a caller's own domain plus a shared set.
+
+Under the gateway, `ContextStore` reads, writes, appends and deletes one document:
 
 ```python
 from abc import ABC, abstractmethod
 
 class ContextStore(ABC):
     @abstractmethod
-    async def read(self, document: ContextDocument) -> str:
-        """Read a full context document. Returns '' if not yet written."""
-        ...
-
+    async def read(self, document: ContextDocument) -> str: ...      # '' if not yet written
     @abstractmethod
-    async def write(self, document: ContextDocument, content: str) -> None:
-        """Overwrite a context document entirely."""
-        ...
-
+    async def write(self, document: ContextDocument, content: str) -> None: ...
     @abstractmethod
-    async def append(self, document: ContextDocument, delta: str) -> None:
-        """Append a delta (one line) to a context document."""
-        ...
-
-    async def search(self, query: str, max_results: int = 5) -> str:
-        """Semantic search across the context documents.
-
-        Returns the top-k most relevant paragraphs, each labelled with its
-        source document.  Uses cosine similarity when an EmbeddingIndex is
-        attached (v1.3+); falls back to keyword overlap scoring when not.
-        Returns '' when nothing is relevant.
-        """
-        ...
+    async def append(self, document: ContextDocument, delta: str) -> None: ...
+    @abstractmethod
+    async def delete(self, document: ContextDocument) -> None: ...
 ```
 
-`FileContextStore` is the concrete v1 implementation.  It optionally accepts an `EmbeddingIndex` at construction time (see Section 5.7).  When present, `write()` and `append()` schedule a background re-indexing task; `search()` uses cosine similarity.  When absent, `search()` uses paragraph-level keyword scoring.  The rest of the system is unaware of which mode is active.
+`SQLiteContextStore` is the one implementation. The markdown-file store (`FileContextStore`) and the paragraph search over documents (`ContextStore.search`, `EmbeddingIndex`, `embeddings.db`) had no caller and were deleted.
 
 ### 5.3 The Documents
 
@@ -330,7 +329,7 @@ north's persona: its voice, values, curiosity, and sense of humour. Unlike the o
 
 When a task ends, the pipeline reads the Ledger from its bookmark to the end and asks one question about each of the user's own messages: what does this tell me that is new, meaningful, and durable about this person? Every such fact in a message is kept, each on its own. It learns only from exchanges that are over. A message whose task is still running stops the read there until that task ends, and a cancelled task's messages are dropped. A task with no ending after a day was cut off, so its messages count. The Memory page shows how many messages are still unread.
 
-Since all Ledger entries in v1 come from intentional user input (not ambient capture), the signal-to-noise ratio is already high. The extraction pipeline uses a cheap fast model (high_volume pool) and writes deltas to the appropriate context documents via `ContextStore.append()`. Every write is logged to the Ledger with `source: system`.
+Since all Ledger entries in v1 come from intentional user input (not ambient capture), the signal-to-noise ratio is already high. The extraction pipeline uses a cheap fast model (high_volume pool) and writes through the memory gateway: a fact about the user with `add_fact`, a rule or goal with `append_document`. Every write is logged to the Ledger with `source: system`.
 
 ```
 New Ledger entry (source: mic):
@@ -359,30 +358,27 @@ The extraction pipeline decides which context document each piece of information
 
 ### 5.6 Context Viewer
 
-The context documents are plain markdown under `~/.north/context/`, so the user has full visibility and control directly:
-- Read all the context documents in any editor
-- Edit them in place (programmatic writes go through `ContextStore.write()`)
+The Memory page shows the facts and the context documents, so the user has full visibility and control:
+- Read all the context documents and facts
+- Edit them in place (writes go through `MemoryGateway`, which refreshes `user.md`)
 - See what the extraction pipeline added and when (the ledger filtered by `source: system`)
-- Correct or delete wrong extractions by editing the files
+- Correct or delete wrong extractions on the page
 
 Full visibility and control over what north knows.
 
-### 5.7 Semantic Search, the Embedding Index, and Fact-Topic Gating
+### 5.7 Semantic Search
 
-> **Superseded:** this section originally described `FileContextStore.search()` embedding whole context documents via OpenRouter's hosted embedding endpoint. That is no longer how personal-fact recall works day to day - it has been replaced by the atomic `FactStore` search below, run on-device. Document-level search over the four markdown files still exists as the fallback path described here, and both now share the same embedding model and index-freshness invariant.
+> **Superseded:** this section originally described `FileContextStore.search()` embedding whole context documents. Personal-fact recall is the atomic `FactStore` search below, run on-device. The document search had no caller and was deleted with `FileContextStore` and `embeddings.db`.
 
 **Embedding model:** on-device, no API key. `inference/providers/onnx_encoder.py` drives `BAAI/bge-small-en-v1.5` (384-dim, CLS pooling) from its own ONNX export directly via `onnxruntime` + `tokenizers`, in preference to `fastembed` (pulls in `loguru`, banned by CODING_STYLE §22, plus `pillow`/`tqdm`/`mmh3`) or `sentence-transformers` (~2 GB via `torch`). Of the configured inference providers only Gemini sold embeddings, so a single missing `NORTH_GEMINI_API_KEY` used to disable semantic recall entirely (v1.13.0); moving on-device removed that dependency. A prior on-device attempt used a static `model2vec` model, which is a lookup table averaged over tokens and so matches on literal word overlap - measured on 220 real facts it put the right fact in the injected set 82% of the time and ranked the fact answering "what is my name" 94th. `BAAI/bge-small-en-v1.5` reaches 93% and ranks that fact 1st.
 
-**Two independent indexes**, same model:
-
-1. **Context documents** (`~/.north/embeddings.db`) - every `write()`/`append()` on a `ContextDocument` schedules a background task (`utils/tasks.py:spawn`) that chunks the document into paragraphs, embeds them in a batch, and stores `(doc, chunk_idx, chunk_text, embedding_vector)` rows. `search(query)` embeds the query, ranks by cosine similarity, and returns the top-k `[Source Document]\n<paragraph>` blocks. Falls back to keyword overlap scoring if embedding is unavailable, so a caller always gets a result.
-2. **Facts** (`~/.north/facts.db`) - `FactStore.search()`, the path `MemoryGateway.recall()` actually calls for personal-fact recall (Section 5.8). Each fact is its own row with its own embedding; there is no chunking.
+**Facts** (`~/.north/facts.db`) - `FactStore.search()`, the path `MemoryGateway.recall()` calls for personal-fact recall (Section 5.8). Each fact is its own row with its own embedding; there is no chunking.
 
 **Similarity thresholds are relative, not absolute.** A fixed cosine floor is a property of the embedding model, not of relevance - the same 0.25 floor that worked for the old model threw away "who am I" (scored 0.096 against the fact that answered it, ranked first) when reused verbatim after the model swap. `FactStore.search()` now cuts at `max(0.30, best_for_this_query - 0.05)`: relative to the best match this particular query produced, so it travels with whatever range the current model happens to produce.
 
 **Model-change safety:** `utils/vector_space.py`'s `ensure_vector_space` deletes rows on a model change, which is correct for derived caches (tool descriptions, code chunks) but would destroy facts whose source documents may be gone. Facts and episodes instead use `ensure_vector_space_reembed`, which clears only the embedding column; `FactStore.backfill_embeddings` refills it as a background task at startup (220 facts in ~1.7s). Recall degrades to recency until that finishes, rather than silently comparing vectors from two different models.
 
-**Scope:** this section's indexes cover the context documents and the fact store. Neither indexes the Ledger or the job queue. Episodic memories (Section 5.9) have their own separate embedding store.
+**Scope:** this section's index covers the fact store. It does not index the context documents, the Ledger or the job queue. Episodic memories (Section 5.9) have their own separate embedding store.
 
 ### 5.8 Fact-Topic Gating
 
@@ -1083,7 +1079,7 @@ async def embed(request: EmbedRequest) -> EmbedResponse:
 
 `complete_with_tools` uses the provider's streaming endpoint (`stream: true`) internally - this lives in the shared `OpenAICompatibleProvider` base, so every OpenAI-compatible provider streams the same way. Text tokens from the final answer are forwarded to `token_callback` in real time.  Tool call arguments are accumulated from streaming delta chunks and resolved when `finish_reason: tool_calls` is received.  `CostTracker` wraps this method and accumulates `response.cost_usd` per `task_id` exactly as it does for `complete()`.
 
-`embed` is served on-device by default (Section 8.9) rather than calling a remote endpoint. Used by `EmbeddingIndex` (§5.7), `FactStore` (§5.8), and `EpisodicStore` (§5.9).
+`embed` is served on-device by default (Section 8.9) rather than calling a remote endpoint. Used by `FactStore` (§5.7) and `EpisodicStore` (§5.9).
 
 ### 8.8 Audio Transcription
 
@@ -1587,7 +1583,6 @@ All storage is local SQLite and markdown files. Nothing proprietary, battle-test
   ledger.db              <- all ledger entries (append-only)
   jobs.db                <- persistent job queue + user cron entries
   tools.db               <- tool confidence scores per agent (EMA-updated)
-  embeddings.db          <- paragraph embedding vectors for the context documents
   episodic.db            <- per-task summaries with embeddings for episodic retrieval
   tool_index.db          <- per-tool embedding vectors for semantic tool selection
   facts.db               <- per-fact embedding vectors for semantic context retrieval
@@ -1614,9 +1609,9 @@ north stores everything locally under `~/.north/`: context documents, ledger, jo
 
 ### 12.3 Embedding Storage
 
-`embeddings.db` and `episodic.db` are both append-dominant SQLite databases using WAL mode.  Embedding rows are replaced wholesale when a context document is overwritten. Episodic rows are pruned on write by age only: rows older than 365 days are deleted; the row count is uncapped for now.
+`facts.db` and `episodic.db` are SQLite databases using WAL mode, with one embedding per row. Episodic rows are pruned on write by age only: rows older than 365 days are deleted; the row count is uncapped for now.
 
-When context files grow large enough that paragraph-level embedding search degrades (thousands of paragraphs, many documents), the `EmbeddingIndex` can be replaced with a proper vector database (e.g. sqlite-vec, ChromaDB) behind the same interface with no changes to callers.  The `ContextStore.search()` contract is stable; the backing store is an implementation detail.
+The stores sit behind `MemoryGateway`, so a store can move to a proper vector database (e.g. sqlite-vec) with no change to callers.
 
 ---
 
@@ -1837,12 +1832,11 @@ conn.execute("PRAGMA journal_mode=WAL")
 conn.execute("PRAGMA synchronous=NORMAL")
 ```
 
-Seven SQLite databases:
+Six SQLite databases:
 ```
 ~/.north/ledger.db       <- ledger entries (append-only)
 ~/.north/jobs.db         <- job queue + user cron entries
 ~/.north/tools.db        <- tool confidence scores (EMA-updated, consecutive_failures)
-~/.north/embeddings.db   <- paragraph embedding vectors for context documents
 ~/.north/episodic.db     <- per-task episode summaries with embeddings
 ~/.north/tool_index.db   <- per-tool embedding vectors for semantic tool selection
 ~/.north/facts.db        <- per-fact embedding vectors for semantic context retrieval
@@ -2123,7 +2117,7 @@ packaging = ">=24.0"            # reads the pinned packages a tool north writes 
 sounddevice = ">=0.4.6"         # push-to-talk audio capture
 pynput = ">=1.7.6"              # keyboard listener for push-to-talk hotkey
 numpy = ">=1.26.0"              # sounddevice returns numpy arrays; cosine similarity
-                                #   in EmbeddingIndex and EpisodicStore
+                                #   in FactStore and EpisodicStore
 
 # System
 psutil = ">=5.9.0"              # cross-platform process and port management (north start/stop)

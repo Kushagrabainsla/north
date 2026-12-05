@@ -12,7 +12,7 @@ import pytest
 
 from agents.models import AgentConfig, AgentDependencies, AgentPayload, AgentResult
 from inference.models import ToolCall, ToolCallResponse
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter
 from tools.confidence import ConfidenceTracker
 from tools.registry import ToolRegistry
@@ -22,7 +22,7 @@ AGENTS_DIR = Path(__file__).parent.parent.parent.parent / "agents"
 
 def _make_deps(tmp_path: Path, router: MockInferenceRouter | None = None) -> AgentDependencies:
     return AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=router or MockInferenceRouter(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

@@ -15,8 +15,9 @@ import pytest
 from fastapi import HTTPException
 
 import orchestrator.api.context as context_api
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from memory.facts import FactStore
+from memory.gateway import LocalMemoryGateway
 from memory.injection import ContextInjector
 from memory.models import ContextDocument
 from memory.profile import move_rule_and_goal_facts, rebuild_profile
@@ -33,8 +34,8 @@ def facts(tmp_path: Path) -> FactStore:
 
 
 @pytest.fixture
-def documents(tmp_path: Path) -> FileContextStore:
-    return FileContextStore(tmp_path / "context")
+def documents(tmp_path: Path) -> SQLiteContextStore:
+    return SQLiteContextStore(tmp_path / "memory.db")
 
 
 @pytest.mark.asyncio
@@ -101,7 +102,7 @@ async def test_old_copies_move_into_their_documents_once_and_nothing_is_lost(fac
 
 @pytest.mark.asyncio
 async def test_editing_a_rule_on_the_documents_tab_updates_the_profile(facts, documents) -> None:
-    with bind_services(ApiServices(context_store=documents, fact_store=facts)):
+    with bind_services(ApiServices(memory=LocalMemoryGateway(documents, facts))):
         await context_api.write_context(
             "judgement_rules", context_api.ContextWriteRequest(content="User avoids Friday deploys.")
         )
@@ -112,7 +113,7 @@ async def test_editing_a_rule_on_the_documents_tab_updates_the_profile(facts, do
 @pytest.mark.asyncio
 async def test_the_profile_cannot_be_edited_directly(facts, documents) -> None:
     """It is rebuilt from facts and documents, so an edit was silently erased at the next rebuild."""
-    with bind_services(ApiServices(context_store=documents, fact_store=facts)), pytest.raises(HTTPException) as error:
+    with bind_services(ApiServices(memory=LocalMemoryGateway(documents, facts))), pytest.raises(HTTPException) as error:
         await context_api.write_context("user", context_api.ContextWriteRequest(content="hand edit"))
 
     assert error.value.status_code == 409 and "Facts tab" in error.value.detail
@@ -124,7 +125,7 @@ async def test_something_about_you_added_by_hand_becomes_a_fact(facts, documents
     router.complete = AsyncMock(
         return_value=SimpleNamespace(text='{"document": "user", "delta": "User lives in San Jose."}')
     )
-    injector = ContextInjector(documents, router, MagicMock(write=AsyncMock()), fact_store=facts)
+    injector = ContextInjector(LocalMemoryGateway(documents, facts), router, MagicMock(write=AsyncMock()))
 
     await injector.inject_text("I live in San Jose")
 

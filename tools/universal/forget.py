@@ -12,14 +12,12 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from memory.profile import rebuild_profile
 from tools import Tool, ToolInput, ToolOutput
 from tools.base import prepared
 
 if TYPE_CHECKING:
     from approval.approvals import Request
-    from memory.base import ContextStore
-    from memory.facts import FactStore
+    from memory.base import MemoryGateway
 
 _SHOWN_ON_CARD = 20
 _STAYS = "Your past messages stay in the task history; this removes what north remembers and recalls."
@@ -48,9 +46,8 @@ class ForgetTool(Tool):
         "required": ["what"],
     }
 
-    def __init__(self, fact_store: FactStore, context_store: ContextStore) -> None:
-        self._facts = fact_store
-        self._documents = context_store
+    def __init__(self, memory: MemoryGateway) -> None:
+        self._memory = memory
 
     async def describe(self, input: ToolInput) -> Request | None:
         """The exact facts that would go. Never replayed, and asked in every mode: forgetting is not undone."""
@@ -58,7 +55,7 @@ class ForgetTool(Tool):
         from approval.policy import Action, ActionKind
 
         what = str(input.params.get("what") or "").strip()
-        facts = await self._facts.matching(what)
+        facts = await self._memory.matching_facts(what)
         if not facts:
             return None
         ids = sorted(fact["id"] for fact in facts)
@@ -94,9 +91,7 @@ class ForgetTool(Tool):
                 error=f"Nothing north remembers matches {what!r}, so nothing was forgotten. "
                 "Try the words the fact itself would use.",
             )
-        forgotten = await self._facts.forget(ids)
-        # The profile is written from the facts; left alone it would still say what was forgotten.
-        await rebuild_profile(self._facts, self._documents)
+        forgotten = await self._memory.forget_facts(ids)
         return ToolOutput(success=True, data={"forgotten": forgotten, "note": _STAYS})
 
     def format_output(self, data: dict[str, Any]) -> str:

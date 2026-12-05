@@ -1,9 +1,10 @@
 """Episode consolidator: builds episodic memory from the ledger.
 
-Single writer for episodic.db. Runs when a task ends (memory/task_end_learning.py)
-and in north's hourly built-in flow, reads the ledger for tasks that reached a
-terminal state since its watermark, and records one episode per task with its
-outcome (success / failed / cancelled). It has no timer of its own: a loop that
+Single writer of task notes (episodic.db), through the memory gateway. Runs
+when a task ends (memory/task_end_learning.py) and in north's hourly built-in
+flow, reads the ledger for tasks that reached a terminal state since its
+watermark, and records one episode per task with its outcome (success /
+failed / cancelled). It has no timer of its own: a loop that
 ran every 2 minutes was never started after the task-end path replaced it (#8).
 Because episodes are a projection of the ledger, the store can be rebuilt by
 replaying from an earlier watermark.
@@ -29,7 +30,7 @@ from utils.repository import repository_identity
 from utils.text import extract_json
 
 if TYPE_CHECKING:
-    from memory.episodic import EpisodicStore
+    from memory.base import MemoryGateway
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +86,12 @@ class EpisodeConsolidator:
     def __init__(
         self,
         ledger: LedgerWriter,
-        episodic_store: EpisodicStore,
+        memory: MemoryGateway,
         inference_router: InferenceRouter,
         north_home: Path,
     ) -> None:
         self._ledger = ledger
-        self._episodic_store = episodic_store
+        self._memory = memory
         self._inference_router = inference_router
         self._watermark_path = north_home / _WATERMARK_FILENAME
         # Prevents a task-end run and the hourly flow from overlapping.
@@ -173,7 +174,7 @@ class EpisodeConsolidator:
         result = self._extract_result(rows, outcome)
         summary = await self._summarize(prompt, result, outcome)
         identity = repository_identity(workspace) if workspace else None
-        await self._episodic_store.record(
+        await self._memory.record_note(
             task_id=task_id,
             domain=domain,
             summary=summary,

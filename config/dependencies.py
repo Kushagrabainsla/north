@@ -76,7 +76,7 @@ class Dependencies:
     agent_run_store: AgentRunStore
     north_settings: NorthSettings
     memory: MemoryGateway
-    # Shared async callable used by EpisodicStore, EmbeddingIndex, ToolIndex,
+    # Shared async callable used by EpisodicStore, ToolIndex, ApprovalMemory
     # and FactStore - guarantees a single embedding model and billing surface.
     embed_fn: EmbedFn | None = field(default=None)
     # The model behind embed_fn. Vector stores stamp themselves with it and drop

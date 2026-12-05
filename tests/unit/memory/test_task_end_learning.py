@@ -13,7 +13,7 @@ from memory.consolidator import EpisodeConsolidator
 from memory.episodic import EpisodicStore
 from memory.task_end_learning import TaskEndLearning
 from orchestrator.journal import TaskJournal
-from tests.unit.memory.test_consolidator import _Answering, _FakeLedger, _task
+from tests.unit.memory.test_consolidator import _Answering, _FakeLedger, _memory, _task
 
 
 class _Stored:
@@ -142,7 +142,7 @@ async def test_catching_up_reads_past_one_batch(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(consolidator_module, "_BATCH_SIZE", 2)
     rows = [row for index in range(3) for row in _task(f"task-{index}", f"Write report {index}.")]
     store = EpisodicStore(tmp_path / "episodic.db")
-    consolidator = EpisodeConsolidator(_FakeLedger(rows), store, _Answering(), tmp_path)
+    consolidator = EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path)
 
     assert await consolidator.catch_up() == 3
     assert len(await store.recent()) == 3

@@ -21,16 +21,14 @@ from ledger.base import LedgerFilters, LedgerWriter
 from ledger.exceptions import LedgerReadError
 from ledger.models import TASK_ENDINGS, LedgerEntry, LedgerSource, LedgerStatus
 from memory.backup import snapshot_memory
-from memory.base import ContextStore
 from memory.models import ContextDocument
-from memory.profile import rebuild_profile
 from utils.ids import generate_id
 from utils.prompts import load_prompt
 from utils.text import STOPWORDS, extract_json
 from utils.time import RUNTIME_CONTEXT_INSTRUCTION, local_timezone, runtime_context, utcnow
 
 if TYPE_CHECKING:
-    from memory.facts import FactStore
+    from memory.base import MemoryGateway
 
 logger = logging.getLogger(__name__)
 
@@ -131,18 +129,17 @@ class ExtractionPipeline:
     def __init__(
         self,
         ledger: LedgerWriter,
-        context_store: ContextStore,
+        memory: MemoryGateway,
         inference_router: InferenceRouter,
         north_home: Path,
         max_daily_cost_usd: float = 0.10,
         min_output_chars: int = 100,  # retained for config compatibility; unused
         min_input_chars: int = 12,
         max_concurrent: int = _MAX_CONCURRENT_EXTRACTIONS,
-        fact_store: FactStore | None = None,
         flow_ending: Callable[[str], str | None] | None = None,
     ) -> None:
         self._ledger = ledger
-        self._context_store = context_store
+        self._memory = memory
         self._inference_router = inference_router
         self._watermark_path = north_home / _WATERMARK_FILENAME
         self._waiting_path = north_home / _WAITING_FILENAME
@@ -152,7 +149,6 @@ class ExtractionPipeline:
         self._max_daily_cost = max_daily_cost_usd
         self._min_input_chars = min_input_chars
         self._max_concurrent = max_concurrent
-        self._fact_store = fact_store
         # How the flow run that a task id belongs to ended: a flow run writes no ending to the ledger.
         self._flow_ending = flow_ending
         # Prevents concurrent runs (a task end and the hourly flow) from learning
@@ -285,7 +281,7 @@ class ExtractionPipeline:
         # The day it was said, so "Monday" and "next week" can become real dates.
         said_on = entry.timestamp.astimezone(local_timezone()).strftime("%A, %B %-d, %Y")
         # What facts are about already, so a correction names the same thing and replaces it.
-        known = await self._fact_store.abouts() if self._fact_store is not None else []
+        known = await self._memory.fact_abouts()
         prompt = load_prompt("prompts/fact_extraction.md").format(
             message=(entry.input or "").strip()[:2000],
             day=said_on,
@@ -345,9 +341,9 @@ class ExtractionPipeline:
         # User facts live only in FactStore. Keeping a second user document in
         # the document database recreates the split-brain state the atomic fact
         # store replaced and leaves the dashboard showing stale information.
-        if doc is ContextDocument.USER and self._fact_store is not None:
+        if doc is ContextDocument.USER and self._memory.keeps_facts:
             try:
-                inserted = await self._fact_store.add_fact(
+                inserted = await self._memory.add_fact(
                     delta,
                     doc_key,
                     valid_from=_day(dates[0]),
@@ -369,12 +365,10 @@ class ExtractionPipeline:
 
         # A rule or goal lives in its document only. It used to be copied into the
         # fact store too, and an edit on the Documents tab changed one copy.
-        await self._context_store.append(doc, delta)
+        await self._memory.append_document(doc, delta)
 
         # Trim document if it has grown too large.
         await self._maybe_trim(doc, entry.task_id)
-        # The profile shows the document, so it changes with it.
-        await rebuild_profile(self._fact_store, self._context_store)
 
         await self._record_extraction(entry, doc, delta)
         return True
@@ -401,10 +395,7 @@ class ExtractionPipeline:
         facts. Genuinely ambiguous overlaps fall through to a single LLM dedup
         call for semantic matches ("states they work at Y").
         """
-        try:
-            existing = await self._context_store.read(doc)
-        except Exception:
-            return False
+        existing = await self._memory.read_document(doc)  # '' when it cannot be read
         if not existing or len(existing) < 20:
             return False
 
@@ -448,10 +439,7 @@ class ExtractionPipeline:
 
     async def _maybe_trim(self, doc: ContextDocument, task_id: str | None) -> None:
         """Summarise and rewrite the document if it exceeds the size cap."""
-        try:
-            existing = await self._context_store.read(doc)
-        except Exception:
-            return
+        existing = await self._memory.read_document(doc)  # '' when it cannot be read
         if not existing or len(existing) <= _MAX_DOCUMENT_CHARS:
             return
 
@@ -479,7 +467,7 @@ class ExtractionPipeline:
             )
             trimmed = resp.text.strip()
             if trimmed and len(trimmed) < len(existing):
-                await self._context_store.write(doc, trimmed)
+                await self._memory.write_document(doc, trimmed)
                 logger.info(
                     "ExtractionPipeline: trimmed %s from %d → %d chars",
                     doc.value,

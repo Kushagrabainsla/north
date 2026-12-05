@@ -14,8 +14,9 @@ from pathlib import Path
 import pytest
 
 from config.approval_mode import ApprovalMode
-from memory import ContextDocument, FileContextStore
+from memory import ContextDocument, SQLiteContextStore
 from memory.facts import FactStore
+from memory.gateway import LocalMemoryGateway
 from memory.profile import rebuild_profile
 from tests.conftest import approving_store, bind_approvals, rejecting_store
 from tools.models import ToolInput
@@ -29,9 +30,9 @@ async def _no_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 @pytest.fixture
-async def memory(tmp_path: Path) -> tuple[FactStore, FileContextStore]:
+async def memory(tmp_path: Path) -> tuple[FactStore, SQLiteContextStore]:
     facts = FactStore(tmp_path / "facts.db", _no_embeddings)
-    documents = FileContextStore(tmp_path / "context")
+    documents = SQLiteContextStore(tmp_path / "memory.db")
     await facts.add_fact("User's name is Sam", about="name", said_at=_T0)
     await facts.add_fact("User's favourite food is ramen", about="favourite food", said_at=_T0)
     await facts.add_fact("User's favourite food is pho", about="favourite food", said_at=_T0 + timedelta(1))
@@ -51,7 +52,7 @@ async def _contents(facts: FactStore) -> set[str]:
 async def test_forgetting_asks_with_the_exact_list_then_removes_it(memory) -> None:
     facts, documents = memory
     store = approving_store()
-    tool = bind_approvals(ForgetTool(facts, documents), store=store)
+    tool = bind_approvals(ForgetTool(LocalMemoryGateway(documents, facts)), store=store)
 
     out = await tool.execute(ToolInput(params={"what": "favourite food", "task_id": "t1"}))
 
@@ -67,7 +68,7 @@ async def test_forgetting_asks_with_the_exact_list_then_removes_it(memory) -> No
 
 async def test_a_no_forgets_nothing(memory) -> None:
     facts, documents = memory
-    tool = bind_approvals(ForgetTool(facts, documents), store=rejecting_store())
+    tool = bind_approvals(ForgetTool(LocalMemoryGateway(documents, facts)), store=rejecting_store())
 
     out = await tool.execute(ToolInput(params={"what": "favourite food", "task_id": "t1"}))
 
@@ -79,7 +80,7 @@ async def test_it_asks_even_when_nothing_else_would(memory) -> None:
     """Forgetting cannot be undone: no mode, rule or earlier yes decides it but a person."""
     facts, documents = memory
     store = rejecting_store()
-    tool = bind_approvals(ForgetTool(facts, documents), mode=ApprovalMode.YOLO, store=store)
+    tool = bind_approvals(ForgetTool(LocalMemoryGateway(documents, facts)), mode=ApprovalMode.YOLO, store=store)
 
     await tool.execute(ToolInput(params={"what": "penicillin allergy", "task_id": "t1"}))
 
@@ -90,7 +91,7 @@ async def test_it_asks_even_when_nothing_else_would(memory) -> None:
 async def test_nothing_matching_says_so_and_asks_nothing(memory) -> None:
     facts, documents = memory
     store = approving_store()
-    tool = bind_approvals(ForgetTool(facts, documents), store=store)
+    tool = bind_approvals(ForgetTool(LocalMemoryGateway(documents, facts)), store=store)
 
     out = await tool.execute(ToolInput(params={"what": "dentist", "task_id": "t1"}))
 

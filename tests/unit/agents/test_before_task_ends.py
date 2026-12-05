@@ -7,7 +7,7 @@ from pathlib import Path
 from agents.models import AgentConfig, AgentDependencies, AgentPayload
 from agents.north.agent import NorthAgent
 from inference.models import ToolCallResponse
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter
 from tools.base import Tool
 from tools.confidence import ConfidenceTracker
@@ -50,7 +50,7 @@ class _Holding(Tool):
 
 def _agent(tmp_path: Path, router: _Router) -> NorthAgent:
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=router,
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

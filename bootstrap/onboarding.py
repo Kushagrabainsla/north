@@ -31,9 +31,7 @@ from bootstrap.survey import SurveyedFile, survey_files
 from inference.base import InferenceRouter
 from inference.exceptions import missing_resource
 from inference.models import CompletionRequest
-from memory.base import ContextStore
-from memory.facts import FactStore
-from memory.models import ContextDocument
+from memory.base import MemoryGateway
 from utils.prompts import load_prompt
 from utils.text import extract_json
 
@@ -710,17 +708,6 @@ async def _extract_unified(
     return candidates, profile_md
 
 
-def _synthesize_profile(profile_sections: list[str]) -> str:
-    """Merge per-file profile markdown into one consolidated user profile."""
-    if not profile_sections:
-        return ""
-    joined = "\n\n".join(s for s in profile_sections if s)
-    cap = 4000
-    if len(joined) > cap:
-        joined = joined[:cap] + "\n\n...(truncated)"
-    return f"# User Profile (synthesized from local files)\n\n{joined}"
-
-
 def _file_hash(path: Path) -> str:
     """SHA-256 hash of file contents."""
     import hashlib
@@ -934,12 +921,12 @@ async def _extract_with_retries(
     return None
 
 
-async def _store_extracted_facts(fact_store: FactStore, path: Path, candidates: list[dict]) -> int:
+async def _store_extracted_facts(memory: MemoryGateway, path: Path, candidates: list[dict]) -> int:
     """Write one file's facts, returning how many were kept."""
     stored = 0
     for candidate in candidates:
         try:
-            if await fact_store.add_fact_with_provenance(
+            if await memory.add_fact(
                 content=candidate["content"],
                 category=candidate.get("topic") or FactTopic.OTHER.value,
                 subject=candidate["subject"],
@@ -949,29 +936,13 @@ async def _store_extracted_facts(fact_store: FactStore, path: Path, candidates: 
                 source_hash=candidate["source_hash"],
                 source_mtime=candidate["source_mtime"],
                 evidence=candidate["evidence"],
+                # A file's facts carry no dates, so the one-time dating pass dates them.
+                dates_checked=False,
             ):
                 stored += 1
         except Exception:
             logger.warning("bootstrap: failed to store fact from %s", path, exc_info=True)
     return stored
-
-
-async def _write_user_profile(context_store: ContextStore | None, sections: list[str]) -> None:
-    """Keep the fact store atomic - each durable fact stays a single claim - and
-    write the readable profile to the USER context document. This was extracted
-    on every file and then dropped on the floor, which is why the whole-document
-    fallback in the memory gateway had nothing to fall back to.
-    """
-    if context_store is None or not sections:
-        return
-    synthesized = _synthesize_profile(sections)
-    if not synthesized:
-        return
-    try:
-        await context_store.write(ContextDocument.USER, synthesized)
-        logger.info("bootstrap: wrote a user profile from %d file(s)", len(sections))
-    except Exception:
-        logger.warning("bootstrap: could not write the user profile document", exc_info=True)
 
 
 async def _mark_bootstrap_complete(north_home: Path) -> None:
@@ -1038,7 +1009,7 @@ async def _files_worth_reading(checkpoint: _Checkpoint, selected_paths: set[str]
 
 
 async def _bootstrap_already_done(
-    fact_store: FactStore,
+    memory: MemoryGateway,
     progress: list[dict] | None,
     selected_paths: set[str] | None,
 ) -> bool:
@@ -1051,7 +1022,7 @@ async def _bootstrap_already_done(
     """
     if progress is not None or selected_paths:
         return False
-    existing = await fact_store.count_in_categories(_VALID_TOPICS)
+    existing = await memory.count_facts_in(_VALID_TOPICS)
     if existing <= 0:
         return False
     logger.debug("bootstrap: skipped (fact store already has %d facts)", existing)
@@ -1068,22 +1039,21 @@ def bootstrap_paused(north_home: Path) -> bool:
 
 
 async def run_bootstrap_if_needed(
-    fact_store: FactStore | None,
+    memory: MemoryGateway,
     inference_router: InferenceRouter,
     north_home: Path,
     selected_paths: set[str] | None = None,
-    context_store: ContextStore | None = None,
 ) -> None:
     """Seed facts from local files when the person starts it, or resume a paused run.
 
     Checks for {north_home}/.bootstrapped — if present, returns immediately.
     Otherwise discovers high-ROI files, extracts facts via unified LLM call,
-    and stores them in the fact store.
+    and stores them as facts through the memory gateway, which rebuilds the profile from them.
 
     Safe pause-and-resume: If models are unavailable or rate-limited, the run
     pauses with checkpoint saved, and does NOT write the completion marker.
     """
-    if fact_store is None:
+    if not memory.keeps_facts:
         logger.info("bootstrap: skipped (no fact store)")
         return
 
@@ -1093,7 +1063,7 @@ async def run_bootstrap_if_needed(
         return
 
     progress = _load_progress(north_home)
-    if await _bootstrap_already_done(fact_store, progress, selected_paths):
+    if await _bootstrap_already_done(memory, progress, selected_paths):
         marker.touch()
         return
 
@@ -1117,7 +1087,6 @@ async def run_bootstrap_if_needed(
 
     outcomes: Counter[str] = Counter()
     total_facts = 0
-    profile_sections: list[str] = []
     for path in files:
         extracted = await _extract_with_retries(path, inference_router, text_by_path.get(path))
         if extracted is None:
@@ -1131,8 +1100,8 @@ async def run_bootstrap_if_needed(
             await checkpoint.save(files)
             return
 
-        candidates, profile_md = extracted
-        stored_here = await _store_extracted_facts(fact_store, path, candidates)
+        candidates, _profile_md = extracted
+        stored_here = await _store_extracted_facts(memory, path, candidates)
         total_facts += stored_here
         # A file that yields nothing is a failure worth naming. Silently counting
         # it as processed is how a run that extracted one fact from twenty-five
@@ -1140,13 +1109,12 @@ async def run_bootstrap_if_needed(
         outcomes["yielded facts" if stored_here else "yielded nothing"] += 1
         if not stored_here:
             logger.warning("bootstrap: %s produced no usable facts", path.name)
-        if profile_md:
-            profile_sections.append(profile_md)
 
         checkpoint.mark_done(path)
         await checkpoint.save(files)
         await asyncio.sleep(_BOOTSTRAP_DELAY_SECONDS)
 
-    await _write_user_profile(context_store, profile_sections)
+    # The profile is built from the facts; the profile sections were stored as facts above.
+    await memory.refresh_profile()
     await _mark_bootstrap_complete(north_home)
     _report_bootstrap_outcome(outcomes, total_facts, len(files))

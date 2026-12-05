@@ -28,12 +28,12 @@ async def test_context_trim_gets_runtime_context_outside_the_document(tmp_path) 
     from memory.extraction import ExtractionPipeline
 
     existing = "A current goal.\n" * 600
-    documents = SimpleNamespace(
-        read=AsyncMock(return_value=existing),
-        write=AsyncMock(),
+    memory = SimpleNamespace(
+        read_document=AsyncMock(return_value=existing),
+        write_document=AsyncMock(),
     )
     inference = SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(text="A current goal.")))
-    pipeline = ExtractionPipeline(SimpleNamespace(), documents, inference, tmp_path)
+    pipeline = ExtractionPipeline(SimpleNamespace(), memory, inference, tmp_path)
 
     await pipeline._maybe_trim(ContextDocument.NORTH_STARS, "task-1")
 

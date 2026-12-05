@@ -16,7 +16,7 @@ import pytest
 
 from ledger import INFERENCE_CALL, SQLiteLedgerWriter
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
-from memory import FileContextStore
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.extraction import COMPONENT, ExtractionPipeline
 from utils.ids import generate_id
 from utils.time import utcnow
@@ -57,7 +57,7 @@ async def setup(tmp_path: Path) -> tuple[SQLiteLedgerWriter, _Model, ExtractionP
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
     model = _Model()
     pipeline = ExtractionPipeline(
-        ledger, FileContextStore(tmp_path / "context"), model, tmp_path, max_daily_cost_usd=0.10
+        ledger, LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db")), model, tmp_path, max_daily_cost_usd=0.10
     )
     await _write(
         ledger, LedgerSource.PROMPT, "t1", input=_MESSAGE, action="task_received", status=LedgerStatus.COMPLETED

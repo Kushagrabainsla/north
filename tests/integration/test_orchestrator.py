@@ -22,7 +22,7 @@ from jobs import SQLiteJobProcessor
 from ledger import SQLiteLedgerWriter
 from ledger.base import LedgerFilters
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
-from memory import FileContextStore, LocalMemoryGateway
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.extraction import ExtractionPipeline
 from orchestrator.failure_handler import FailureHandler
 from orchestrator.journal import TaskJournal
@@ -85,7 +85,7 @@ def _make_orchestrator(tmp_path: Path) -> tuple[Orchestrator, SQLiteLedgerWriter
 
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
     inference = MockInferenceRouter()
-    context_store = FileContextStore(tmp_path / "context")
+    context_store = SQLiteContextStore(tmp_path / "memory.db")
     SQLiteJobProcessor(tmp_path / "jobs.db")
     stream = EventStreamManager()
     approval = ApprovalStore()
@@ -247,12 +247,12 @@ async def test_strategy_command_completes_without_agent(tmp_path):
 async def test_extraction_pipeline_runs_without_error(tmp_path):
     """run_once() must not raise even when there are no ledger entries."""
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
-    context_store = FileContextStore(tmp_path / "context")
+    context_store = SQLiteContextStore(tmp_path / "memory.db")
     inference = MockInferenceRouter()
 
     pipeline = ExtractionPipeline(
         ledger=ledger,
-        context_store=context_store,
+        memory=LocalMemoryGateway(context_store),
         inference_router=inference,
         north_home=tmp_path,
     )
@@ -266,7 +266,7 @@ async def test_extraction_pipeline_skips_system_source(tmp_path):
     import unittest.mock as mock
 
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
-    context_store = FileContextStore(tmp_path / "context")
+    context_store = SQLiteContextStore(tmp_path / "memory.db")
     inference = MockInferenceRouter()
 
     await ledger.write(
@@ -281,7 +281,7 @@ async def test_extraction_pipeline_skips_system_source(tmp_path):
 
     pipeline = ExtractionPipeline(
         ledger=ledger,
-        context_store=context_store,
+        memory=LocalMemoryGateway(context_store),
         inference_router=inference,
         north_home=tmp_path,
     )
@@ -296,7 +296,7 @@ async def test_extraction_pipeline_skips_system_source(tmp_path):
 async def test_extraction_pipeline_advances_watermark(tmp_path):
     """After processing an entry, the watermark file must be written."""
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
-    context_store = FileContextStore(tmp_path / "context")
+    context_store = SQLiteContextStore(tmp_path / "memory.db")
     inference = MockInferenceRouter()
 
     await ledger.write(
@@ -312,7 +312,7 @@ async def test_extraction_pipeline_advances_watermark(tmp_path):
 
     pipeline = ExtractionPipeline(
         ledger=ledger,
-        context_store=context_store,
+        memory=LocalMemoryGateway(context_store),
         inference_router=inference,
         north_home=tmp_path,
     )

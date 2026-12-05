@@ -40,9 +40,10 @@ import anthropic
 REPO = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-import tools.universal.remember as remember_module  # noqa: E402
-from memory import FileContextStore  # noqa: E402
+import memory.gateway as gateway_module  # noqa: E402
+from memory import SQLiteContextStore  # noqa: E402
 from memory.facts import FactStore  # noqa: E402
+from memory.gateway import LocalMemoryGateway  # noqa: E402
 from tools.models import ToolInput  # noqa: E402
 from tools.universal.remember import RememberTool  # noqa: E402
 from utils import tasks  # noqa: E402
@@ -166,8 +167,8 @@ async def one(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     copy_store(db, row["id"])
     timer = Timer()
     store = FactStore(db, timer.embed, supersede_fn=timer.supersede)
-    documents = FileContextStore(tmp / f"{row['id']}-context")
-    original = remember_module.rebuild_profile
+    documents = SQLiteContextStore(tmp / f"{row['id']}-memory.db")
+    original = gateway_module.rebuild_profile
 
     async def timed_rebuild(*args: Any, **kwargs: Any) -> None:
         start = time.perf_counter()
@@ -176,7 +177,7 @@ async def one(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         finally:
             timer.parts["profile"] += time.perf_counter() - start
 
-    remember_module.rebuild_profile = timed_rebuild
+    gateway_module.rebuild_profile = timed_rebuild
     params: dict[str, Any] = {"fact": row["content"], "about": await label(row["content"])}
     if row["source_path"]:
         params["source"] = row["source_path"]
@@ -184,13 +185,13 @@ async def one(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         params["said_by_user"] = True
     start = time.perf_counter()
     try:
-        result = await RememberTool(store, documents).run(ToolInput(params=params))
+        result = await RememberTool(LocalMemoryGateway(documents, store)).run(ToolInput(params=params))
         wait = time.perf_counter() - start
         active = any(f["content"] == row["content"] and f["status"] == "active" for f in await store.all_facts())
         await tasks.drain(timeout=120)
         done = time.perf_counter() - start
     finally:
-        remember_module.rebuild_profile = original
+        gateway_module.rebuild_profile = original
     return {
         "kind": "found" if row["source_path"] else "said",
         "success": result.success,

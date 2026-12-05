@@ -167,7 +167,7 @@ def configure(
     agent_run_store,
     north_home: Path,
     notice_store=None,
-    fact_store=None,
+    memory=None,
     inference_router=None,
     skill_registry=None,
     flow_registry=None,
@@ -175,7 +175,6 @@ def configure(
     flow_runner=None,
     tool_registry=None,
     mcp_manager=None,
-    episodic_store=None,
     approval_memory=None,
     unattended_rules=None,
     card_continuations=None,
@@ -204,8 +203,7 @@ def configure(
         north_settings=north_settings,
         agent_run_store=agent_run_store,
         north_home=north_home,
-        fact_store=fact_store,
-        episodic_store=episodic_store,
+        memory=memory,
         approval_memory=approval_memory,
         unattended_rules=unattended_rules,
         card_continuations=card_continuations,
@@ -900,9 +898,8 @@ async def bootstrap_status() -> dict[str, Any]:
 @router.get("/memory/facts")
 async def memory_facts() -> list[dict[str, Any]]:
     """Return durable facts for the Memory view without exposing embeddings."""
-    if current_services().fact_store is None:
-        return []
-    return await current_services().fact_store.all_facts()
+    memory = current_services().memory
+    return [] if memory is None else await memory.list_facts()
 
 
 @router.get("/memory/learning")
@@ -920,10 +917,8 @@ async def memory_episodes(limit: int = 50) -> list[dict[str, Any]]:
     in before. Read-only here: an episode is a record of what happened, so the
     honest way to change one is to do the thing differently, not to edit the note.
     """
-    store = current_services().episodic_store
-    if store is None:
-        return []
-    return await store.recent(limit=limit)
+    memory = current_services().memory
+    return [] if memory is None else await memory.recent_notes(limit=limit)
 
 
 @router.get("/memory/approvals")
@@ -1023,10 +1018,10 @@ class FactCreate(BaseModel):
 
 @router.post("/memory/facts", status_code=201)
 async def create_memory_fact(body: FactCreate) -> dict[str, Any]:
-    store = current_services().require("fact_store")
-    await store.add_fact(body.content, body.category, valid_from=body.valid_from, valid_until=body.valid_until)
+    memory = current_services().require("memory")
+    await memory.add_fact(body.content, body.category, valid_from=body.valid_from, valid_until=body.valid_until)
     match = next(
-        (fact for fact in await store.all_facts(body.category) if fact["content"] == body.content.strip()),
+        (fact for fact in await memory.list_facts(body.category) if fact["content"] == body.content.strip()),
         None,
     )
     if match is None:
@@ -1036,17 +1031,17 @@ async def create_memory_fact(body: FactCreate) -> dict[str, Any]:
 
 @router.patch("/memory/facts/{fact_id}")
 async def update_memory_fact(fact_id: str, body: FactCreate) -> dict[str, Any]:
-    store = current_services().require("fact_store")
+    memory = current_services().require("memory")
     # Dates change only when sent; sending null clears one.
     dates = (body.valid_from, body.valid_until) if body.model_fields_set & {"valid_from", "valid_until"} else None
-    if not await store.update_fact(fact_id, body.content, body.category, dates):
+    if not await memory.update_fact(fact_id, body.content, body.category, dates):
         raise HTTPException(status_code=404, detail="Fact not found or rejected")
-    return next(fact for fact in await store.all_facts() if fact["id"] == fact_id)
+    return next(fact for fact in await memory.list_facts() if fact["id"] == fact_id)
 
 
 @router.delete("/memory/facts/{fact_id}", status_code=204)
 async def delete_memory_fact(fact_id: str) -> None:
-    if not await current_services().require("fact_store").delete_fact(fact_id):
+    if not await current_services().require("memory").delete_fact(fact_id):
         raise HTTPException(status_code=404, detail="Fact not found")
 
 
@@ -1057,7 +1052,8 @@ class BootstrapRequest(BaseModel):
 @router.post("/bootstrap", status_code=202)
 async def start_bootstrap(body: BootstrapRequest) -> dict[str, Any]:
     runtime = current_services().require("web_runtime")
-    if current_services().fact_store is None or current_services().inference_router is None:
+    memory = current_services().memory
+    if memory is None or not memory.keeps_facts or current_services().inference_router is None:
         raise HTTPException(status_code=503, detail="Bootstrap dependencies are not ready")
     if runtime.bootstrap_task and not runtime.bootstrap_task.done():
         return {"status": "in_progress"}
@@ -1067,7 +1063,7 @@ async def start_bootstrap(body: BootstrapRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="One or more selected files are not eligible bootstrap sources")
     runtime.bootstrap_task = asyncio.create_task(
         run_bootstrap_if_needed(
-            current_services().fact_store,
+            memory,
             current_services().inference_router,
             current_services().require("north_home"),
             selected_paths=selected or None,

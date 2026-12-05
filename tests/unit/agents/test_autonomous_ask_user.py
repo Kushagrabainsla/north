@@ -21,7 +21,7 @@ from approval.interaction import UserInteraction
 from approval.models import ApprovalDecision
 from approval.store import ApprovalStore
 from config.approval_mode import ApprovalMode
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter, StubDecider, approval_policy, deciding
 from tools.confidence import ConfidenceTracker
 from tools.registry import ToolRegistry
@@ -33,7 +33,7 @@ AGENTS_DIR = Path(__file__).parent.parent.parent.parent / "agents"
 def _agent(tmp_path: Path, mode: ApprovalMode, decider: StubDecider, store: ApprovalStore) -> AgenticLLMAgent:
     policy = approval_policy(mode, decider=decider)
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MockInferenceRouter(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

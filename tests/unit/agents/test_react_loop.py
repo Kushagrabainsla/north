@@ -19,7 +19,7 @@ import pytest
 
 from agents.models import AgentConfig, AgentDependencies, AgentPayload
 from inference.models import ToolCall, ToolCallResponse
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter, wait_until
 from tools._path import handoff_dir_for, resolve_path
 from tools.base import Tool
@@ -41,7 +41,7 @@ def _make_deps(
     max_iterations: int = 40,
 ) -> AgentDependencies:
     return AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=router or MockInferenceRouter(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

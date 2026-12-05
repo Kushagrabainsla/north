@@ -13,8 +13,9 @@ from pathlib import Path
 import pytest
 
 from config.approval_mode import ApprovalMode
-from memory import ContextDocument, FileContextStore
+from memory import ContextDocument, SQLiteContextStore
 from memory.facts import FactStore
+from memory.gateway import LocalMemoryGateway
 from tests.conftest import approving_store, bind_approvals
 from tools.models import ToolInput
 from tools.universal.remember import RememberTool
@@ -27,16 +28,16 @@ async def _no_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 @pytest.fixture
-async def memory(tmp_path: Path) -> tuple[FactStore, FileContextStore]:
+async def memory(tmp_path: Path) -> tuple[FactStore, SQLiteContextStore]:
     facts = FactStore(tmp_path / "facts.db", _no_embeddings)
-    documents = FileContextStore(tmp_path / "context")
+    documents = SQLiteContextStore(tmp_path / "memory.db")
     await facts.add_fact("The user works at Initech.", about="current job", said_at=datetime(2026, 9, 1, tzinfo=UTC))
     return facts, documents
 
 
 def _tool(memory, mode: ApprovalMode = ApprovalMode.YOLO) -> RememberTool:
     facts, documents = memory
-    return bind_approvals(RememberTool(facts, documents), mode=mode, store=approving_store())
+    return bind_approvals(RememberTool(LocalMemoryGateway(documents, facts)), mode=mode, store=approving_store())
 
 
 async def _current(facts: FactStore) -> dict[str, dict]:
@@ -114,7 +115,7 @@ async def test_finding_a_fact_again_does_not_unconfirm_what_the_user_said(memory
 async def test_remembering_goes_to_the_approval_layer(memory) -> None:
     facts, documents = memory
     store = approving_store()
-    tool = bind_approvals(RememberTool(facts, documents), mode=ApprovalMode.ASK, store=store)
+    tool = bind_approvals(RememberTool(LocalMemoryGateway(documents, facts)), mode=ApprovalMode.ASK, store=store)
 
     await tool.execute(
         ToolInput(params={"fact": "The user runs marathons.", "about": "sport", "source": _RESUME, "task_id": "t"})
@@ -129,7 +130,9 @@ async def test_a_remembered_fact_retires_no_fact_about_something_else(tmp_path: 
     """A model that judged this retired the user's visa status after one answer on a job form."""
     facts = FactStore(tmp_path / "facts.db", _no_embeddings)
     await facts.add_fact("The user is an international student.")
-    tool = bind_approvals(RememberTool(facts, FileContextStore(tmp_path / "context")), store=approving_store())
+    tool = bind_approvals(
+        RememberTool(LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db"), facts)), store=approving_store()
+    )
 
     out = await tool.execute(
         ToolInput(

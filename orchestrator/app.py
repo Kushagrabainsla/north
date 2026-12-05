@@ -58,10 +58,8 @@ from jobs.seen import SeenStore
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
 from mcp_client.manager import McpManager
 from memory.consolidator import EpisodeConsolidator
-from memory.embeddings import EmbeddingIndex
 from memory.extraction import ExtractionPipeline
 from memory.injection import ContextInjector
-from memory.profile import move_rule_and_goal_facts, rebuild_profile
 from memory.task_end_learning import TaskEndLearning
 from orchestrator import connection_check
 from orchestrator.agent_runs import AgentRunStore
@@ -171,15 +169,6 @@ def _attach_tui_notifier(deps) -> None:
     deps.notifier = BatchingNotifier(TelegramNotifier(fallback=deps.notifier, outbox=TelegramOutbox()))
 
 
-def _attach_embedding_index(deps) -> None:
-    embedding_index = EmbeddingIndex(
-        db_path=settings.north_home / "embeddings.db",
-        embed_fn=deps.embed_fn,
-        embedding_model=deps.embedding_model,
-    )
-    deps.context_store.attach_embedding_index(embedding_index)
-
-
 async def _fetch_page(url: str) -> Page:
     """north's own guarded page fetch (private addresses refused, size capped), for a coding agent."""
     output = await FetchUrlTool().execute(ToolInput(params={"url": url}))
@@ -269,9 +258,9 @@ def _build_tool_registry(
     )
     tool_registry.register(QueryMetricsTool(ledger=deps.ledger))
     if deps.fact_store is not None:
-        tool_registry.register(ForgetTool(deps.fact_store, deps.context_store))
+        tool_registry.register(ForgetTool(deps.memory))
         # Its pair: a fact north finds in a file or a page is kept, as unconfirmed (issue #82, item 9).
-        tool_registry.register(RememberTool(deps.fact_store, deps.context_store))
+        tool_registry.register(RememberTool(deps.memory))
     deps.offered_store = SeenStore(settings.north_home / "jobs.db")  # shared with the agents: one memory
     tool_registry.register(OfferedBeforeTool(deps.offered_store))
     tool_registry.register(GetTaskStatusTool(ledger=deps.ledger))
@@ -326,38 +315,6 @@ def _build_tool_index(deps) -> ToolIndex | None:
     )
 
 
-async def _refresh_fact_store(fact_store, context_store=None) -> None:
-    """Bring the fact store into the current embedding space, then merge duplicates.
-
-    Order matters: dedup compares vectors, so it has to run *after* every fact
-    has one from the current model. Both are no-ops on a store that is already
-    consistent, and both run after the server is serving - until they finish,
-    recall falls back to recency rather than failing.
-    """
-    embedded = await fact_store.backfill_embeddings()
-    merged = await fact_store.deduplicate()
-    dated = await fact_store.date_facts()
-    if context_store is not None:
-        await move_rule_and_goal_facts(fact_store, context_store)
-    if embedded or merged or dated:
-        logger.info(
-            "Fact store: re-embedded %d fact(s), merged %d duplicate(s), dated %d",
-            embedded,
-            merged,
-            dated,
-        )
-    await _rebuild_profile(fact_store, context_store)
-
-
-async def _rebuild_profile(fact_store, context_store) -> None:
-    # Rebuild the readable profile from the store rather than leaving whatever
-    # bootstrap happened to write. Facts learned, superseded or recovered since
-    # then belong in it, and re-deriving costs a query where re-running bootstrap
-    # costs hours.
-    if context_store is not None:
-        await rebuild_profile(fact_store, context_store)
-
-
 async def _populate_tool_index(tool_index: ToolIndex, tool_registry: ToolRegistry) -> None:
     """Embed every registered tool description so agents can do semantic selection.
 
@@ -401,13 +358,12 @@ def _build_agent_registry(agent_deps: AgentDependencies) -> AgentRegistry:
 def _build_extraction_pipeline(deps, flow_store: FlowRunStore) -> ExtractionPipeline:
     return ExtractionPipeline(
         ledger=deps.ledger,
-        context_store=deps.context_store,
+        memory=deps.memory,
         inference_router=deps.cost_tracker,
         north_home=settings.north_home,
         max_daily_cost_usd=settings.extraction_max_daily_cost_usd,
         min_output_chars=settings.extraction_min_output_chars,
         max_concurrent=settings.extraction_max_concurrent,
-        fact_store=deps.fact_store,
         flow_ending=flow_store.ending_of,
     )
 
@@ -448,10 +404,9 @@ def _build_orchestrator(
 
 def _build_context_injector(deps) -> ContextInjector:
     return ContextInjector(
-        context_store=deps.context_store,
+        memory=deps.memory,
         inference_router=deps.cost_tracker,
         ledger=deps.ledger,
-        fact_store=deps.fact_store,
     )
 
 
@@ -474,7 +429,7 @@ def _configure_routers(
         stream_manager=deps.stream_manager,
         ledger=deps.ledger,
         agent_registry=agent_registry,
-        context_store=deps.context_store,
+        memory=deps.memory,
         context_injector=context_injector,
         job_processor=deps.job_processor,
         inference_router=deps.inference_router,
@@ -499,8 +454,7 @@ def _configure_routers(
         north_settings=deps.north_settings,
         agent_run_store=deps.agent_run_store,
         north_home=settings.north_home,
-        fact_store=deps.fact_store,
-        episodic_store=deps.episodic_store,
+        memory=deps.memory,
         approval_memory=approval_memory,
         unattended_rules=deps.unattended_rules,
         card_continuations=deps.card_continuations,
@@ -774,7 +728,7 @@ def _launch_background_tasks(
 
     episode_consolidator = EpisodeConsolidator(
         ledger=deps.ledger,
-        episodic_store=deps.episodic_store,
+        memory=deps.memory,
         inference_router=deps.cost_tracker,
         north_home=settings.north_home,
     )
@@ -785,8 +739,7 @@ def _launch_background_tasks(
         """The fact-upkeep flow's step: facts whose last day passed stop being recalled; the profile follows."""
         if deps.fact_store is None:
             return "No fact store to keep."
-        dated = await deps.fact_store.date_facts()
-        await _rebuild_profile(deps.fact_store, deps.context_store)
+        dated = await deps.memory.date_facts()
         return f"Dated {dated} fact(s) and rewrote your profile."
 
     async def _episode_memory(_inputs: dict[str, Any]) -> str:
@@ -993,9 +946,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     set_runtime(deps)
 
-    _step("building embedding index")
-    _attach_embedding_index(deps)
-
     _step("building tool registry")
     flow_runs = FlowRunStore(settings.north_home / "flow_runs.db")
     # Your decisions are compared with a request by meaning, and each is stored with the flow that asked (#133).
@@ -1194,7 +1144,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # leaves the store untouched unless autonomous workers are opted into.
         await provision_default_schedules(deps.cron_store)
         skill_distiller = SkillDistiller(
-            episodic_store=deps.episodic_store,
+            memory=deps.memory,
             inference_router=deps.cost_tracker,
             skill_registry=skill_registry,
             skill_selector=skill_selector,
@@ -1228,7 +1178,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # Once at startup; each night after that is the fact-upkeep flow's.
             background_tasks.append(
                 asyncio.create_task(
-                    _guarded(_refresh_fact_store(deps.fact_store, deps.context_store), "fact_maintenance"),
+                    _guarded(deps.memory.maintain(), "fact_maintenance"),
                     name="fact_maintenance",
                 )
             )
@@ -1243,10 +1193,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             asyncio.create_task(
                 _guarded(
                     run_bootstrap_if_needed(
-                        fact_store=deps.fact_store,
+                        memory=deps.memory,
                         inference_router=deps.inference_router,
                         north_home=settings.north_home,
-                        context_store=deps.context_store,
                     ),
                     "bootstrap",
                 ),
