@@ -93,7 +93,8 @@ north stops using the fact and does not recall it for future tasks.
 Each fact shows its topic, its dates and when it changed last. The badge shows north's confidence as a percentage, or **Active**.
 
 You can also correct a fact in a message, for example "I moved to Boston."
-When a new fact makes an older fact untrue, north can mark the older fact "replaced by a newer fact". The older fact stays in the list, dimmed.
+When a new fact is about the same thing as an older fact, north marks the older fact "replaced by a newer fact". The older fact stays in the list, dimmed.
+north does not replace facts about other things. If one of them is no longer true, correct it or delete it.
 
 The **Facts** and **Episodes** tabs show how far north has read your messages.
 "Learning from your messages: up to date." means that north has read all of them.
@@ -165,7 +166,6 @@ Some text goes to your AI provider:
 - Your messages, after the task ends, to find facts, rules and goals.
 - The text of each document that north reads from your files.
 - The text from `north context add`, to choose where it goes.
-- A new fact and older facts like it, to find older facts that the new fact makes untrue.
 - During a task: the facts that match the task, and often your profile, your **Soul** and notes of past tasks.
 - After a task: the memory that the task got, the task, its actions and its answer, to check which memory it used.
 - Before a task that acts outside north: the task and your **North stars**, for the goal check.
