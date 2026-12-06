@@ -144,12 +144,18 @@ async def test_recall_returns_ids_skips_facts_the_profile_shows_and_uses_boosts(
     assert len(recalled.facts) == 2
     assert set(recalled.fact_ids) == set(by_text.values())
 
-    # A profile line that shows a fact means that fact is not recalled a second time.
+    # A core-card line that shows a fact means that fact is not recalled a second time.
     shown = recalled.facts[1]
-    await context.write(ContextDocument.USER, f"# User Profile\n\n## Other\n- {shown}")
+    await context.write(ContextDocument.USER, f"# User Profile\n\n## User\n- {shown}")
     recalled = await gateway.recall(principal, "health question")
     assert len(recalled.facts) == 1 and shown not in recalled.facts
     assert len(recalled.fact_ids) == 1
+
+    # A topic outside the core card is not sent, so its fact comes through the search.
+    await context.write(ContextDocument.USER, f"# User Profile\n\n## User\n- something else\n\n## Other\n- {shown}")
+    recalled = await gateway.recall(principal, "health question")
+    assert shown in recalled.facts and len(recalled.facts) == 2
+    assert "## Other" not in "\n".join(recalled.documents)
 
     # A fact that tasks kept using ranks first; one they never used ranks last.
     oakland, dentist = by_text["The user lives in Oakland"], by_text["The user's dentist is Dr. Lee"]

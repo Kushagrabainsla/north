@@ -61,7 +61,7 @@ north also keeps a profile of you. The profile is not a tab.
 north builds the profile from your facts, your **North stars** and your **Judgement rules**. It rebuilds the profile when one of them changes.
 You cannot edit the profile. To change it, change a fact or a document.
 
-A task gets the first 12,000 characters of the profile. The profile starts with who you are, your preferences, what you told north, your **North stars** and your **Judgement rules**. Topics that tasks use less, such as health and finances, come last.
+A task does not get the full profile. It gets the core card: who you are, your preferences, what you told north, your **North stars** and your **Judgement rules**. The other topics, such as your school, jobs, projects, health and finances, are found by search. A task gets a fact from them when the task matches the fact. North can also search its memory during a task with the `search_memory` tool.
 
 ## Which memory a task uses
 
@@ -166,7 +166,7 @@ Some text goes to your AI provider:
 - Your messages, after the task ends, to find facts, rules and goals.
 - The text of each document that north reads from your files.
 - The text from `north context add`, to choose where it goes.
-- During a task: the facts that match the task, and often your profile, your **Soul** and notes of past tasks.
+- During a task: the facts that match the task, and often the core card of your profile, your **Soul** and notes of past tasks.
 - After a task: the memory that the task got, the task, its actions and its answer, to check which memory it used.
 - Before a task that acts outside north: the task and your **North stars**, for the goal check.
 - When north answers an approval card for you: your **Judgement rules** and the facts that match.

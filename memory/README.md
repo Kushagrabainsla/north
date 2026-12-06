@@ -8,7 +8,7 @@ The `memory` package holds what north knows about the user and about past tasks.
 |---|---|---|
 | `base.py` | `ContextStore` (ABC), `MemoryGateway` (ABC) | The two interfaces. `ContextStore` reads, writes and deletes the context documents. `MemoryGateway` is the one door: it reads and writes all memory. |
 | `models.py` | `ContextDocument`, `MemoryPrincipal`, `MemoryContext` | The document names (`user.md`, `judgement_rules.md`, `north_stars.md`, `soul.md`), the caller identity and the recall result. |
-| `gateway.py` | `LocalMemoryGateway` | Recalls facts, episodes and the `user.md` profile for one principal. Scopes episodes by domain and facts by topic. Writes facts, notes and documents, and refreshes the profile after each fact or document write. Runs the fact upkeep (`maintain`, `date_facts`). |
+| `gateway.py` | `LocalMemoryGateway` | Recalls facts, episodes and the core card of the `user.md` profile for one principal. `search` gives the facts and notes of the same search, without the card. Scopes episodes by domain and facts by topic. Writes facts, notes and documents, and refreshes the profile after each fact or document write. Runs the fact upkeep (`maintain`, `date_facts`). |
 | `documents.py` | `SQLiteContextStore` | Keeps the documents in `memory.db`. |
 | `facts.py` | `FactStore` | One SQLite row per fact, each with its own embedding and an FTS5 word index (`context_facts_fts`). Adds, searches, supersedes, dates, merges and forgets facts. Recall merges a meaning ranking and a word ranking by rank (`utils/search.py`). |
 | `memory_use.py` | `judge_later` | After a run ends, one background model call marks each recalled item used or not used. A use counts only when the judge quotes the answer or an action. The run gets a `memory_used` event. |
@@ -17,7 +17,7 @@ The `memory` package holds what north knows about the user and about past tasks.
 | `consolidator.py` | `EpisodeConsolidator` | The single writer of `episodic.db`. Reads ended tasks from the ledger and records one episode for each task. |
 | `extraction.py` | `ExtractionPipeline`, `learning_status` | Reads the user's own messages from the ledger after a task ends. Writes facts, rules and goals. |
 | `task_end_learning.py` | `TaskEndLearning` | When a task ends, writes the episodes, then starts skill learning. One run at a time. |
-| `profile.py` | `rebuild_profile`, `move_rule_and_goal_facts` | Writes `user.md` from the facts and the rule and goal documents. Only the gateway calls it. |
+| `profile.py` | `rebuild_profile`, `core_card`, `move_rule_and_goal_facts` | Writes `user.md` from the facts and the rule and goal documents. Only the gateway calls it. `core_card` cuts the part that every task gets: the title, Identity, Preferences, User, North stars and Judgement rules. |
 | `injection.py` | `ContextInjector` | Adds text, a file or a URL that the user gives to the context layer. |
 | `backup.py` | `snapshot_memory` | Copies the memory databases into a time-stamped folder with the SQLite backup API. |
 | `dedup.py` | `normalize_for_dedup` | Normalizes fact text to find facts that say the same thing. |
@@ -29,11 +29,12 @@ The `memory` package holds what north knows about the user and about past tasks.
 - `agents/base.py` calls `principal_for` and `recall` before an agent run, and `judge_later` after it. `agents/agentic_llm_agent.py` calls `read_persona`.
 - `LocalMemoryGateway.recall` adds `0.1 x (use rate - 0.5)` from `MemoryUseStore.boosts` to each fact's cosine before the meaning list is ordered. A fact that was never loaded does not move.
 - Fact recall returns up to `fact_limit` facts (default 10). A fact enters only if its cosine is 0.60 or more or it holds a word of the query, so a greeting gets no facts. An ended fact comes back with its "(true until ...)" label, a little below a current fact that matches as well. Without an embedding, the words alone answer. See docs/ARCHITECTURE.md Section 5.7.
+- A principal that may read every topic also gets the core card of the profile (`core_card`), not all of `user.md`. In 47 judged tasks, the other topics were used one time. Recall drops a fact that the card shows as a line. A fact from another topic comes through the search when it matches.
 - `approval/decider.py` recalls memory and reads `judgement_rules.md` to decide a card in autonomous mode.
 - `orchestrator/north_star.py` reads `north_stars.md`. `orchestrator/coding_briefing.py` recalls facts for a coding task.
 - `orchestrator/app.py` builds `ExtractionPipeline`, `EpisodeConsolidator`, `TaskEndLearning` and `ContextInjector`, and gives each one the gateway. At startup it calls `maintain` (`backfill_embeddings`, `deduplicate`, `date_facts`, `move_rule_and_goal_facts`, then the profile). The fact-upkeep flow calls `date_facts`.
 - The `Orchestrator` calls `ExtractionPipeline.run_once` when a task ends. The hourly flow for task notes calls it too, for the answers you gave in a flow.
-- `tools/universal/remember.py` and `tools/universal/forget.py` call `add_fact`, `matching_facts` and `forget_facts`.
+- `tools/universal/remember.py` and `tools/universal/forget.py` call `add_fact`, `matching_facts` and `forget_facts`. `tools/universal/search_memory.py` calls `search`. Every task starts with `search_memory`, so a task finds what the core card leaves out.
 - `skills/distiller.py` reads successful notes with `successful_notes`.
 - `web/api.py` reads and edits facts (`list_facts`, `add_fact`, `update_fact`, `delete_fact`) and lists notes (`recent_notes`). It calls `learning_status`. `orchestrator/api/context.py` reads, writes and deletes documents. `orchestrator/api/health.py` calls `check`.
 - `bootstrap/onboarding.py` writes facts with `add_fact` and their provenance (`dates_checked=False`), then calls `refresh_profile`.

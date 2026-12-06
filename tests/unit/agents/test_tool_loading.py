@@ -26,7 +26,7 @@ from tools.models import ToolInput, ToolOutput
 from tools.registry import ToolRegistry
 
 AGENTS_DIR = Path(__file__).parent.parent.parent.parent / "agents"
-CORE_TOOLS = {"bash", "write_file", "fetch_url", "web_search", "browser"}
+CORE_TOOLS = {"bash", "write_file", "fetch_url", "web_search", "browser", "search_memory"}
 
 
 def _agent(tmp_path: Path, registry=None):

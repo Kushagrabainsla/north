@@ -261,13 +261,15 @@ Memory has one door: `MemoryGateway` (defined in `memory/base.py`, implemented b
 
 | Kind | Methods |
 |---|---|
-| Recall | `principal_for`, `recall`, `check` |
+| Recall | `principal_for`, `recall`, `search`, `check` |
 | Facts | `add_fact`, `update_fact`, `delete_fact`, `forget_facts`, `matching_facts`, `list_facts`, `count_facts_in`, `fact_abouts`, `keeps_facts` |
 | Notes | `record_note`, `recent_notes`, `successful_notes` |
 | Documents | `read_document`, `read_persona`, `write_document`, `append_document`, `delete_document` |
 | Upkeep | `refresh_profile`, `maintain`, `date_facts` |
 
 Each fact or document write refreshes the profile (`user.md`) once after it succeeds, so no caller rebuilds it and none can forget to. A note write does not, because notes are not in the profile. `maintain` is the startup upkeep: re-embed, merge duplicates, date facts, move old rule and goal facts into their documents, then refresh.
+
+`recall` and `search` share one search (`_search`: facts and notes, Section 5.7). `recall` adds the core card of the profile for a principal that may read every topic (Section 5.3). `search` returns the facts and notes alone. The `search_memory` tool calls it, and every task starts with that tool (`_ESSENTIAL_TOOL_NAMES` in `agents/base.py`), so a task can find what the core card leaves out in one call.
 
 Context documents and facts are non-sensitive - there is no privacy tier between them - but that is not the same as unscoped. A `MemoryPrincipal` carries the calling agent's domain, and the gateway uses it to bound two things independently: which fact topics come back (Section 5.8) and which episodic task history comes back, scoped to a caller's own domain plus a shared set.
 
@@ -293,6 +295,8 @@ class ContextStore(ABC):
 
 #### user.md
 Facts about the user, available to all agents. Goals, preferences, schedule patterns, dietary habits, risk appetite, professional background, the people they work with. Updated continuously by the extraction pipeline. Each fact can carry the days it is true from and until; one whose last day has passed stays on record but no longer reaches prompts, and recalled facts say when they hold. north is a single, trusted assistant, so there is no separate "private" tier: anything shared with north is usable by north.
+
+**The core card.** A task does not get all of `user.md` (9,000-12,000 characters on one install). It gets the core card (`core_card` in `memory/profile.py`): the title, Identity, Preferences, User, North stars and Judgement rules. In 47 judged tasks the sections used were User 8 times, Judgement rules 5, Identity 2, North stars 2 and Jobs 1; Education, Projects, Skills, Schedule, Health and Finances were used 0 times. The other topics reach a task through the search when its prompt matches them, and through the `search_memory` tool. This is the pattern of Letta's core memory blocks and Anthropic's just-in-time context: a small block that is always visible, and a search for the rest. The Memory page still shows all of `user.md`.
 
 #### judgement_rules.md
 A living document that writes itself entirely from watching the user make decisions. Never edited directly by the user or agents. Every approval, rejection, and answered question writes a delta to it. Confidence-scored.
@@ -399,7 +403,7 @@ _FACT_TOPICS_BY_DOMAIN = {
 }
 ```
 
-plus `identity` and `user` topics, always allowed everywhere - the user stated those directly, so no domain is denied them. `engineering` is deliberately the narrow one: a coding prompt about a bug pulled "the user is familiar with PyTorch" and a fact that matched only on the word "fail", both plausible by cosine score and useless to the task. A domain absent from the map (`general`, and any newly added agent) stays **unrestricted** rather than silently blind - the safe default until someone has measured that domain the way `engineering` was measured. The whole-document `user.md` fallback (Section 5.3) is gated the same way: it is served only to unrestricted principals, because serving it to a topic-scoped caller would hand back by another route exactly what the scoping just excluded.
+plus `identity` and `user` topics, always allowed everywhere - the user stated those directly, so no domain is denied them. `engineering` is deliberately the narrow one: a coding prompt about a bug pulled "the user is familiar with PyTorch" and a fact that matched only on the word "fail", both plausible by cosine score and useless to the task. A domain absent from the map (`general`, and any newly added agent) stays **unrestricted** rather than silently blind - the safe default until someone has measured that domain the way `engineering` was measured. The core card of `user.md` (Section 5.3) is gated the same way: it is served only to unrestricted principals, because serving it to a topic-scoped caller would hand back by another route exactly what the scoping just excluded.
 
 What this does not solve: within an unrestricted domain, there is still no per-task signal deciding whether *this particular* prompt wants personal facts - `general` recalls against the raw prompt text on every turn, including one-word acknowledgements. See "Task-Level Fact Recall Gating" in Section 15 for the still-unshipped fix.
 
@@ -444,7 +448,7 @@ CREATE TABLE episodes (
 
 ### 5.10 Memory Use and the Use Score
 
-Recall returns an id with each item: `fact:<id>`, `episode:<id>`, and `profile:<heading>` for each section of the profile. The `memory_recalled` event lists the ids, never the text.
+Recall returns an id with each item: `fact:<id>`, `episode:<id>`, and `profile:<heading>` for each section of the core card. The `memory_recalled` event lists the ids, never the text.
 
 When a run completes, `Agent.run` starts `memory/memory_use.py` in the background. The run does not wait for it.
 - One call, the `memory_use` part, routed as background work, gets the items, the task, the run's tool calls and the answer. It marks each item used or not used.
@@ -456,7 +460,7 @@ When a run completes, `Agent.run` starts `memory/memory_use.py` in the backgroun
 - The meaning list holds up to 50 candidates, so a used fact past the top can move in.
 - A fact never loaded has a rate of 0.5 and does not move.
 
-The profile puts its core topics, the goals and the judgement rules first, because the 12,000-character cap cuts the end. Recall skips a fact that the profile already shows as a line.
+The profile puts its core topics, the goals and the judgement rules first. A task gets only that part, the core card (Section 5.3). Recall skips a fact that the core card already shows as a line; a fact that only another topic shows still comes through.
 
 The evidence is in `experiments/memory_recall/README.md` (issues #85, #86, #89, #91).
 

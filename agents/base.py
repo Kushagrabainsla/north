@@ -30,8 +30,10 @@ logger = logging.getLogger(__name__)
 # create_skill and create_flow, next, in 6 and 5. The set is fixed so the cached prompt
 # stays the same across tasks. A flow step's tool list replaces it. Internal tools
 # such as ask_user, request_approval and find_tools are injected by the loop.
+# search_memory is here because a task gets only the core card of the profile: the
+# rest of memory must be one call away, not behind find_tools.
 _ESSENTIAL_TOOL_NAMES: frozenset[str] = frozenset(
-    {"update_plan", "use_skill", "bash", "write_file", "fetch_url", "web_search", "browser"}
+    {"update_plan", "use_skill", "bash", "write_file", "fetch_url", "web_search", "browser", "search_memory"}
 )
 
 # The task model chooses its skill from every skill of its domain, by name and description, as in the

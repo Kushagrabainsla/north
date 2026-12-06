@@ -31,7 +31,7 @@ General tools. Files that start with `_` are helpers.
 - Browser: `browser.py` (`BrowserTool`). It uses chrome-agent for managed sessions and `browser_taskwindow.py` (`TaskWindowBrowser`) for your existing Chrome profiles. Helpers: `browser_describe.py` (facts for the card), `browser_query.py`, `browser_deep.py`, `browser_accounts.py` (`BrowserAccounts`).
 - Self-extension: `create_tool.py`, `create_skill.py`, `create_flow.py`, `create_view.py`. Helpers: `_draft_checks.py`, `_procedure_edit.py`.
 - Skills and flows: `use_skill.py`, `use_flow.py`, `run_flow.py`. `flow_runner.py` (`FlowRunner`), `flow_schedules.py` (`FlowSchedules`) and `_schedules.py` hold no tool. They run and schedule flows.
-- Memory and tasks: `remember.py`, `forget.py`, `offered_before.py`, `update_plan.py`, `get_task_status.py`, `get_active_sessions.py`, `query_metrics.py`.
+- Memory and tasks: `remember.py`, `forget.py`, `search_memory.py`, `offered_before.py`, `update_plan.py`, `get_task_status.py`, `get_active_sessions.py`, `query_metrics.py`.
 - Devices: `take_screenshot.py`, `take_photo.py`.
 
 ### `specialized/`
