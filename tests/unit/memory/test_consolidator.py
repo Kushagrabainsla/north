@@ -132,16 +132,17 @@ class _FakeLedger:
 class _Answering:
     """A model that answers, and keeps every prompt it was asked."""
 
-    def __init__(self) -> None:
+    def __init__(self, next_time: str = "nothing new") -> None:
         self.prompts: list[str] = []
         self.requests: list = []
+        self.next_time = next_time
 
     async def complete(self, request):
         from types import SimpleNamespace
 
         self.prompts.append(request.prompt)
         self.requests.append(request)
-        note = {"asked": "a briefing", "did": "read the feeds", "result": "saved it", "next_time": "nothing new"}
+        note = {"asked": "a briefing", "did": "read the feeds", "result": "saved it", "next_time": self.next_time}
         return SimpleNamespace(text=json.dumps(note))
 
 
@@ -236,7 +237,10 @@ async def test_a_note_has_its_four_lines_and_a_reply_without_them_is_not_one(tmp
     model = _Answering()
 
     await EpisodeConsolidator(
-        _FakeLedger(_task("t-brief", "Compile a briefing")), _memory(store, tmp_path), model, tmp_path
+        _FakeLedger(_task("t-brief", "Compile a briefing", tools=["fetch_url"])),
+        _memory(store, tmp_path),
+        model,
+        tmp_path,
     ).run_once()
 
     [note] = await store.recent()
@@ -246,7 +250,7 @@ async def test_a_note_has_its_four_lines_and_a_reply_without_them_is_not_one(tmp
 
 
 async def test_with_the_model_away_the_note_waits_instead_of_saving_a_cut_off(tmp_path: Path) -> None:
-    rows = _task("t-brief", "Compile today's research briefing")
+    rows = _task("t-brief", "Compile today's research briefing", tools=["fetch_url"])
     store = EpisodicStore(tmp_path / "episodic.db")
     consolidator = EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _ModelAway(), tmp_path)
 
@@ -255,3 +259,50 @@ async def test_with_the_model_away_the_note_waits_instead_of_saving_a_cut_off(tm
 
     consolidator._inference_router = _Answering()  # the model is back
     assert await consolidator.run_once() == 1
+
+
+async def test_a_task_that_used_no_tool_and_taught_nothing_gets_no_note(tmp_path: Path) -> None:
+    """33 notes said "nothing new", 8 of them greetings, and later tasks used none of them."""
+    store = EpisodicStore(tmp_path / "episodic.db")
+    consolidator = EpisodeConsolidator(
+        _FakeLedger(_task("t-hi", "Hey")), _memory(store, tmp_path), _Answering("Nothing new."), tmp_path
+    )
+
+    assert await consolidator.run_once() == 0
+    assert await store.recent() == []
+
+
+async def test_a_task_that_used_a_tool_keeps_its_note_even_when_it_taught_nothing(tmp_path: Path) -> None:
+    rows = _task("t-brief", "Compile a briefing", tools=["fetch_url"])
+    store = EpisodicStore(tmp_path / "episodic.db")
+
+    assert (
+        await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path).run_once() == 1
+    )
+    assert [note["task_id"] for note in await store.recent()] == ["t-brief"]
+
+
+async def test_a_task_that_used_no_tool_keeps_a_note_with_a_lesson(tmp_path: Path) -> None:
+    rows = _task("t-hi", "Hey, next time use my SJSU profile")
+    store = EpisodicStore(tmp_path / "episodic.db")
+    model = _Answering("Use the SJSU profile.")
+
+    assert await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), model, tmp_path).run_once() == 1
+    [note] = await store.recent()
+    assert note["summary"].endswith("Next time: Use the SJSU profile.")
+
+
+async def test_a_run_that_never_finished_keeps_its_note_as_its_tools_are_unknown(tmp_path: Path) -> None:
+    """Only the agent_completed row lists tools: a cancelled Kasa task had 77 rows and no tools listed."""
+    received, _work, end = _task("t-kasa", "Add my Kasa lights", ending="task_cancelled")
+    started = _entry(
+        timestamp=received.timestamp, task_id="t-kasa", source=LedgerSource.INFERENCE_ROUTER, action="inference_call"
+    )
+    started.run_id = "run-1"
+    store = EpisodicStore(tmp_path / "episodic.db")
+    rows = [received, started, end]
+
+    assert (
+        await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path).run_once() == 1
+    )
+    assert [note["outcome"] for note in await store.recent()] == ["cancelled"]

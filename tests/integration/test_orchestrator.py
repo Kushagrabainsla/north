@@ -1015,8 +1015,8 @@ async def test_a_partial_episode_is_still_recalled_but_labelled(tmp_path: Path) 
     """Knowing an approach half-worked is useful - it just is not an exemplar."""
     from memory.episodic import _label
 
-    assert _label("did half of it", "partial") == "[PARTIAL] did half of it"
-    assert _label("did all of it", "success") == "did all of it"
+    assert _label("did half of it", "partial", None) == "[PARTIAL] did half of it"
+    assert _label("did all of it", "success", None) == "did all of it"
 
 
 @pytest.mark.asyncio

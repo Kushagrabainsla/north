@@ -114,6 +114,16 @@ The model can then tell the present from the past.
 After the **Until** day, the fact has ended. It stays on the **Facts** tab and shows "ended" with the date.
 north does not put an ended fact into its prompts.
 
+## Notes of past tasks
+
+When a task ends, north writes a note about it on the **Episodes** tab.
+
+- When north gives a note to a task, the note starts with its day, for example "Dec 4: ". The year shows only for a note from an earlier year. north uses the time zone on the **Settings** page.
+- A note of a failed, cancelled or partial task also starts with "[FAILED]", "[CANCELLED]" or "[PARTIAL]".
+- north does not write a note for a task that used no tool and taught nothing, for example a greeting.
+
+To make north keep a choice for later tasks, say it is standing: "always", "from now on" or "next time". For example, "next time, use my SJSU profile" becomes a fact.
+
 ## Let north read your files
 
 north can read documents such as your resume, notes and plans one time. It then keeps facts about your work, goals and preferences.

@@ -33,7 +33,7 @@ What is NOT a fact about the user:
 - The state of the current task: what the user has or has not supplied yet,
   which option they picked for this one task, what is set up for a check or a
   test. It changes within days. Keep a choice only when the user says it is
-  standing - "always", "from now on", "for every job application".
+  standing - "always", "from now on", "next time", "for every job application".
 - Greetings, questions and small talk.
 A request can still carry a lasting preference, rule or goal the user states
 inside it - "draft the applications, but I always submit them myself" carries the

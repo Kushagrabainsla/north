@@ -139,3 +139,10 @@ def test_the_extraction_prompt_keeps_requests_and_task_state_out_of_memory() -> 
     assert "Keep a choice only when the user says it is\n  standing" in prompt
     assert "never the task\n  they are asking North to do right now" in prompt
     assert "this week's focus" not in prompt
+
+
+def test_next_time_makes_a_choice_standing_in_the_extraction_prompt() -> None:
+    """A user who says "next time, use my SJSU profile" states a rule for later tasks."""
+    prompt = (Path(__file__).parents[3] / "resources" / "prompts" / "fact_extraction.md").read_text(encoding="utf-8")
+
+    assert '"always", "from now on", "next time", "for every job application"' in prompt
