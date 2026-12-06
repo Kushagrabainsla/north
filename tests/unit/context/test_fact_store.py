@@ -42,12 +42,30 @@ async def test_store_is_capped(db_path: Path, monkeypatch) -> None:
     assert {r["content"] for r in recent} == {f"fact number {i}" for i in range(4, 9)}
 
 
-async def test_dedup_updates_in_place_within_scan_window(db_path: Path) -> None:
+async def _status_by_content(store: FactStore) -> dict[str, str]:
+    return {fact["content"]: fact["status"] for fact in await store.all_facts()}
+
+
+async def test_the_same_claim_said_again_keeps_both_wordings(db_path: Path) -> None:
+    """The insert check rewrote the older row in place, so its words were gone."""
     store = FactStore(db_path=db_path, embed_fn=_embedder(default=[1.0, 0.0]))
     await store.add_fact("first")
-    # Identical embedding → dedup fires and updates in place instead of inserting.
     await store.add_fact("first again")
-    assert await store.count() == 1
+
+    assert await _status_by_content(store) == {"first": "superseded", "first again": "active"}
+
+
+async def test_facts_that_share_words_but_differ_both_stay_current(db_path: Path) -> None:
+    """Two different stipend rules scored 0.88 and the older was overwritten."""
+    repay = "The relocation stipend may require repayment if the user resigns early."
+    defer = "The user may defer the relocation stipend until the internship ends."
+    # Cosine 0.88: below the same-claim bar of 0.93.
+    vectors = {repay: [1.0, 0.0], defer: [0.88, (1 - 0.88**2) ** 0.5]}
+    store = FactStore(db_path=db_path, embed_fn=_embedder(vectors))
+    await store.add_fact(repay)
+    await store.add_fact(defer)
+
+    assert await _status_by_content(store) == {repay: "active", defer: "active"}
 
 
 async def test_exact_match_dedup_works_without_embeddings(db_path: Path) -> None:
