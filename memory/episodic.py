@@ -7,24 +7,26 @@ episodes and injects them as context, so north avoids repeating past mistakes
 and re-asking settled questions. Failed and cancelled episodes are labelled on
 retrieval so they read as cautionary, not as a template to copy.
 
-Retrieval falls back to keyword search when the embed function is unavailable
-(e.g. tests, offline mode).
+Retrieval merges a meaning ranking and a word ranking by rank (utils/search.py),
+lifts newer notes a little, and drops near copies. Without the embed function
+(tests, offline mode) the word ranking alone answers.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from sqlite3 import Connection
+from typing import Any, NamedTuple
 
 from inference.models import EmbedFn
 from utils.db import open_db_connection
 from utils.ids import generate_id
-from utils.text import STOPWORDS
+from utils.search import RRF_K, any_word_query, build_word_index, diverse, reciprocal_rank_fusion
 from utils.vector_space import ensure_vector_space_reembed
 
 logger = logging.getLogger(__name__)
@@ -84,9 +86,75 @@ def _label(summary: str, outcome: str) -> str:
     return summary
 
 
-def _keyword_score(text: str, query_words: frozenset[str]) -> int:
-    words = frozenset(w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS)
-    return len(query_words & words)
+# The cosine a note needs to enter by meaning, kept from before this search. With
+# BAAI/bge-small-en-v1.5 nearly every note clears it, so the meaning list is in
+# practice the _FUSION_POOL nearest notes.
+_MEANING_FLOOR = 0.3
+# Candidates each ranking gives to the merge.
+_FUSION_POOL = 50
+# Recency in the style of Generative Agents (Park et al., 2023): an exponential
+# decay added to relevance. Their half-life is about 6 hours, for one simulated
+# day; north's notes span a year, and a fix from last month is still the current
+# state of most things, so the half-life is 30 days. The weight is small next to
+# relevance (0..1, see _relevance): a note from today against one from 30 days
+# ago gets 0.05 more, about three rank places in both rankings, so a newer note
+# wins a near tie and never beats a clearly better match.
+_RECENCY_HALF_LIFE_DAYS = 30.0
+_RECENCY_WEIGHT = 0.1
+# Added to a note from the caller's own workspace. It is more than relevance plus
+# recency can reach (1.1) and more than the selection's redundancy term can take
+# away, so such a note still comes before any other, as it did before.
+_WORKSPACE_TIER = 2.0
+
+
+class _Scope(NamedTuple):
+    """Which episodes a search may return: domains and project are filters, the workspace is a preference."""
+
+    domains: frozenset[str] | None
+    project_id: str
+    workspace_id: str
+
+    def sql(self, alias: str) -> tuple[str, list[str]]:
+        """`AND ...` clauses for the filters, with columns prefixed by *alias*, and their values."""
+        clauses, values = "", []
+        if self.domains is not None:
+            clauses += f" AND {alias}domain IN ({','.join('?' * len(self.domains))})"
+            values += sorted(self.domains)
+        if self.project_id:
+            clauses += f" AND {alias}project_id = ?"
+            values.append(self.project_id)
+        return clauses, values
+
+
+def _relevance(fused: dict[str, float], rankings: int) -> dict[str, float]:
+    """RRF scores on the 0..1 scale recency and redundancy are on: 1.0 is first in each of the *rankings*.
+
+    A fixed scale, not min-max over the candidates: with two candidates min-max
+    turns the gap between rank 1 and rank 2 into 1.0 against 0.0, and then no
+    recency weight could ever break a near tie.
+    """
+    best = rankings / (RRF_K + 1)
+    return {i: s / best for i, s in fused.items()}
+
+
+def _recency(timestamp: str, now: datetime) -> float:
+    """1.0 for a note written now, halving every _RECENCY_HALF_LIFE_DAYS; 0 for an unreadable time."""
+    try:
+        written = datetime.fromisoformat(timestamp)
+    except (TypeError, ValueError):
+        return 0.0
+    if written.tzinfo is None:
+        written = written.replace(tzinfo=UTC)
+    age_days = max((now - written).total_seconds(), 0.0) / 86_400
+    return 0.5 ** (age_days / _RECENCY_HALF_LIFE_DAYS)
+
+
+def _vector(emb_json: str | None) -> list[float]:
+    try:
+        vector = json.loads(emb_json) if emb_json else []
+    except (json.JSONDecodeError, ValueError):
+        return []
+    return vector if isinstance(vector, list) else []
 
 
 class EpisodicStore:
@@ -101,13 +169,15 @@ class EpisodicStore:
             conn.execute(_SCHEMA_INDEX)
             conn.execute(_SCHEMA_TASK_INDEX)
             self._migrate(conn)
+            with contextlib.suppress(sqlite3.OperationalError):  # no FTS5: search by meaning alone
+                build_word_index(conn, "episodes", "summary")
         # An episode is a record of something that happened; it cannot be rebuilt
         # from anything on disk, so a model change clears its vector and keeps the
-        # summary. Search already falls back to keyword overlap without one.
+        # summary. Search already finds it by its words without one.
         ensure_vector_space_reembed(self._db_path, embedding_model, (("episodes", "embedding"),))
 
     @staticmethod
-    def _migrate(conn: Connection) -> None:
+    def _migrate(conn: sqlite3.Connection) -> None:
         """Add columns introduced after v1 to a pre-existing episodes table.
 
         CREATE TABLE IF NOT EXISTS does not alter an existing table, so older
@@ -180,86 +250,86 @@ class EpisodicStore:
         """Return (episode id, labelled summary) pairs of the most relevant past episodes for *query*.
 
         When *allowed_domains* is given, only episodes from those domains are
-        considered, so a caller never receives another domain's task history.
-        Tries embedding cosine similarity first; falls back to keyword overlap
-        scoring so retrieval always works.
+        considered, so a caller never receives another domain's task history;
+        *project_id* narrows them to one project. The meaning ranking (sqlite-vec)
+        and the word ranking (FTS5) are merged by rank; a newer note gets a small
+        lift (_RECENCY_WEIGHT); and the notes are chosen by maximal marginal
+        relevance, so three tries at one task do not fill all three places.
+        Without an embedding the word ranking alone answers.
         """
+        if allowed_domains is not None and not allowed_domains:
+            return []
+        qvec: list[float] = []
         if self._embed_fn is not None:
             try:
-                vecs = await self._embed_fn([query])
-                if vecs and vecs[0]:
-                    results = await asyncio.to_thread(
-                        self._search_vector_sync,
-                        vecs[0],
-                        max_results,
-                        allowed_domains,
-                        project_id,
-                        workspace_id,
-                    )
-                    if results:
-                        return results
+                vectors = await self._embed_fn([query])
+                qvec = vectors[0] if vectors and vectors[0] else []
             except Exception:
-                pass
+                logger.debug("EpisodicStore: query embed failed - using the words alone", exc_info=True)
+        return await asyncio.to_thread(
+            self._search_sync, query, qvec, max_results, _Scope(allowed_domains, project_id, workspace_id)
+        )
 
-        rows = await asyncio.to_thread(self._load_all_sync, allowed_domains, project_id, workspace_id)
-        if not rows:
+    def _search_sync(self, query: str, qvec: list[float], max_results: int, scope: _Scope) -> list[tuple[str, str]]:
+        meaning = self._meaning_ranking_sync(qvec, scope) if qvec else []
+        words = self._word_ranking_sync(query, scope)
+        fused = reciprocal_rank_fusion(meaning, words)
+        if not fused:
             return []
+        rows = self._rows_sync(list(fused))
+        scores = _relevance(fused, sum(1 for ranking in (meaning, words) if ranking))
+        now = datetime.now(UTC)
+        for episode_id, row in rows.items():
+            scores[episode_id] += _RECENCY_WEIGHT * _recency(row["timestamp"], now)
+            if scope.workspace_id and row["workspace_id"] == scope.workspace_id:
+                scores[episode_id] += _WORKSPACE_TIER
+        vectors = {episode_id: _vector(row["embedding"]) for episode_id, row in rows.items()}
+        chosen = diverse({i: s for i, s in scores.items() if i in rows}, vectors, max_results)
+        return [(i, _label(rows[i]["summary"], rows[i]["outcome"] or "success")) for i in chosen if rows[i]["summary"]]
 
-        # Keyword fallback
-        query_words = frozenset(w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in STOPWORDS)
-        kw_scored = sorted(rows, key=lambda r: (_keyword_score(r[1], query_words), r[5]), reverse=True)
-        return [
-            (episode_id, _label(summary, outcome))
-            for episode_id, summary, _, outcome, _, _ in kw_scored[:max_results]
-            if summary
-        ]
-
-    def _search_vector_sync(
-        self,
-        qvec: list[float],
-        max_results: int = 3,
-        allowed_domains: frozenset[str] | None = None,
-        project_id: str = "",
-        workspace_id: str = "",
-    ) -> list[tuple[str, str]] | None:
-        """Native sqlite-vec vector search in SQLite; returns None if sqlite-vec is unavailable."""
+    def _meaning_ranking_sync(self, qvec: list[float], scope: _Scope) -> list[str]:
+        """Ids of the episodes above _MEANING_FLOOR, best first; [] when sqlite-vec is unavailable."""
+        where, values = scope.sql("")
+        sql = (
+            "SELECT id FROM (SELECT id, 1.0 - vec_distance_cosine(embedding, ?) AS similarity FROM episodes "
+            "WHERE embedding IS NOT NULL AND embedding != '' AND embedding != '[]' "
+            f"AND vec_length(embedding) = ?{where}) WHERE similarity > ? ORDER BY similarity DESC LIMIT ?"
+        )
+        params = [json.dumps(qvec), len(qvec), *values, _MEANING_FLOOR, _FUSION_POOL]
         try:
-            qvec_json = json.dumps(qvec)
-            sql = (
-                "SELECT id, summary, outcome, workspace_id, (1.0 - vec_distance_cosine(embedding, ?)) AS similarity "
-                "FROM episodes WHERE embedding IS NOT NULL AND embedding != '' AND embedding != '[]'"
-            )
-            params: list[object] = [qvec_json]
-            if allowed_domains is not None:
-                if not allowed_domains:
-                    return []
-                placeholders = ",".join("?" for _ in allowed_domains)
-                sql += f" AND domain IN ({placeholders})"
-                params.extend(allowed_domains)
-            if project_id:
-                sql += " AND project_id = ?"
-                params.append(project_id)
-            sql += " AND (1.0 - vec_distance_cosine(embedding, ?)) > 0.3 "
-            params.append(qvec_json)
-            # Fetch a small surplus so current-workspace preference can be applied
-            # after semantic scoring without excluding a better local match.
-            sql += " ORDER BY similarity DESC LIMIT ?"
-            params.append(max_results * 5)
-
             with open_db_connection(self._db_path) as conn:
                 rows = conn.execute(sql, params).fetchall()
-            rows.sort(
-                key=lambda r: (
-                    1 if workspace_id and r["workspace_id"] == workspace_id else 0,
-                    r["similarity"],
-                ),
-                reverse=True,
-            )
-            return [
-                (r["id"], _label(r["summary"], r["outcome"] or "success")) for r in rows[:max_results] if r["summary"]
-            ]
-        except Exception:
-            return None
+        except sqlite3.OperationalError:
+            logger.warning("EpisodicStore: meaning search unavailable - using the words alone", exc_info=True)
+            return []
+        return [r["id"] for r in rows]
+
+    def _word_ranking_sync(self, query: str, scope: _Scope) -> list[str]:
+        """Ids of the episodes whose summary holds a word of *query*, best bm25 first; [] without FTS5."""
+        match = any_word_query(query)
+        if not match:
+            return []
+        where, values = scope.sql("e.")
+        try:
+            with open_db_connection(self._db_path) as conn:
+                rows = conn.execute(
+                    "SELECT e.id FROM episodes_fts JOIN episodes e ON e.rowid = episodes_fts.rowid "
+                    f"WHERE episodes_fts MATCH ?{where} ORDER BY episodes_fts.rank LIMIT ?",
+                    (match, *values, _FUSION_POOL),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            logger.warning("EpisodicStore: word search unavailable - using the meaning alone", exc_info=True)
+            return []
+        return [r["id"] for r in rows]
+
+    def _rows_sync(self, episode_ids: list[str]) -> dict[str, Any]:
+        with open_db_connection(self._db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, summary, outcome, workspace_id, timestamp, embedding FROM episodes "
+                f"WHERE id IN ({','.join('?' * len(episode_ids))})",  # noqa: S608 - placeholders only
+                episode_ids,
+            ).fetchall()
+        return {r["id"]: r for r in rows}
 
     # ------------------------------------------------------------------ #
 
@@ -340,40 +410,3 @@ class EpisodicStore:
                 (max(1, min(limit, 500)),),
             ).fetchall()
         return [dict(row) for row in rows]
-
-    def _load_all_sync(
-        self,
-        allowed_domains: frozenset[str] | None = None,
-        project_id: str = "",
-        workspace_id: str = "",
-    ) -> list[tuple[str, str, str | None, str, str, int]]:
-        sql = "SELECT id, summary, embedding, outcome, domain, workspace_id FROM episodes"
-        clauses: list[str] = []
-        params: list[str] = []
-        if allowed_domains is not None:
-            if not allowed_domains:
-                return []
-            # Only "?" placeholders are interpolated here; the domain values are
-            # bound as parameters below, so this is not a SQL-injection vector.
-            placeholders = ",".join("?" for _ in allowed_domains)
-            clauses.append(f"domain IN ({placeholders})")
-            params.extend(allowed_domains)
-        if project_id:
-            clauses.append("project_id = ?")
-            params.append(project_id)
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY timestamp DESC"
-        with open_db_connection(self._db_path) as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [
-            (
-                r["id"],
-                r["summary"],
-                r["embedding"],
-                r["outcome"] or "success",
-                r["domain"],
-                1 if workspace_id and r["workspace_id"] == workspace_id else 0,
-            )
-            for r in rows
-        ]

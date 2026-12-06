@@ -8,7 +8,7 @@ from typing import Any
 
 from inference.models import CompletionRequest
 from memory import ContextDocument, LocalMemoryGateway, MemoryContext, SQLiteContextStore
-from memory.facts import FactStore, _apply_recall_cutoff
+from memory.facts import FactStore
 from memory.memory_use import EVENT, judge, quote_found, summarize
 from memory.models import MemoryItem
 from memory.use_store import USE_WEIGHT, MemoryUseStore
@@ -105,18 +105,17 @@ def test_use_store_boosts_follow_the_use_rate(tmp_path: Path) -> None:
     assert boosts["fact:b"] == USE_WEIGHT * (1 / 4 - 0.5)
 
 
-def test_cutoff_without_boosts_is_similarity_alone() -> None:
-    # Best 0.80, margin 0.05: past the first three, a fact needs 0.75.
-    scored = [("a", "A", 0.80), ("b", "B", 0.78), ("c", "C", 0.77), ("d", "D", 0.76), ("e", "E", 0.74)]
-    assert [i for i, _ in _apply_recall_cutoff(scored, 15)] == ["a", "b", "c", "d"]
-    assert _apply_recall_cutoff(scored, 15) == _apply_recall_cutoff(scored, 15, {})
+async def test_an_unused_fact_moves_down_and_no_boost_is_similarity_alone(tmp_path: Path) -> None:
+    vectors = {"q": [1.0, 0.0, 0.0], "Alpha fact": [0.9, 0.436, 0.0], "Beta fact": [0.8, 0.0, 0.6]}
+    facts = FactStore(db_path=tmp_path / "facts.db", embed_fn=_embed(vectors))
+    await facts.add_fact("Alpha fact")
+    await facts.add_fact("Beta fact")
+    ids = {row["content"]: row["id"] for row in await facts.all_facts()}
+    alpha, beta = ids["Alpha fact"], ids["Beta fact"]
 
-
-def test_a_used_fact_moves_in_and_an_unused_one_moves_down() -> None:
-    scored = [("a", "A", 0.80), ("b", "B", 0.78), ("c", "C", 0.77), ("d", "D", 0.74), ("e", "E", 0.73)]
-    ranked = [i for i, _ in _apply_recall_cutoff(scored, 15, {"e": 0.05, "a": -0.05})]
-    assert ranked[0] == "b"
-    assert "e" in ranked
+    assert [i for i, _ in await facts.search_with_ids("q")] == [alpha, beta]
+    assert [i for i, _ in await facts.search_with_ids("q", boost=lambda _: {})] == [alpha, beta]
+    assert [i for i, _ in await facts.search_with_ids("q", boost=lambda _: {alpha: -0.15})] == [beta, alpha]
 
 
 def _embed(vectors: dict[str, list[float]]):
@@ -127,9 +126,9 @@ def _embed(vectors: dict[str, list[float]]):
 
 
 async def test_recall_returns_ids_skips_facts_the_profile_shows_and_uses_boosts(tmp_path: Path) -> None:
-    # Both facts match the question equally (0.8), and are not near-duplicates of each other (0.64).
+    # Both facts match the question equally (0.8), share no word with it, and are not near-duplicates (0.64).
     vectors = {
-        "dentist question": [1.0, 0.0, 0.0],
+        "health question": [1.0, 0.0, 0.0],
         "The user's dentist is Dr. Lee": [0.8, 0.6, 0.0],
         "The user lives in Oakland": [0.8, 0.0, 0.6],
     }
@@ -141,14 +140,14 @@ async def test_recall_returns_ids_skips_facts_the_profile_shows_and_uses_boosts(
     gateway = LocalMemoryGateway(context, facts, use_store=MemoryUseStore(tmp_path / "use.db"))
     principal = await gateway.principal_for("general", "general")
 
-    recalled = await gateway.recall(principal, "dentist question")
+    recalled = await gateway.recall(principal, "health question")
     assert len(recalled.facts) == 2
     assert set(recalled.fact_ids) == set(by_text.values())
 
     # A profile line that shows a fact means that fact is not recalled a second time.
     shown = recalled.facts[1]
     await context.write(ContextDocument.USER, f"# User Profile\n\n## Other\n- {shown}")
-    recalled = await gateway.recall(principal, "dentist question")
+    recalled = await gateway.recall(principal, "health question")
     assert len(recalled.facts) == 1 and shown not in recalled.facts
     assert len(recalled.fact_ids) == 1
 
@@ -159,7 +158,7 @@ async def test_recall_returns_ids_skips_facts_the_profile_shows_and_uses_boosts(
     assert use is not None
     for _ in range(5):
         await use.record([f"fact:{oakland}", f"fact:{dentist}"], [f"fact:{oakland}"])
-    assert (await gateway.recall(principal, "dentist question")).fact_ids == [oakland, dentist]
+    assert (await gateway.recall(principal, "health question")).fact_ids == [oakland, dentist]
 
 
 def test_item_ids_hold_no_memory_text() -> None:

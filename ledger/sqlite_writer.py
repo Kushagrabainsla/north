@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import math
-import re
 import sqlite3
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -16,6 +15,7 @@ from ledger.base import LedgerFilters, LedgerWriter, SearchResult
 from ledger.exceptions import LedgerReadError, LedgerWriteError
 from ledger.models import INFERENCE_CALL, TASK_ENDINGS, LedgerEntry, LedgerSource, LedgerStatus, LedgerSummary
 from utils.db import open_db_connection
+from utils.search import all_words_query
 
 # Columns a LedgerSummary needs - deliberately excludes input/output/agent_output,
 # which are the large ones (a full agent answer each).
@@ -145,23 +145,6 @@ _INSERT_COLUMN_NAMES = (
 )
 _INSERT_COLUMNS = ", ".join(_INSERT_COLUMN_NAMES)
 _INSERT_PLACEHOLDERS = ", ".join(["?"] * len(_INSERT_COLUMN_NAMES))
-
-
-# A word as FTS5's default tokenizer (unicode61) reads one: a run of letters and digits. `_` splits too.
-_WORD = re.compile(r"[^\W_]+")
-
-
-def _fts_query(query: str, *, prefix: bool = False) -> str:
-    """*query* as an FTS5 match: each word quoted, all required; "" when it has no word.
-
-    With *prefix*, a word also matches the words it starts: a search box gets "remind" for "reminder".
-    Words are split as the index splits them, on anything but letters and digits. Deleting punctuation
-    instead turned "Don't" into "Dont" and "fizzbuzz(n)" into "fizzbuzzn", which no entry holds: 10 of
-    50 older tasks could not be found by the first words of their own prompt.
-    """
-    tokens = _WORD.findall(query)
-    star = "*" if prefix else ""
-    return " AND ".join(f'"{t}"{star}' for t in tokens)
 
 
 class SQLiteLedgerWriter(LedgerWriter):
@@ -315,7 +298,7 @@ class SQLiteLedgerWriter(LedgerWriter):
         params: list = []
         match = ""
         if query.strip():
-            fts_query = _fts_query(query, prefix=True)
+            fts_query = all_words_query(query, prefix=True)
             if not fts_query:
                 return []
             match = "AND rowid IN (SELECT rowid FROM ledger_fts WHERE ledger_fts MATCH ?)"
@@ -652,7 +635,7 @@ class SQLiteLedgerWriter(LedgerWriter):
         agent: str | None,
         source: LedgerSource | None,
     ) -> list[SearchResult]:
-        fts_query = _fts_query(query)
+        fts_query = all_words_query(query)
         if not fts_query:
             return []
 

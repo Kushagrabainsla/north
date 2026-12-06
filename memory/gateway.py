@@ -105,7 +105,7 @@ class LocalMemoryGateway(MemoryGateway):
         principal: MemoryPrincipal,
         query: str,
         *,
-        fact_limit: int = 15,
+        fact_limit: int = 10,
         episode_limit: int = 3,
     ) -> MemoryContext:
         facts, episodes = await asyncio.gather(

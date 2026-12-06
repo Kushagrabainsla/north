@@ -374,9 +374,16 @@ Full visibility and control over what north knows.
 
 **Facts** (`~/.north/facts.db`) - `FactStore.search()`, the path `MemoryGateway.recall()` calls for personal-fact recall (Section 5.8). Each fact is its own row with its own embedding; there is no chunking.
 
-**Similarity thresholds are relative, not absolute.** A fixed cosine floor is a property of the embedding model, not of relevance - the same 0.25 floor that worked for the old model threw away "who am I" (scored 0.096 against the fact that answered it, ranked first) when reused verbatim after the model swap. `FactStore.search()` now cuts at `max(0.30, best_for_this_query - 0.05)`: relative to the best match this particular query produced, so it travels with whatever range the current model happens to produce.
+**One search: by meaning and by words** (`utils/search.py`). Facts, task notes, tools and the ledger's search box use the same helpers. Each store keeps an SQLite FTS5 index beside its table (`context_facts_fts`, `episodes_fts`, `tool_embeddings_fts`, `ledger_fts`). Triggers keep the index in step with each insert, update and delete, and the store rebuilds it at each start. Recall ranks by meaning (cosine, with sqlite-vec) and by words (FTS5 bm25, any word of the query, stop words left out, Porter stems), and merges the two lists by reciprocal rank fusion: `score = sum of 1 / (60 + rank)`. Mem0, Graphiti and Anthropic's contextual retrieval use the same merge. An embedding misses an exact name or number ("115BAC", "PACER"); words miss a paraphrase. The ledger's search box uses all words with prefix match (`all_words_query`), as before.
 
-**Model-change safety:** `utils/vector_space.py`'s `ensure_vector_space` deletes rows on a model change, which is correct for derived caches (tool descriptions, code chunks) but would destroy facts whose source documents may be gone. Facts and episodes instead use `ensure_vector_space_reembed`, which clears only the embedding column; `FactStore.backfill_embeddings` refills it as a background task at startup (220 facts in ~1.7s). Recall degrades to recency until that finishes, rather than silently comparing vectors from two different models.
+**Facts** (`FactStore.search_with_ids`):
+- A fact enters the merge if its cosine is 0.60 or more (`_MEANING_FLOOR`), or if it holds a word of the query. A fact in neither list is not returned, so "hey" gets no facts. The floor belongs to `BAAI/bge-small-en-v1.5`: small talk scored 0.53-0.59 against one install's 291 facts, and 28 of 30 known answers scored 0.62-0.82. The earlier floor of 0.30 let 280 of 291 facts through for "hey". A new embedding model needs the floor measured again.
+- The use score (Section 5.10) is added to the cosine before the meaning list is ordered.
+- Recall returns a fixed number of facts (`fact_limit`, default 10), not a cutoff by score. The cutoff it replaces (top 3, then within 0.05 of the best) gave a median of 2 facts and lost answers at rank 4 or 5.
+- An ended fact (`valid_until` before today) is found again, with its "(true until ...)" label. Its merged score is multiplied by 0.95 (`_ENDED_FACTOR`). Near the top of both lists that is about three rank places, so a current fact that scores about the same goes first, and an ended fact that is clearly the better answer still comes back. A superseded fact is never returned. The profile still shows current facts only.
+- When the query cannot be embedded, the word ranking alone answers.
+
+**Model-change safety:** `utils/vector_space.py`'s `ensure_vector_space` deletes rows on a model change, which is correct for derived caches (tool descriptions, code chunks) but would destroy facts whose source documents may be gone. Facts and episodes instead use `ensure_vector_space_reembed`, which clears only the embedding column; `FactStore.backfill_embeddings` refills it as a background task at startup (220 facts in ~1.7s). Recall uses the words alone until that finishes, rather than silently comparing vectors from two different models.
 
 **Scope:** this section's index covers the fact store. It does not index the context documents, the Ledger or the job queue. Episodic memories (Section 5.9) have their own separate embedding store.
 
@@ -402,7 +409,11 @@ The episodic memory layer gives north a growing record of what it has actually d
 
 **What is stored:** a background consolidator (`memory/consolidator.py`) projects the ledger into `~/.north/episodic.db`, writing one summary per task of the form `Task: <prompt truncated to 200 chars>\nResult: <agent output truncated to 500 chars>` with an embedding and an outcome (`success`/`failed`/`cancelled`). It is the single writer, so failed and cancelled tasks are recorded too. Episodes older than 365 days are pruned on write; the row count is uncapped for now.
 
-**Retrieval:** before executing each agent run, `Agent._load_context()` queries the episodic store for the top-3 semantically similar past episodes (embedding cosine similarity, keyword fallback).  Any results are injected into the agent's context block as a `## Relevant past context` section containing bulleted summaries.
+**Retrieval:** before each agent run, the memory gateway asks the episodic store for 3 past episodes (`EpisodicStore.search_with_ids`). The results go into the agent's context as a `## Relevant past context` section of bulleted summaries. The store does these steps:
+1. It ranks the episodes by meaning (sqlite-vec) and by words (FTS5 over the summaries), and merges the two lists by rank (Section 5.7). Without an embedding, the word ranking alone answers.
+2. It puts the merged score on a 0..1 scale (1.0 is first in both lists) and adds a recency weight in the style of Generative Agents: `0.1 x 0.5^(age in days / 30)`. A note from today gets 0.05 more than a note from 30 days ago, about three rank places in both lists. So a newer note wins a near tie and does not beat a clearly better match. Generative Agents uses a half-life of about 6 hours for one simulated day; north's notes cover a year, so the half-life is 30 days.
+3. A note from the caller's workspace gets 2.0 more, so it comes before any other note, as before. Domain and project stay filters.
+4. It chooses the notes by maximal marginal relevance (lambda 0.7) over the note embeddings: `0.7 x score - 0.3 x (highest cosine to a note already chosen)`. Three tries at one task then do not fill all three places.
 
 ```
 ## Relevant past context
@@ -441,8 +452,8 @@ When a run completes, `Agent.run` starts `memory/memory_use.py` in the backgroun
 - The run gets a `memory_used` event. `memory/use_store.py` (`~/.north/memory_use.db`) adds one to each item's loaded count, and to its used count when it was used.
 
 `FactStore.search_with_ids` takes a `boost` function. `MemoryGateway` passes `0.1 × (rate − 0.5)`, where the rate is `(used + 1) / (loaded + 2)`.
-- The boost is added to the similarity before the relative cutoff (Section 5.7).
-- The search asks for twice as many candidates, so a used fact just past the top can move in.
+- The boost is added to the cosine before the meaning list is ordered (Section 5.7).
+- The meaning list holds up to 50 candidates, so a used fact past the top can move in.
 - A fact never loaded has a rate of 0.5 and does not move.
 
 The profile puts its core topics, the goals and the judgement rules first, because the 12,000-character cap cuts the end. Recall skips a fact that the profile already shows as a line.
@@ -1763,7 +1774,7 @@ How `judgement_rules.md`, `north_stars.md`, and `episodic.db` stay consistent ac
 Embeddings moved on-device (`BAAI/bge-small-en-v1.5`, 384-dim, see Section 5.7) so there is no external model catalog to track. If a better on-device model appears, the store needs the same `ensure_vector_space_reembed` migration path used for the model2vec swap: clear the embedding column, not the rows, and re-embed as a background task. Not yet needed, but the path exists and is exercised.
 
 **Task-Level Fact Recall Gating**
-Fact-topic gating (Section 5.8) scopes recall by the *calling agent's domain*, decided once when the agent is registered. It does not decide, per task, whether personal facts are wanted at all - `general` and any other domain absent from `_FACT_TOPICS_BY_DOMAIN` recall against the raw prompt text unconditionally, including one-word acknowledgements ("hey", "yes, go ahead") that carry no retrievable signal. A cosine-score cutoff cannot do this job: measured on a real store, an unrelated prompt and a genuine personal question score in fully overlapping ranges. A fix needs a task-intent signal upstream of the similarity search - not yet designed.
+Fact-topic gating (Section 5.8) scopes recall by the *calling agent's domain*, decided once when the agent is registered. It does not decide, per task, whether personal facts are wanted at all - `general` and any other domain absent from `_FACT_TOPICS_BY_DOMAIN` recall against the raw prompt text unconditionally. The meaning floor (Section 5.7) now gives small talk ("hey", "thanks") no facts. It cannot do the whole job: measured on a real store, an unrelated task prompt ("deploy to production") and a genuine personal question score in fully overlapping ranges, so such a prompt still gets up to 10 facts. A fix needs a task-intent signal upstream of the similarity search - not yet designed.
 
 **Error Recovery and Context Correction**
 Manual override of specific judgement rules, rollback of bad context deltas, reprocessing Ledger entries with a corrected extraction prompt. Mechanism not yet designed.  (Versioning infrastructure is the recommended first step.)

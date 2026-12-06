@@ -16,6 +16,7 @@ import importlib
 import inspect
 import json
 import re
+import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -23,8 +24,10 @@ from typing import Any
 from inference.models import EmbedRequest
 from inference.providers.local_embeddings import DEFAULT_MODEL_ID, LocalEmbeddingProvider
 from tools.base import Tool
-from tools.retrieval import bm25_rank, reciprocal_rank_fusion, tool_retrieval_profile
+from tools.retrieval import tool_retrieval_profile
+from tools.tool_index import fuse_tool_rankings
 from utils.math import cosine_similarity
+from utils.search import any_word_query, build_word_index
 
 _ROOT = Path(__file__).resolve().parents[2]
 _CASES_PATH = Path(__file__).with_name("cases.json")
@@ -147,6 +150,23 @@ async def dense_ranks(queries: list[str], documents: dict[str, str]) -> list[lis
     return rankings
 
 
+def word_rank(query: str, documents: dict[str, str]) -> list[str]:
+    """Rank the profiles that hold a word of *query* with the FTS5 word index the product uses."""
+    match = any_word_query(query)
+    if not match:
+        return []
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("CREATE TABLE profiles (name TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        build_word_index(conn, "profiles", "body")
+        conn.executemany("INSERT INTO profiles VALUES (?, ?)", documents.items())
+        rows = conn.execute(
+            "SELECT p.name FROM profiles_fts JOIN profiles p ON p.rowid = profiles_fts.rowid "
+            "WHERE profiles_fts MATCH ? ORDER BY profiles_fts.rank",
+            (match,),
+        ).fetchall()
+    return [name for (name,) in rows]
+
+
 def _adaptive_k(prompt: str) -> int:
     """Choose a wider set from observable multi-step language only."""
     multi_signal = bool(re.search(r"\b(and|then|before|after|also)\b", prompt.lower()))
@@ -244,10 +264,10 @@ async def run_benchmark(
         dense_ranks(queries, descriptions),
         dense_ranks(queries, profiles),
     )
-    bm25_profile = [bm25_rank(query, profiles) for query in queries]
+    word_profile = [word_rank(query, profiles) for query in queries]
     hybrid_profile = [
-        reciprocal_rank_fusion(dense, lexical, exact_query=case.prompt)
-        for case, dense, lexical in zip(cases, dense_profile, bm25_profile, strict=True)
+        fuse_tool_rankings(dense, lexical, case.prompt)
+        for case, dense, lexical in zip(cases, dense_profile, word_profile, strict=True)
     ]
     all_rankings = [sorted(docs) for _ in cases]
 
@@ -256,7 +276,7 @@ async def run_benchmark(
         evaluate_strategy("hybrid enriched", cases, hybrid_profile, docs, 3),
         evaluate_strategy("dense descriptions", cases, dense_description, docs, 5),
         evaluate_strategy("dense enriched", cases, dense_profile, docs, 5),
-        evaluate_strategy("BM25 enriched", cases, bm25_profile, docs, 5),
+        evaluate_strategy("words enriched", cases, word_profile, docs, 5),
         evaluate_strategy("hybrid enriched", cases, hybrid_profile, docs, 5),
         evaluate_strategy("hybrid enriched", cases, hybrid_profile, docs, 8),
         evaluate_strategy("hybrid enriched", cases, hybrid_profile, docs, 10),

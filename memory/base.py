@@ -58,7 +58,7 @@ class MemoryGateway(ABC):
         principal: MemoryPrincipal,
         query: str,
         *,
-        fact_limit: int = 15,
+        fact_limit: int = 10,
         episode_limit: int = 3,
     ) -> MemoryContext:
         """Return the memory relevant to *query* for *principal*.

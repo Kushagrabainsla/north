@@ -55,5 +55,25 @@ async def test_lexical_ranking_survives_query_embedding_failure(tmp_path) -> Non
     assert await index.search_tools("unmatched vocabulary", top_k=1) == []
 
 
+@pytest.mark.asyncio
+async def test_a_tool_named_in_the_prompt_goes_first(tmp_path) -> None:
+    index = ToolIndex(tmp_path / "tools.db", _EmbeddingStub())
+    await index.update_tools([("take_photo", "camera image capture"), ("schedule_task", "schedule a weekday reminder")])
+
+    assert (await index.search_tools("camera photo, then schedule_task", top_k=2))[0] == "schedule_task"
+
+
+@pytest.mark.asyncio
+async def test_the_word_index_follows_a_changed_profile(tmp_path) -> None:
+    embedder = _EmbeddingStub()
+    index = ToolIndex(tmp_path / "tools.db", embedder)
+    await index.update_tools([("schedule_task", "schedule a weekday reminder")])
+    await index.update_tools([("schedule_task", "set an alarm")])
+    embedder.fail_queries = True
+
+    assert await index.search_tools("weekday reminder") == []
+    assert await index.search_tools("alarm") == ["schedule_task"]
+
+
 def test_benchmarked_default_candidate_count() -> None:
     assert SEMANTIC_TOP_K == 8

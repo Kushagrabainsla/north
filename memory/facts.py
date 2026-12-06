@@ -1,8 +1,9 @@
 """Atomic fact store for personal context, backed by SQLite + per-entry embeddings.
 
 Each extracted fact is stored as one row, embedded individually, and retrieved
-by cosine similarity at agent load time. This replaces the flat-markdown "load
-everything" approach with targeted semantic retrieval (~15 facts vs. full docs).
+at agent load time by meaning and by words, merged by rank (utils/search.py).
+This replaces the flat-markdown "load everything" approach with targeted
+retrieval (up to 10 facts vs. full docs).
 
 Facts live only here. The readable profile (user.md) is a view built from them
 (memory/profile.py), and every caller reaches this store through the memory
@@ -16,16 +17,18 @@ import contextlib
 import json
 import logging
 import re
+import sqlite3
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from inference.models import DatesFn, EmbedFn
 from memory.dedup import normalize_for_dedup as _normalize_for_dedup
 from utils.db import open_db_connection
 from utils.ids import generate_id
 from utils.math import cosine_similarity
+from utils.search import any_word_query, best_first, build_word_index, reciprocal_rank_fusion
 from utils.secrets import CC_RE, SECRET_RE
 from utils.time import local_timezone, localnow
 from utils.vector_space import ensure_vector_space_reembed
@@ -94,7 +97,11 @@ _MIGRATION_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_context_facts_cat_content ON context_facts (category, content)",
 ]
 
-_MAX_FACTS_RETURNED: int = 15
+# Facts one recall returns at most. A fixed number, not a cutoff by score: the
+# cutoff it replaces (top 3, then within 0.05 of the best) gave a median of 2
+# facts and lost answers ranked 4th or 5th; the meaning floor below is what keeps
+# a prompt that is about nothing from getting facts.
+_FACT_LIMIT: int = 10
 _DEDUP_SIMILARITY_THRESHOLD: float = 0.85
 # The retroactive sweep uses a stricter bar than insert-time dedup, and the gap
 # is deliberate. On insert the store compares one new fact against recent ones
@@ -105,40 +112,29 @@ _DEDUP_SIMILARITY_THRESHOLD: float = 0.85
 # different claims that happen to share vocabulary. Every pair that is genuinely
 # one claim restated scored 0.93 or above.
 _SWEEP_DEDUP_THRESHOLD: float = 0.93
-# How a recalled fact is judged "close enough" to the query.
+# A fact enters recall by meaning only at this cosine or above; a fact that
+# shares a word with the query enters by words whatever its cosine.
 #
-# This was a single absolute floor of 0.25, and that number silently broke recall
-# when the embedding model changed underneath it. Absolute cosine values are a
-# property of the *model*, not of relevance: on the static model that shipped in
-# 1.13.0 an identity question like "who am I" scored 0.096 against the fact that
-# answered it correctly - ranked first, and thrown away by the floor. The store
-# then returned nothing, and the agent truthfully reported it knew nothing about
-# the user while holding 220 facts about them.
+# The value belongs to the embedding model (BAAI/bge-small-en-v1.5), which puts
+# any two short English texts at 0.5 or more. Against one install's 291 facts a
+# greeting or small talk ("hey", "thanks", "sounds good", "how are you") scored
+# 0.53-0.59 against its best fact, so the earlier floor of 0.30 let 280 of the
+# 291 facts through for "hey". 28 of 30 known answers to real questions scored
+# 0.62-0.82; of the two below 0.60, one shares words with its question and so
+# still enters. A new embedding model needs this measured again.
 #
-# So the test is mostly *relative*: keep what is close to the best match for this
-# query, whatever that scale happens to be. The absolute floor stays only as a
-# sanity check for a query no fact is about, at a value low enough that it cannot
-# be what decides an ordinary recall.
-_RECALL_MIN_SIMILARITY: float = 0.30
-# A fact more than this far below the query's best match is a worse answer to a
-# question already answered, not a second answer. Measured against 220 real
-# facts: 0.05 keeps recall identical to a wide margin (the right fact is still
-# retrieved for 93% of questions) while cutting a typical personal question from
-# 15 injected facts to 5, because a question with a real answer has a *peaked*
-# score distribution - a few facts stand out and the rest fall away.
-#
-# What this cannot do is decide whether to inject anything at all. On the same
-# data an unrelated prompt ("deploy to production") scores 0.678 against its best
-# fact while a real question ("what school do I go to") scores 0.534, so the two
-# populations overlap completely and no threshold separates them. Whether a task
-# wants personal context is a property of the task, not of a cosine score.
-_RECALL_RELATIVE_MARGIN: float = 0.05
-# The best few candidates always reach the model, margin or not. On held-out
-# questions the margin alone dropped a fact ranked *third* because it sat 0.053
-# below the top hit - and a fact the model never sees is one it cannot use,
-# whereas a wrong fact among three is one it can ignore. Widening the margin
-# instead would buy the same recall at twice the injected facts.
-_RECALL_ALWAYS_KEEP: int = 3
+# The floor cannot decide whether a task wants personal context: "deploy to
+# production" has 22 facts above it. That is a property of the task, not of a
+# cosine score.
+_MEANING_FLOOR: float = 0.60
+# An ended fact's merged score is multiplied by this. Near the top of both
+# rankings 5% is about three rank places (2/61 * 0.95 = 2/64), so a current fact
+# that scores about the same goes first, and an ended fact that is clearly the
+# better answer ("what was my internship stipend") still comes back.
+_ENDED_FACTOR: float = 0.95
+# Candidates each ranking gives to the merge: deep enough that a fact ranked well
+# by one list and poorly by the other still has a place to be found.
+_FUSION_POOL: int = 50
 # Retention cap: the store holds at most this many facts (oldest evicted on
 # insert), which also bounds every cosine scan and the in-memory cache.
 _MAX_FACTS_STORED: int = 5_000
@@ -164,8 +160,10 @@ _ABOUT_LABELS_SHOWN: int = 200
 # When a fact is true: calendar days (YYYY-MM-DD) in the zone set on the Settings
 # page, either one unknown. A day is not an instant, so it is stored as the day and
 # compares as text. A fact whose last day has passed is history: it stays on the
-# Facts tab, marked ended, but no longer reaches a prompt. That is decided when a
-# fact is read, so nothing has to run at midnight for it to happen.
+# Facts tab, marked ended, and leaves the profile. Recall still finds it, with
+# its "(true until ...)" label and a small demotion (_ENDED_FACTOR), so "where
+# did I intern" can be answered. That is decided when a fact is read, so nothing
+# has to run at midnight for it to happen.
 _CURRENT_SQL = f"status = '{_STATUS_ACTIVE}' AND (valid_until IS NULL OR valid_until >= ?)"
 # Facts per call when older facts are given the dates their text states.
 _DATES_BATCH = 40
@@ -282,17 +280,20 @@ def _found_in(row: Any) -> str | None:
     return None if row["confirmed"] else (row["source_path"] or "")
 
 
-class _Cached(NamedTuple):
-    """One recallable fact as the in-memory search cache holds it."""
+# The columns `_dated_text` reads.
+_TEXT_COLUMNS = "content, valid_from, valid_until, observed_at, confirmed, source_path"
 
-    id: str
-    content: str
-    embedding: list[float]
-    category: str
-    valid_from: str | None
-    valid_until: str | None
-    observed_at: str | None
-    found_in: str | None = None
+
+def _dated_text(row: Any) -> str:
+    """A fact row (with _TEXT_COLUMNS) as a model reads it: its text with when it is true and where it was found."""
+    return _with_dates(row["content"], row["valid_from"], row["valid_until"], row["observed_at"], _found_in(row))
+
+
+def _category_sql(allowed: frozenset[str] | None, column: str) -> tuple[str, list[str]]:
+    """An `AND <column> IN (...)` clause and its values; empty when every category is allowed."""
+    if allowed is None:
+        return "", []
+    return f" AND {column} IN ({','.join('?' * len(allowed))})", sorted(allowed)
 
 
 def _retention_rank_sql() -> str:
@@ -306,44 +307,12 @@ def _retention_rank_sql() -> str:
     return f"(CASE {whens} ELSE {_DEFAULT_RETENTION_RANK} END)"
 
 
-def _apply_recall_cutoff(
-    scored: list[tuple[str, str, float]], max_results: int, boosts: dict[str, float] | None = None
-) -> list[tuple[str, str]]:
-    """Keep the facts worth injecting from *scored* (id, text, score), best first, as (id, text).
-
-    *boosts* (fact id -> score) is added to each similarity before ranking and the
-    relative test: the use score of #91. Without it the ranking is similarity alone.
-
-    Past the first _RECALL_ALWAYS_KEEP, a fact survives if it is within
-    _RECALL_RELATIVE_MARGIN of the best match for this query and clears the
-    absolute sanity floor. The relative test does the real work: judging
-    relevance by absolute cosine alone ties recall to whatever numeric range the
-    current embedding model happens to produce, which is exactly how a model swap
-    silently emptied this store.
-    """
-    if not scored:
-        return []
-    boosts = boosts or {}
-    keyed = sorted(
-        ((fact_id, content, score + boosts.get(fact_id, 0.0)) for fact_id, content, score in scored),
-        key=lambda row: row[2],
-        reverse=True,
-    )
-    best = keyed[0][2]
-    cutoff = max(_RECALL_MIN_SIMILARITY, best - _RECALL_RELATIVE_MARGIN)
-    return [
-        (fact_id, content)
-        for rank, (fact_id, content, key) in enumerate(keyed[:max_results])
-        if rank < _RECALL_ALWAYS_KEEP or key >= cutoff
-    ]
-
-
 class FactStore:
     """Per-fact storage with per-entry embeddings for semantic context injection.
 
     Extractions write atomic facts here (one sentence each). Context injection
-    queries by cosine similarity instead of loading entire markdown documents.
-    Falls back to recency ordering when embedding is unavailable.
+    queries by meaning and by words instead of loading entire markdown documents.
+    When embedding is unavailable, the word ranking alone answers.
     """
 
     def __init__(
@@ -360,18 +329,15 @@ class FactStore:
         with open_db_connection(self._db_path) as conn:
             conn.executescript(_SCHEMA)
             self._run_migrations(conn)
+            with contextlib.suppress(sqlite3.OperationalError):  # no FTS5: recall by meaning alone
+                build_word_index(conn, "context_facts", "content")
         # A fact is not derived data - the document it was extracted from may be
         # long gone - so a model change clears its vector and keeps its content,
         # and `backfill_embeddings` re-embeds it. Until that runs the store still
-        # answers, from recency rather than similarity. The return value is not
+        # answers, by words rather than by meaning. The return value is not
         # kept: the backfill has to run anyway for facts written while the
         # embedder was down, and it is a no-op when there is nothing to embed.
         ensure_vector_space_reembed(self._db_path, embedding_model, (("context_facts", "embedding"),))
-        # Rebuilt lazily, invalidated on every write.
-        self._cache: list[_Cached] | None = None
-        # Serializes cache rebuilds: concurrent searches after an invalidation
-        # must not interleave loads and clobber each other's cache.
-        self._cache_lock = asyncio.Lock()
 
     def _mark_superseded_sync(self, fact_ids: list[str], replaced_by: str | None) -> int:
         if not fact_ids:
@@ -415,8 +381,6 @@ class FactStore:
                 updates.append((valid_from, valid_until, fact_id))
             await asyncio.to_thread(self._set_dates_sync, updates)
             dated += sum(1 for valid_from, valid_until, _ in updates if valid_from or valid_until)
-        if rows:
-            self.invalidate_cache()
         if dated:
             logger.info("FactStore: gave %d older fact(s) the dates their text states", dated)
         return dated
@@ -483,7 +447,6 @@ class FactStore:
             return 0
         for loser, winner in retired.items():
             await asyncio.to_thread(self._mark_superseded_sync, [loser], winner)
-        self.invalidate_cache()
         logger.info("FactStore: merged %d duplicate fact(s) left by a previous embedding space", len(retired))
         return len(retired)
 
@@ -549,14 +512,12 @@ class FactStore:
         out: dict[str, list[str]] = {}
         with open_db_connection(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT category, content, valid_from, valid_until, observed_at, confirmed, source_path "
+                f"SELECT category, {_TEXT_COLUMNS} "
                 f"FROM context_facts WHERE {_CURRENT_SQL} ORDER BY category, updated_at DESC",
                 (_today(),),
             ).fetchall()
         for r in rows:
-            out.setdefault(r["category"], []).append(
-                _with_dates(r["content"], r["valid_from"], r["valid_until"], r["observed_at"], _found_in(r))
-            )
+            out.setdefault(r["category"], []).append(_dated_text(r))
         return out
 
     async def backfill_embeddings(self, batch_size: int = 128) -> int:
@@ -586,7 +547,6 @@ class FactStore:
             )
             done += len(batch)
         if done:
-            self.invalidate_cache()
             logger.info("FactStore: re-embedded %d fact(s) into the current embedding space", done)
         return done
 
@@ -690,7 +650,6 @@ class FactStore:
         # rate-limit budget as well as rows.
         if await asyncio.to_thread(self._find_exact_sync, category, content):
             await asyncio.to_thread(self._touch_sync, category, content, dates, confirmed)
-            self.invalidate_cache()
             return False
 
         # Normalized text dedup (catches paraphrases like
@@ -698,7 +657,6 @@ class FactStore:
         matched_id = await asyncio.to_thread(self._find_normalized_sync, category, content)
         if matched_id:
             await asyncio.to_thread(self._touch_by_id_sync, matched_id, dates, confirmed)
-            self.invalidate_cache()
             return False
         new_emb: list[float] = []
         try:
@@ -732,7 +690,6 @@ class FactStore:
             dates_checked,
             confirmed=confirmed,
         )
-        self.invalidate_cache()
         return inserted
 
     async def _state_about(
@@ -785,18 +742,18 @@ class FactStore:
                 confirmed=confirmed,
             )
         retired = await asyncio.to_thread(self._keep_newest_sync, subject, about)
-        self.invalidate_cache()
         if retired:
             logger.info("FactStore: %d older fact(s) about %r replaced by %r", retired, about, content[:80])
         return inserted
 
-    async def _embedding(self, content: str) -> list[float]:
+    async def _embedding(self, text: str) -> list[float]:
+        """The embedding of *text*; [] when the embedder fails, so the fact is stored or recalled by its words."""
         try:
-            embeddings = await self._embed_fn([content])
+            embeddings = await self._embed_fn([text])
         except Exception:
-            logger.warning("FactStore: embed failed - storing fact without embedding")
+            logger.warning("FactStore: embed failed - using the words alone")
             return []
-        return embeddings[0] if embeddings else []
+        return embeddings[0] if embeddings and embeddings[0] else []
 
     def _restate_sync(
         self,
@@ -860,122 +817,106 @@ class FactStore:
     async def search(
         self,
         query: str,
-        max_results: int = _MAX_FACTS_RETURNED,
+        max_results: int = _FACT_LIMIT,
         allowed_categories: frozenset[str] | None = None,
     ) -> list[str]:
-        """Return up to max_results fact strings most semantically similar to query."""
+        """Return up to max_results fact strings for *query*, best first."""
         return [text for _, text in await self.search_with_ids(query, max_results, allowed_categories)]
 
     async def search_with_ids(
         self,
         query: str,
-        max_results: int = _MAX_FACTS_RETURNED,
+        max_results: int = _FACT_LIMIT,
         allowed_categories: frozenset[str] | None = None,
         boost: Callable[[list[str]], dict[str, float]] | None = None,
     ) -> list[tuple[str, str]]:
-        """Return up to max_results (fact id, fact text) pairs most semantically similar to query.
+        """Return up to max_results (fact id, fact text) pairs for *query*, best first.
+
+        Two rankings are merged by rank (utils/search.py): by meaning, the facts
+        at _MEANING_FLOOR cosine or above; by words, the facts that hold a word
+        of the query, ranked by bm25. A fact in neither list is not returned, so
+        a greeting gets no facts. When the query cannot be embedded, the word
+        ranking alone answers. An ended fact is returned with its "(true until
+        ...)" label and a small demotion (_ENDED_FACTOR). A superseded fact never is.
 
         The id lets a task's record say which facts it was given, so their use can
         be measured (#85). When *allowed_categories* is given, only facts in those
         categories are considered, so a caller never receives a fact it is not
-        permitted to read. Falls back to recency order when embeddings are unavailable.
+        permitted to read.
 
-        *boost* maps fact ids to a score added to their similarity (#91). It is asked
-        about twice max_results candidates, so a fact just past the similarity top
-        can move in.
+        *boost* maps fact ids to a score added to their similarity before the
+        meaning ranking is ordered (#91), so a fact tasks keep using moves up.
         """
-        try:
-            q_embs = await self._embed_fn([query])
-        except Exception:
-            return await asyncio.to_thread(self._recent_facts_sync, max_results, allowed_categories)
-        if not q_embs or not q_embs[0]:
-            return await asyncio.to_thread(self._recent_facts_sync, max_results, allowed_categories)
-        qvec = q_embs[0]
-
-        cache = await self._get_cache()
-        if not cache:
-            # No stored fact has a usable embedding (they were written while
-            # the embedder was down): cosine ranking would match nothing.
-            # Return the most recent facts so recall still answers.
-            return await asyncio.to_thread(self._recent_facts_sync, max_results, allowed_categories)
-
-        pool = max_results * 2 if boost is not None else max_results
-        # Fast path: native sqlite-vec vector search in SQL
-        scored = await asyncio.to_thread(self._search_vector_sync, qvec, pool, allowed_categories)
-        if scored is None:
-            scored = self._search_cache(qvec, cache, allowed_categories)[:pool]
-        boosts = boost([fact_id for fact_id, _, _ in scored]) if boost is not None and scored else None
-        return _apply_recall_cutoff(scored, max_results, boosts)
-
-    @staticmethod
-    def _search_cache(
-        qvec: list[float], cache: list[_Cached], allowed_categories: frozenset[str] | None
-    ) -> list[tuple[str, str, float]]:
-        """In-memory cosine ranking, best first: the path when sqlite-vec is unavailable.
-
-        The length guard is not paranoia: comparing vectors of different sizes
-        raises inside numpy, and one stray row would take down the whole recall
-        rather than being skipped as the unusable row it is.
-        """
+        if allowed_categories is not None and not allowed_categories:
+            return []
+        qvec = await self._embedding(query)
+        meaning = await asyncio.to_thread(self._meaning_ranking_sync, qvec, allowed_categories) if qvec else []
+        if boost is not None and meaning:
+            boosts = boost([fact_id for fact_id, _ in meaning])
+            meaning.sort(key=lambda row: row[1] + boosts.get(row[0], 0.0), reverse=True)
+        words = await asyncio.to_thread(self._word_ranking_sync, query, allowed_categories)
+        scores = reciprocal_rank_fusion([fact_id for fact_id, _ in meaning], words)
+        if not scores:
+            return []
+        rows = await asyncio.to_thread(self._recall_rows_sync, list(scores))
         today = _today()
-        scored = [
-            (
-                fact.id,
-                _with_dates(fact.content, fact.valid_from, fact.valid_until, fact.observed_at, fact.found_in),
-                cosine_similarity(qvec, fact.embedding),
-            )
-            for fact in cache
-            if len(fact.embedding) == len(qvec)
-            and (allowed_categories is None or fact.category in allowed_categories)
-            and (fact.valid_until is None or fact.valid_until >= today)
+        for fact_id, row in rows.items():
+            if row["valid_until"] and row["valid_until"] < today:
+                scores[fact_id] *= _ENDED_FACTOR
+        return [(fact_id, _dated_text(rows[fact_id])) for fact_id in best_first(scores) if fact_id in rows][
+            :max_results
         ]
-        scored.sort(key=lambda x: x[2], reverse=True)
-        return scored
 
-    def _search_vector_sync(
-        self,
-        qvec: list[float],
-        max_results: int,
-        allowed_categories: frozenset[str] | None,
-    ) -> list[tuple[str, str, float]] | None:
-        """Native sqlite-vec query: (id, text, similarity), best first; None if sqlite-vec is unavailable."""
+    def _meaning_ranking_sync(
+        self, qvec: list[float], allowed_categories: frozenset[str] | None
+    ) -> list[tuple[str, float]]:
+        """(id, cosine) of the facts at _MEANING_FLOOR or above, best first; [] when sqlite-vec is unavailable.
+
+        A vector of another size (a row the re-embed has not reached) is left out
+        in SQL: sqlite-vec raises on it, and one such row would empty the ranking.
+        """
+        scope, values = _category_sql(allowed_categories, "category")
+        sql = (
+            "SELECT id, similarity FROM (SELECT id, 1.0 - vec_distance_cosine(embedding, ?) AS similarity "
+            "FROM context_facts WHERE status = ? AND embedding IS NOT NULL AND embedding != '' "
+            f"AND embedding != '[]' AND vec_length(embedding) = ?{scope}) "
+            "WHERE similarity >= ? ORDER BY similarity DESC LIMIT ?"
+        )
+        params = [json.dumps(qvec), _STATUS_ACTIVE, len(qvec), *values, _MEANING_FLOOR, _FUSION_POOL]
         try:
-            qvec_json = json.dumps(qvec)
-            sql = (
-                "SELECT id, content, valid_from, valid_until, observed_at, confirmed, source_path, "
-                "(1.0 - vec_distance_cosine(embedding, ?)) AS similarity "
-                "FROM context_facts "
-                "WHERE embedding IS NOT NULL AND embedding != '' AND embedding != '[]' "
-                f"AND {_CURRENT_SQL}"
-            )
-            params: list[Any] = [qvec_json, _today()]
-            if allowed_categories is not None:
-                if not allowed_categories:
-                    return []
-                placeholders = ",".join("?" for _ in allowed_categories)
-                sql += f" AND category IN ({placeholders})"
-                params.extend(allowed_categories)
-            sql += " AND (1.0 - vec_distance_cosine(embedding, ?)) >= ? "
-            params.append(qvec_json)
-            params.append(_RECALL_MIN_SIMILARITY)
-            sql += " ORDER BY similarity DESC LIMIT ?"
-            params.append(max_results)
-            # The relative half of the cutoff needs the best score for this query,
-            # which SQL only knows once the rows are ordered - so SQL applies the
-            # absolute floor and the caller applies the margin.
-
             with open_db_connection(self._db_path) as conn:
                 rows = conn.execute(sql, params).fetchall()
-            return [
-                (
-                    r["id"],
-                    _with_dates(r["content"], r["valid_from"], r["valid_until"], r["observed_at"], _found_in(r)),
-                    r["similarity"],
-                )
-                for r in rows
-            ]
-        except Exception:
-            return None
+        except sqlite3.OperationalError:
+            logger.warning("FactStore: meaning search unavailable - recalling by words alone", exc_info=True)
+            return []
+        return [(r["id"], r["similarity"]) for r in rows]
+
+    def _word_ranking_sync(self, query: str, allowed_categories: frozenset[str] | None) -> list[str]:
+        """Ids of the facts that hold a word of *query*, best bm25 first; [] without FTS5."""
+        match = any_word_query(query)
+        if not match:
+            return []
+        scope, values = _category_sql(allowed_categories, "f.category")
+        try:
+            with open_db_connection(self._db_path) as conn:
+                rows = conn.execute(
+                    "SELECT f.id FROM context_facts_fts JOIN context_facts f ON f.rowid = context_facts_fts.rowid "
+                    f"WHERE context_facts_fts MATCH ? AND f.status = ?{scope} "
+                    "ORDER BY context_facts_fts.rank LIMIT ?",
+                    (match, _STATUS_ACTIVE, *values, _FUSION_POOL),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            logger.warning("FactStore: word search unavailable - recalling by meaning alone", exc_info=True)
+            return []
+        return [r["id"] for r in rows]
+
+    def _recall_rows_sync(self, fact_ids: list[str]) -> dict[str, Any]:
+        with open_db_connection(self._db_path) as conn:
+            rows = conn.execute(
+                f"SELECT id, {_TEXT_COLUMNS} FROM context_facts WHERE id IN ({','.join('?' * len(fact_ids))})",  # noqa: S608
+                fact_ids,
+            ).fetchall()
+        return {r["id"]: r for r in rows}
 
     async def count(self, category: str | None = None) -> int:
         """Total facts, or only those in *category* when given."""
@@ -1042,8 +983,6 @@ class FactStore:
             params += [_valid_day(dates[0]), _valid_day(dates[1])]
         with open_db_connection(self._db_path) as conn:
             result = conn.execute(f"UPDATE context_facts SET {', '.join(sets)} WHERE id=?", (*params, fact_id))  # noqa: S608
-        if result.rowcount:
-            self.invalidate_cache()
         return result.rowcount > 0
 
     async def matching(self, what: str) -> list[dict]:
@@ -1061,10 +1000,7 @@ class FactStore:
 
     async def forget(self, fact_ids: Iterable[str]) -> list[str]:
         """Delete these facts and the earlier values of what they are about. Returns what was deleted."""
-        deleted = await asyncio.to_thread(self._forget_sync, list(fact_ids))
-        if deleted:
-            self.invalidate_cache()
-        return deleted
+        return await asyncio.to_thread(self._forget_sync, list(fact_ids))
 
     def _forget_sync(self, fact_ids: list[str]) -> list[str]:
         if not fact_ids:
@@ -1085,33 +1021,11 @@ class FactStore:
         return [r["content"] for r in rows]
 
     async def delete_fact(self, fact_id: str) -> bool:
-        deleted = await asyncio.to_thread(self._delete_fact_sync, fact_id)
-        if deleted:
-            self.invalidate_cache()
-        return deleted
+        return await asyncio.to_thread(self._delete_fact_sync, fact_id)
 
     def _delete_fact_sync(self, fact_id: str) -> bool:
         with open_db_connection(self._db_path) as conn:
             return conn.execute("DELETE FROM context_facts WHERE id=?", (fact_id,)).rowcount > 0
-
-    def invalidate_cache(self) -> None:
-        self._cache = None
-
-    async def _get_cache(self) -> list[_Cached]:
-        """Return the embedding cache, rebuilding it at most once concurrently.
-
-        The lock prevents the rebuild race: two coroutines that both observe an
-        invalidated cache would otherwise interleave loads and swap in stale or
-        duplicated data. The rebuild is built into a local list and swapped in
-        atomically (single assignment) once complete.
-        """
-        cache = self._cache
-        if cache is not None:
-            return cache
-        async with self._cache_lock:
-            if self._cache is None:
-                self._cache = await asyncio.to_thread(self._load_all_sync)
-            return self._cache
 
     def _find_exact_sync(self, category: str, content: str) -> bool:
         """True if an identical current fact exists in *category*.
@@ -1291,53 +1205,6 @@ class FactStore:
                 (_MAX_FACTS_STORED,),
             )
             return True, fact_id
-
-    def _load_all_sync(self) -> list[_Cached]:
-        """Every active fact with a usable vector. Ended ones are filtered at search time, by the day."""
-        with open_db_connection(self._db_path) as conn:
-            rows = conn.execute(
-                "SELECT id, content, embedding, category, valid_from, valid_until, observed_at, confirmed, source_path "
-                "FROM context_facts WHERE status = ?",
-                (_STATUS_ACTIVE,),
-            ).fetchall()
-        cached: list[_Cached] = []
-        for r in rows:
-            try:
-                emb = json.loads(r["embedding"]) if r["embedding"] else []
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if emb:
-                cached.append(
-                    _Cached(
-                        r["id"],
-                        r["content"],
-                        emb,
-                        r["category"],
-                        r["valid_from"],
-                        r["valid_until"],
-                        r["observed_at"],
-                        _found_in(r),
-                    )
-                )
-        return cached
-
-    def _recent_facts_sync(self, limit: int, allowed_categories: frozenset[str] | None = None) -> list[tuple[str, str]]:
-        if allowed_categories is not None and not allowed_categories:
-            return []
-        sql = (
-            "SELECT id, content, valid_from, valid_until, observed_at, confirmed, source_path "
-            f"FROM context_facts WHERE {_CURRENT_SQL}"
-        )
-        params: list[Any] = [_today()]
-        if allowed_categories is not None:
-            sql += f" AND category IN ({','.join('?' * len(allowed_categories))})"
-            params += allowed_categories
-        with open_db_connection(self._db_path) as conn:
-            rows = conn.execute(f"{sql} ORDER BY updated_at DESC LIMIT ?", (*params, limit)).fetchall()
-        return [
-            (r["id"], _with_dates(r["content"], r["valid_from"], r["valid_until"], r["observed_at"], _found_in(r)))
-            for r in rows
-        ]
 
     def _count_sync(self, category: str | None = None) -> int:
         with open_db_connection(self._db_path) as conn:

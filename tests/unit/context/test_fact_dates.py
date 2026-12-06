@@ -1,9 +1,10 @@
-"""A fact knows when it is true, and one whose last day has passed stops reaching prompts.
+"""A fact knows when it is true, and one whose last day has passed is shown as past.
 
 North read an internship offer in September and kept "the internship is full-time"
 as a bare present-tense sentence two months after it ended. Dates fix that: recall
-says when each fact holds, an ended fact drops out, and a newer fact in any topic
-can retire an older one.
+says when each fact holds, an ended fact leaves the profile and comes back from
+recall only with its dates and below a current fact that matches as well, and a
+newer fact in any topic can retire an older one.
 """
 
 from __future__ import annotations
@@ -46,26 +47,45 @@ def test_recall_says_when_a_fact_is_true() -> None:
     assert _with_dates("Likes tea", None, None, None) == "Likes tea"
 
 
-async def test_an_ended_fact_is_not_recalled_and_a_current_one_carries_its_dates(db_path: Path) -> None:
+@pytest.mark.parametrize("ended_first", [True, False])
+async def test_an_ended_fact_is_recalled_with_its_dates_below_a_current_one_that_scores_the_same(
+    db_path: Path, ended_first: bool
+) -> None:
     store = FactStore(db_path=db_path, embed_fn=_embedder(default=[1.0, 0.0]))
-    await store.add_fact("User interns at LinkedIn", category="jobs", valid_from="2026-05-26", valid_until=PAST)
-    await store.add_fact("User studies at SJSU", category="education", valid_until=FUTURE)
+    ended = ("User interns at LinkedIn", "jobs", "2026-05-26", PAST)
+    current = ("User studies at SJSU", "education", None, FUTURE)
+    for content, category, start, end in (ended, current) if ended_first else (current, ended):
+        await store.add_fact(content, category=category, valid_from=start, valid_until=end)
 
-    recalled = await store.search("where does the user work or study")
+    # Same cosine, no shared word: only the demotion tells them apart, whichever was stored first.
+    recalled = await store.search("q")
 
-    assert recalled == ["User studies at SJSU (true until Dec 31, 2099)"]
+    assert recalled == [
+        "User studies at SJSU (true until Dec 31, 2099)",
+        "User interns at LinkedIn (true from May 26, 2026 until Jan 1, 2020)",
+    ]
 
 
-async def test_an_ended_fact_leaves_the_recency_fallback_and_the_profile(db_path: Path) -> None:
-    store = FactStore(db_path=db_path, embed_fn=_embedder(default=[]))  # no vectors: recall falls back to recency
+async def test_an_ended_fact_that_is_clearly_the_better_answer_comes_first(db_path: Path) -> None:
+    vectors = {"what was my internship stipend": _NEW, "User's internship stipend was $9,000": _NEW}
+    store = FactStore(db_path=db_path, embed_fn=_embedder(vectors, default=_RELATED))
+    await store.add_fact("User's internship stipend was $9,000", category="jobs", valid_until=PAST)
+    await store.add_fact("User prefers tea", category="preferences")
+
+    recalled = await store.search("what was my internship stipend")
+
+    assert [fact.split(" (")[0] for fact in recalled] == ["User's internship stipend was $9,000", "User prefers tea"]
+
+
+async def test_an_ended_fact_leaves_the_profile_and_is_found_by_its_words(db_path: Path) -> None:
+    store = FactStore(db_path=db_path, embed_fn=_embedder(default=[]))  # no vectors: recall by words alone
     await store.add_fact("User interns at LinkedIn", category="jobs", valid_until=PAST)
     await store.add_fact("User prefers tea", category="preferences")
 
-    recalled = await store.search("anything")
     profile = await store.render_profile()
 
-    assert [fact.split(" (")[0] for fact in recalled] == ["User prefers tea"]
     assert "LinkedIn" not in profile and "User prefers tea" in profile
+    assert await store.search("linkedin") == ["User interns at LinkedIn (true until Jan 1, 2020)"]
 
 
 async def test_the_facts_tab_still_lists_an_ended_fact_marked_ended(db_path: Path) -> None:

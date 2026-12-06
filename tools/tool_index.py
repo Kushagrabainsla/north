@@ -1,7 +1,8 @@
 """SQLite-backed hybrid index for enriched tool retrieval profiles.
 
-Dense similarity and lexical BM25 rankings are fused at query time. This keeps
-semantic matches while recovering exact operational terms that embeddings miss.
+Dense similarity and an FTS5 word ranking are fused by rank at query time
+(utils/search.py, the search facts and notes use too). This keeps semantic
+matches while recovering exact operational terms that embeddings miss.
 Callers fall back to full injection only when neither ranking is available.
 """
 
@@ -11,12 +12,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
+import sqlite3
 from pathlib import Path
 
 from inference.models import EmbedFn
-from tools.retrieval import bm25_rank, reciprocal_rank_fusion
 from utils.db import open_db_connection
 from utils.math import cosine_similarity
+from utils.search import any_word_query, best_first, build_word_index, reciprocal_rank_fusion
 from utils.vector_space import ensure_vector_space
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,17 @@ CREATE TABLE IF NOT EXISTS tool_embeddings (
 """
 
 SEMANTIC_TOP_K: int = 8  # benchmarked default: leanest high-recall candidate set
+# A tool the prompt names outright ("use read_file") goes first: no ranking should overrule an explicit choice.
+_NAMED_BOOST: float = 1.0
+_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]+")
+
+
+def fuse_tool_rankings(dense: list[str], lexical: list[str], query: str) -> list[str]:
+    """Merge the dense and word rankings by rank, with any tool *query* names outright first."""
+    scores = reciprocal_rank_fusion(dense, lexical)
+    for name in set(_IDENTIFIER.findall(query.lower())) & set(scores):
+        scores[name] += _NAMED_BOOST
+    return best_first(scores)
 
 
 class ToolIndex:
@@ -48,6 +62,8 @@ class ToolIndex:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(_SCHEMA)
+            with contextlib.suppress(sqlite3.OperationalError):  # no FTS5: dense ranking alone
+                build_word_index(conn, "tool_embeddings", "description")
         # A change of embedding model invalidates every stored vector; the tool
         # descriptions they were built from are re-read at every startup.
         ensure_vector_space(self._db_path, embedding_model, ("tool_embeddings",))
@@ -105,7 +121,7 @@ class ToolIndex:
         return len(rows)
 
     async def search_tools(self, query: str, top_k: int = SEMANTIC_TOP_K) -> list[str]:
-        """Return up to top_k names from fused dense and BM25 rankings.
+        """Return up to top_k names from fused dense and word rankings.
 
         A lexical-only result survives embedding outages. Returns [] when the
         stored index cannot match at all, so callers expose the full catalog.
@@ -118,8 +134,7 @@ class ToolIndex:
                     parsed.append((name, profile, json.loads(emb_json)))
             self._cache = parsed
 
-        profiles = {name: profile for name, profile, _ in self._cache}
-        lexical = bm25_rank(query, profiles)
+        lexical = await asyncio.to_thread(self._word_ranking_sync, query)
         dense: list[str] = []
         try:
             q_embs = await self._embed_fn([query])
@@ -131,8 +146,7 @@ class ToolIndex:
         except Exception:
             logger.debug("ToolIndex: dense query failed; using lexical ranking", exc_info=True)
 
-        fused = reciprocal_rank_fusion(dense, lexical, exact_query=query)
-        return fused[:top_k]
+        return fuse_tool_rankings(dense, lexical, query)[:top_k]
 
     def invalidate_cache(self) -> None:
         self._cache = None
@@ -181,6 +195,23 @@ class ToolIndex:
     def _delete_sync(self, name: str) -> None:
         with open_db_connection(self._db_path) as conn:
             conn.execute("DELETE FROM tool_embeddings WHERE name = ?", (name,))
+
+    def _word_ranking_sync(self, query: str) -> list[str]:
+        """Tool names whose profile holds a word of *query*, best bm25 first; [] without FTS5."""
+        match = any_word_query(query)
+        if not match:
+            return []
+        try:
+            with open_db_connection(self._db_path) as conn:
+                rows = conn.execute(
+                    "SELECT t.name FROM tool_embeddings_fts "
+                    "JOIN tool_embeddings t ON t.rowid = tool_embeddings_fts.rowid "
+                    "WHERE tool_embeddings_fts MATCH ? ORDER BY tool_embeddings_fts.rank",
+                    (match,),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [r["name"] for r in rows]
 
     def _load_all_sync(self) -> list[tuple[str, str, str]]:
         with open_db_connection(self._db_path) as conn:

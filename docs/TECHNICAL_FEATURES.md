@@ -225,7 +225,7 @@ CREATE TABLE episodes (
 )
 ```
 
-**Retrieval:** cosine similarity (numpy) over the stored vectors, filtered to the requesting agent's permitted domains; keyword fallback when embeddings are unavailable. Episodes are pruned on write by age only: rows older than 365 days are deleted. The row count is uncapped for now, so a full year of task history is retained and searched.
+**Retrieval:** meaning (cosine with sqlite-vec) and words (FTS5) merged by reciprocal rank fusion, filtered to the requesting agent's permitted domains, with a small recency weight and maximal marginal relevance (docs/ARCHITECTURE.md Section 5.9); the words alone when embeddings are unavailable. Episodes are pruned on write by age only: rows older than 365 days are deleted. The row count is uncapped for now, so a full year of task history is retained and searched.
 
 ---
 
