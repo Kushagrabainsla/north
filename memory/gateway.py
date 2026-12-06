@@ -128,13 +128,32 @@ class LocalMemoryGateway(MemoryGateway):
             # counts, so a fact from another topic still comes through.
             shown = "\n".join(documents)
             facts = [(fid, text) for fid, text in facts if f"- {text}" not in shown]
+        facts_kept, notes_kept = await self._kept(principal)
         return MemoryContext(
             facts=[text for _, text in facts],
             episodes=[text for _, text in episodes],
             documents=documents,
             fact_ids=[fid for fid, _ in facts],
             episode_ids=[eid for eid, _ in episodes],
+            facts_kept=facts_kept,
+            notes_kept=notes_kept,
         )
+
+    async def _kept(self, principal: MemoryPrincipal) -> tuple[int, int]:
+        """How many facts and notes this principal could find with search_memory; (0, 0) on any error."""
+        try:
+            facts = (
+                0 if self._fact_store is None else await self._fact_store.count_findable(principal.allowed_fact_topics)
+            )
+            notes = (
+                0
+                if self._episodic_store is None or not principal.allowed_domains
+                else await self._episodic_store.count(principal.allowed_domains)
+            )
+        except Exception:
+            logger.warning("MemoryGateway: counting memory failed", exc_info=True)
+            return 0, 0
+        return facts, notes
 
     async def search(
         self,

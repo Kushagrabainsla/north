@@ -922,6 +922,20 @@ class FactStore:
         """Total facts, or only those in *category* when given."""
         return await asyncio.to_thread(self._count_sync, category)
 
+    async def count_findable(self, allowed_categories: frozenset[str] | None = None) -> int:
+        """How many facts a search can find: the active ones, in *allowed_categories* when given."""
+        return await asyncio.to_thread(self._count_findable_sync, allowed_categories)
+
+    def _count_findable_sync(self, allowed_categories: frozenset[str] | None) -> int:
+        sql, params = "SELECT COUNT(*) FROM context_facts WHERE status = ?", [_STATUS_ACTIVE]
+        if allowed_categories is not None:
+            if not allowed_categories:
+                return 0
+            sql += f" AND category IN ({','.join('?' for _ in allowed_categories)})"
+            params.extend(sorted(allowed_categories))
+        with open_db_connection(self._db_path) as conn:
+            return conn.execute(sql, params).fetchone()[0]
+
     async def count_in_categories(self, categories: Iterable[str]) -> int:
         """How many facts sit in any of *categories*.
 
