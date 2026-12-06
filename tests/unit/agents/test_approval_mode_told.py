@@ -16,7 +16,7 @@ import pytest
 
 from agents.models import AgentConfig, AgentDependencies, AgentPayload
 from config.approval_mode import ApprovalMode
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter
 from tools.confidence import ConfidenceTracker
 from tools.registry import ToolRegistry
@@ -28,7 +28,7 @@ def _message(tmp_path: Path, mode: ApprovalMode | None) -> str:
     config = AgentConfig.from_yaml(AGENTS_DIR / "north" / "config.yaml")
     cls = getattr(importlib.import_module("agents.north.agent"), config.resolved_class_name)
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MockInferenceRouter(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

@@ -25,7 +25,7 @@ import yaml
 
 from inference.base import InferenceRouter
 from inference.models import CompletionRequest
-from memory.episodic import EpisodicStore
+from memory.base import MemoryGateway
 from skills.models import SKILL_FILENAME, SkillSource
 from skills.registry import SkillRegistry, rejection_reason
 from skills.selector import SkillSelector
@@ -50,13 +50,13 @@ class SkillDistiller:
 
     def __init__(
         self,
-        episodic_store: EpisodicStore,
+        memory: MemoryGateway,
         inference_router: InferenceRouter,
         skill_registry: SkillRegistry,
         skill_selector: SkillSelector,
         learned_dir: Path,
     ) -> None:
-        self._episodic_store = episodic_store
+        self._memory = memory
         self._inference_router = inference_router
         self._registry = skill_registry
         self._selector = skill_selector
@@ -71,7 +71,7 @@ class SkillDistiller:
     async def _distill_pass(self) -> int:
         if self._learned_skill_count() >= MAX_LEARNED_SKILLS:
             return 0
-        episodes = await self._episodic_store.list_successful(_ENGINEERING_DOMAINS)
+        episodes = await self._memory.successful_notes(_ENGINEERING_DOMAINS)
         clusters = _cluster_by_similarity(episodes)
         already_distilled = self._distilled_task_ids()
 

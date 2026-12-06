@@ -21,7 +21,7 @@ import memory.extraction as extraction
 from flows.store import FlowRunStore
 from ledger import SQLiteLedgerWriter
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
-from memory import FileContextStore
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.extraction import ExtractionPipeline, learning_status
 from utils.ids import generate_id
 from utils.time import utcnow
@@ -84,7 +84,9 @@ def model() -> _Model:
 
 @pytest.fixture
 def pipeline(tmp_path: Path, log: _Log, model: _Model) -> ExtractionPipeline:
-    return ExtractionPipeline(log.ledger, FileContextStore(tmp_path / "context"), model, tmp_path)
+    return ExtractionPipeline(
+        log.ledger, LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db")), model, tmp_path
+    )
 
 
 @pytest.mark.asyncio
@@ -162,7 +164,11 @@ async def test_an_answer_in_a_flow_is_learned_when_its_run_ends(tmp_path, log, m
     runs.create(run_id="run1", flow_name="outreach", task_id="task_flow")
     runs.create(run_id="run2", flow_name="outreach", task_id="task_cancelled")
     pipeline = ExtractionPipeline(
-        log.ledger, FileContextStore(tmp_path / "context"), model, tmp_path, flow_ending=runs.ending_of
+        log.ledger,
+        LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db")),
+        model,
+        tmp_path,
+        flow_ending=runs.ending_of,
     )
     await log.say("task_flow", "I never message recruiters", source=LedgerSource.CLARIFICATION)
     await log.say("task_cancelled", "I always accept every offer", source=LedgerSource.CLARIFICATION)

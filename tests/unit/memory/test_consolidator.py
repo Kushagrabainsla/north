@@ -5,8 +5,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.consolidator import EpisodeConsolidator
 from memory.episodic import EpisodicStore
+
+
+def _memory(store: EpisodicStore, tmp_path: Path) -> LocalMemoryGateway:
+    """The door the consolidator writes notes through."""
+    return LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db"), episodic_store=store)
 
 
 def _entry(
@@ -87,7 +93,7 @@ async def test_late_approval_rebuilds_existing_task_episode(tmp_path: Path) -> N
         ]
     )
     store = EpisodicStore(tmp_path / "episodic.db")
-    consolidator = EpisodeConsolidator(ledger, store, _FailingInference(), tmp_path)
+    consolidator = EpisodeConsolidator(ledger, _memory(store, tmp_path), _FailingInference(), tmp_path)
 
     assert await consolidator.run_once() == 1
     ledger.entries.append(
@@ -183,7 +189,7 @@ async def test_a_test_run_in_a_temp_folder_is_not_kept_as_an_episode(tmp_path: P
     )
     store = EpisodicStore(tmp_path / "episodic.db")
 
-    await EpisodeConsolidator(_FakeLedger(rows), store, _Answering(), tmp_path).run_once()
+    await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path).run_once()
 
     assert await store.recent() == []
 
@@ -199,7 +205,7 @@ async def test_a_task_that_failed_for_want_of_a_model_is_not_a_lesson(tmp_path: 
     )
     store = EpisodicStore(tmp_path / "episodic.db")
 
-    await EpisodeConsolidator(_FakeLedger(rows), store, _Answering(), tmp_path).run_once()
+    await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _Answering(), tmp_path).run_once()
 
     assert await store.recent() == []
 
@@ -215,7 +221,7 @@ async def test_a_real_failure_is_kept_and_the_note_is_asked_for_its_lesson(tmp_p
     store = EpisodicStore(tmp_path / "episodic.db")
     model = _Answering()
 
-    await EpisodeConsolidator(_FakeLedger(rows), store, model, tmp_path).run_once()
+    await EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), model, tmp_path).run_once()
 
     assert [episode["outcome"] for episode in await store.recent()] == ["failed"]
     asked = model.prompts[0]
@@ -229,7 +235,9 @@ async def test_a_note_has_its_four_lines_and_a_reply_without_them_is_not_one(tmp
     store = EpisodicStore(tmp_path / "episodic.db")
     model = _Answering()
 
-    await EpisodeConsolidator(_FakeLedger(_task("t-brief", "Compile a briefing")), store, model, tmp_path).run_once()
+    await EpisodeConsolidator(
+        _FakeLedger(_task("t-brief", "Compile a briefing")), _memory(store, tmp_path), model, tmp_path
+    ).run_once()
 
     [note] = await store.recent()
     assert note["summary"] == "Asked: a briefing\nDid: read the feeds\nResult: saved it\nNext time: nothing new"
@@ -240,7 +248,7 @@ async def test_a_note_has_its_four_lines_and_a_reply_without_them_is_not_one(tmp
 async def test_with_the_model_away_the_note_waits_instead_of_saving_a_cut_off(tmp_path: Path) -> None:
     rows = _task("t-brief", "Compile today's research briefing")
     store = EpisodicStore(tmp_path / "episodic.db")
-    consolidator = EpisodeConsolidator(_FakeLedger(rows), store, _ModelAway(), tmp_path)
+    consolidator = EpisodeConsolidator(_FakeLedger(rows), _memory(store, tmp_path), _ModelAway(), tmp_path)
 
     assert await consolidator.run_once() == 0
     assert await store.recent() == []

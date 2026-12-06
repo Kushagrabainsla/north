@@ -10,7 +10,6 @@ from fastapi import Query, Request
 from config.security import server_proof
 from jobs.scheduler import broken_schedules
 from ledger.base import LedgerFilters
-from memory.models import ContextDocument
 from orchestrator.api.deps import health_router
 from orchestrator.api_context import current_services, services_of
 
@@ -43,7 +42,7 @@ async def health_check(request: Request = None) -> dict:  # noqa: RUF013 - calla
 
     await probe("orchestrator", services.orchestrator, lambda: services.orchestrator.list_active_tasks())
     await probe("ledger", services.ledger, lambda: services.ledger.query(LedgerFilters(limit=1)))
-    await probe("memory", services.context_store, lambda: services.context_store.read(ContextDocument.SOUL))
+    await probe("memory", services.memory, lambda: services.memory.check())
     await probe("scheduler", services.job_processor, lambda: services.job_processor.list_jobs(limit=1))
 
     checks["event_stream"] = (

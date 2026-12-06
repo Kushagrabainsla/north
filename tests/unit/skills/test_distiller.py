@@ -10,11 +10,11 @@ from skills.registry import SkillRegistry
 from skills.selector import SkillSelector
 
 
-class _FakeEpisodicStore:
+class _FakeMemory:
     def __init__(self, episodes: list[tuple[str, str, list[float] | None]]) -> None:
         self._episodes = episodes
 
-    async def list_successful(self, domains):
+    async def successful_notes(self, domains):
         return self._episodes
 
 
@@ -34,7 +34,7 @@ def _make_distiller(tmp_path: Path, episodes, distilled_json: str):
     registry = SkillRegistry(builtin_dir=builtin, learned_dir=learned)
     selector = SkillSelector(registry, embed_fn=None)
     distiller = SkillDistiller(
-        episodic_store=_FakeEpisodicStore(episodes),
+        memory=_FakeMemory(episodes),
         inference_router=_FakeInference(distilled_json),
         skill_registry=registry,
         skill_selector=selector,

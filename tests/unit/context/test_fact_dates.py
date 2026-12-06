@@ -113,9 +113,9 @@ async def test_older_facts_get_the_dates_their_text_states_once(db_path: Path) -
 
     store = FactStore(db_path=db_path, embed_fn=_embedder(default=[]), dates_fn=dates)
     # Written the way reading your files writes them: without considering dates.
-    await store.add_fact_with_provenance("The internship runs May 26 through August 14, 2026", category="schedule")
-    await store.add_fact_with_provenance("User prefers tea", category="preferences")
-    await store.add_fact_with_provenance("A range read backwards", category="other")
+    await store.add_fact("The internship runs May 26 through August 14, 2026", category="schedule", dates_checked=False)
+    await store.add_fact("User prefers tea", category="preferences", dates_checked=False)
+    await store.add_fact("A range read backwards", category="other", dates_checked=False)
     await store.add_fact("User likes trains")  # extraction already considered its dates
 
     assert await store.date_facts() == 1
@@ -132,7 +132,7 @@ async def test_a_failed_dating_call_leaves_the_facts_for_next_time(db_path: Path
         raise RuntimeError("model unavailable")
 
     store = FactStore(db_path=db_path, embed_fn=_embedder(default=[]), dates_fn=failing)
-    await store.add_fact_with_provenance("The internship runs May 26 through August 14, 2026", category="schedule")
+    await store.add_fact("The internship runs May 26 through August 14, 2026", category="schedule", dates_checked=False)
 
     assert await store.date_facts() == 0
     assert store._undated_sync()  # still waiting to be dated
@@ -182,7 +182,7 @@ async def test_facts_from_one_document_are_dated_together(db_path: Path, monkeyp
         ("offer b", "offer.pdf"),
         ("resume b", "resume.pdf"),
     ]:
-        await store.add_fact_with_provenance(content, category="jobs", source_path=source)
+        await store.add_fact(content, category="jobs", source_path=source, dates_checked=False)
 
     await store.date_facts()
 

@@ -201,27 +201,7 @@ async with self._client.stream("POST", "/chat/completions", json=body) as resp:
 
 ## 8. Semantic Context Search with Cosine Similarity
 
-**What:** `memory/embeddings.py:EmbeddingIndex` stores paragraph-level embedding vectors for the context documents. `FileContextStore.search()` uses cosine similarity to retrieve the top-k relevant paragraphs.
-
-**Architecture:**
-
-```
-write()/append() call
-  → spawn(re-index updated document, name="reindex")
-      → chunk document into paragraphs
-      → InferenceRouter.embed(paragraphs) in one batch call
-      → INSERT INTO embeddings.db (doc, chunk_idx, text, vector)
-
-search(query)
-  → embed(query)  [1 API call]
-  → SELECT all vectors FROM embeddings.db
-  → cosine_similarity(query_vec, each stored vec) via numpy
-  → return top-k paragraphs with [Source Document] labels
-```
-
-**Fallback:** if `EmbeddingIndex` is absent or the embed call fails, `search()` falls back to paragraph-level keyword overlap scoring (already implemented). Callers always get a result regardless of embedding availability.
-
-**Embedding model:** `openai/text-embedding-3-small` via OpenRouter - same API key as inference, no extra dependency.
+**Removed.** `memory/embeddings.py:EmbeddingIndex` kept paragraph embeddings of the context documents in `embeddings.db`, for `FileContextStore.search()`. Nothing called the search, so the index, the file store and the search were deleted. Personal-fact recall uses the atomic `FactStore` search through the memory gateway (docs/ARCHITECTURE.md Section 5.7).
 
 ---
 

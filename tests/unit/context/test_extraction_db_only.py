@@ -9,8 +9,9 @@ import pytest
 
 import memory.extraction as extraction
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
-from memory import ContextDocument, FileContextStore
+from memory import ContextDocument, SQLiteContextStore
 from memory.extraction import ExtractionPipeline
+from memory.gateway import LocalMemoryGateway
 from utils.time import local_timezone, utcnow
 
 
@@ -20,9 +21,9 @@ def _setup(tmp_path: Path, reply: str):
     facts = AsyncMock()
     facts.add_fact.return_value = True
     facts.render_profile.return_value = ""
-    documents = FileContextStore(tmp_path / "context")
+    documents = SQLiteContextStore(tmp_path / "memory.db")
     ledger = AsyncMock()
-    pipeline = ExtractionPipeline(ledger, documents, inference, tmp_path, fact_store=facts)
+    pipeline = ExtractionPipeline(ledger, LocalMemoryGateway(documents, facts), inference, tmp_path)
     entry = LedgerEntry(
         id="entry-1",
         timestamp=utcnow(),

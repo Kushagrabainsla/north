@@ -4,8 +4,9 @@ Each extracted fact is stored as one row, embedded individually, and retrieved
 by cosine similarity at agent load time. This replaces the flat-markdown "load
 everything" approach with targeted semantic retrieval (~15 facts vs. full docs).
 
-The markdown files in FileContextStore remain as a human-readable mirror - facts
-are written to both, so the web UI and existing backup/trim logic stay intact.
+Facts live only here. The readable profile (user.md) is a view built from them
+(memory/profile.py), and every caller reaches this store through the memory
+gateway, which refreshes that view after each write.
 """
 
 from __future__ import annotations
@@ -611,51 +612,6 @@ class FactStore:
         self,
         content: str,
         category: str = "user",
-        *,
-        valid_from: str | None = None,
-        valid_until: str | None = None,
-        about: str | None = None,
-        said_at: datetime | None = None,
-    ) -> bool:
-        """Embed and persist one fact. Returns True when a new row was inserted.
-
-        *about* names what the fact is about ("penicillin allergy"). The newest
-        fact said about it, by *said_at* (now when not given), is its one
-        current value; the others are kept, superseded. See `_state_about`.
-
-        Dedup is two-layered and lives entirely in the store (bootstrap and the
-        normal pipeline share this exact path):
-
-        1. Exact match — deterministic, needs no embeddings. If an identical
-           fact already exists in the same category, its ``updated_at`` is
-           refreshed (recency bump) and False is returned. This is the defense
-           that keeps identical facts from flooding the store even while the
-           embedding provider is rate-limited or down (e.g. 429s).
-        2. Cosine similarity — semantic. When an embedding was produced and a
-           recent fact in the same category scores >= _DEDUP_SIMILARITY_THRESHOLD,
-           the existing row is updated in-place rather than a duplicate being
-           inserted (catches paraphrases the exact check misses).
-
-        *valid_from* and *valid_until* are the days the fact is true between, when
-        its source said. A caller passing them has considered dates, so the
-        one-time pass that dates older facts skips this one.
-
-        Silently skips empty content.
-        """
-        return await self.add_fact_with_provenance(
-            content,
-            category,
-            valid_from=valid_from,
-            valid_until=valid_until,
-            dates_checked=True,
-            about=about,
-            said_at=said_at,
-        )
-
-    async def add_fact_with_provenance(
-        self,
-        content: str,
-        category: str = "user",
         subject: str = "user",
         confidence: float = 0.8,
         status: str = "active",
@@ -665,16 +621,41 @@ class FactStore:
         evidence: str | None = None,
         valid_from: str | None = None,
         valid_until: str | None = None,
-        dates_checked: bool = False,
+        dates_checked: bool = True,
         about: str | None = None,
         said_at: datetime | None = None,
         confirmed: bool = True,
     ) -> bool:
-        """Embed and persist one fact with full provenance. Returns True when a new row was inserted.
+        """Embed and persist one fact, with where it came from. Returns True when a new row was inserted.
 
-        This is the extended version used by bootstrap and other provenance-aware writers.
-        *confirmed* is False for a fact north found itself and the user has not stated; a
-        later confirmed statement of the same fact confirms it.
+        *about* names what the fact is about ("penicillin allergy"). The newest
+        fact said about it, by *said_at* (now when not given), is its one
+        current value; the others are kept, superseded. See `_state_about`.
+
+        Dedup is two-layered and lives entirely in the store (bootstrap and the
+        normal pipeline share this exact path):
+
+        1. Exact match - deterministic, needs no embeddings. If an identical
+           fact already exists in the same category, its ``updated_at`` is
+           refreshed (recency bump) and False is returned. This is the defense
+           that keeps identical facts from flooding the store even while the
+           embedding provider is rate-limited or down (e.g. 429s).
+        2. Cosine similarity - semantic. When an embedding was produced and a
+           recent fact in the same category scores >= _DEDUP_SIMILARITY_THRESHOLD,
+           the existing row is updated in-place rather than a duplicate being
+           inserted (catches paraphrases the exact check misses).
+
+        *valid_from* and *valid_until* are the days the fact is true between, when
+        its source said. *dates_checked* says the caller has considered dates, so
+        the one-time pass that dates older facts skips this one; a writer that
+        did not (bootstrap, the remember tool) passes False.
+
+        *subject*, *confidence*, *source_path*, *source_hash*, *source_mtime* and
+        *evidence* are provenance. *confirmed* is False for a fact north found
+        itself and the user has not stated; a later confirmed statement of the
+        same fact confirms it.
+
+        Silently skips empty content.
         """
         content = content.strip()
         if not content:

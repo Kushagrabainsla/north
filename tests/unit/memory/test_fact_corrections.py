@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
-from memory import FileContextStore
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.extraction import ExtractionPipeline
 from memory.facts import FactStore
 
@@ -175,7 +175,7 @@ async def test_extraction_files_the_correction_under_the_label_it_corrects(tmp_p
         ]
     )
     pipeline = ExtractionPipeline(
-        AsyncMock(), FileContextStore(tmp_path / "context"), model, tmp_path, fact_store=store
+        AsyncMock(), LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db"), store), model, tmp_path
     )
 
     await pipeline._process_entry(_said("also fyi my favourite food is pho and im allergic to penicillin", _T0))

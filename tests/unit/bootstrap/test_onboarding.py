@@ -32,6 +32,7 @@ from inference.models import (
     TranscriptionRequest,
     TranscriptionResponse,
 )
+from memory import LocalMemoryGateway, SQLiteContextStore
 from memory.facts import FactStore
 
 
@@ -85,6 +86,7 @@ class _FakeFactStore(FactStore):
         self._bootstrap_count = bootstrap_count
         self._other_count = other_count
         self.added: list[tuple[str, str]] = []
+        self.details: list[dict] = []
         self._seen: set[tuple[str, str]] = set()
         # Minimal setup for parent class
         self._db_path = Path(":memory:")
@@ -101,9 +103,10 @@ class _FakeFactStore(FactStore):
         # are filed elsewhere and must not look like a completed bootstrap.
         return self._bootstrap_count
 
-    async def add_fact(self, content: str, category: str = "user") -> bool:
+    async def add_fact(self, content: str, category: str = "user", **details) -> bool:
         # Mirrors FactStore.add_fact: exact-match dedup lives in the store,
         # and the call returns whether a new row was actually inserted.
+        self.details.append(details)
         key = (content, category)
         if key in self._seen:
             return False
@@ -111,20 +114,13 @@ class _FakeFactStore(FactStore):
         self.added.append((content, category))
         return True
 
-    async def add_fact_with_provenance(
-        self,
-        content: str,
-        category: str = "user",
-        subject: str = "user",
-        confidence: float = 0.8,
-        status: str = "active",
-        source_path: str | None = None,
-        source_hash: str | None = None,
-        source_mtime: float | None = None,
-        evidence: str | None = None,
-    ) -> bool:
-        # Delegate to add_fact for testing
-        return await self.add_fact(content, category)
+    async def render_profile(self, **_kwargs) -> str:
+        return ""
+
+
+def _gateway(store: FactStore | None, tmp_path: Path) -> LocalMemoryGateway:
+    """The door onboarding writes through, over the fake fact store."""
+    return LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db"), store)
 
 
 # Long enough to survive the survey, which skips files with no real content.
@@ -376,7 +372,7 @@ async def test_bootstrap_skips_when_marker_exists(tmp_path: Path) -> None:
     (north_home / ".bootstrapped").touch()
     store = _FakeFactStore(bootstrap_count=0)
     router = _FakeRouter(["never"])
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert store.added == []
 
 
@@ -391,7 +387,7 @@ async def test_bootstrap_skips_when_facts_exist_and_no_progress(
     north_home.mkdir()
     store = _FakeFactStore(bootstrap_count=7)
     router = _FakeRouter(["never"])
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert store.added == []
     assert (north_home / ".bootstrapped").exists()
 
@@ -406,7 +402,7 @@ async def test_bootstrap_runs_when_only_user_facts_exist(monkeypatch: pytest.Mon
     north_home.mkdir()
     store = _FakeFactStore(bootstrap_count=0, other_count=12)
     router = _FakeRouter({"facts": [{"content": "User fact A", "subject": "user", "confidence": 0.9}]})
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert len(store.added) == 1
     assert (north_home / ".bootstrapped").exists()
 
@@ -423,7 +419,7 @@ async def test_bootstrap_resumes_interrupted_run(monkeypatch: pytest.MonkeyPatch
     _save_progress(north_home, [str((home / "Documents" / "a.txt").resolve())])
     store = _FakeFactStore(bootstrap_count=3)
     router = _FakeRouter({"facts": [{"content": "User likes B", "subject": "user", "confidence": 0.9}]})
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert len(store.added) == 1
     assert store.added[0][0] == "User likes B"
     assert store.added[0][1] in _TOPICS
@@ -446,9 +442,11 @@ async def test_bootstrap_fresh_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
             {"facts": [{"content": "User fact B", "subject": "user", "confidence": 0.8}]},
         ]
     )
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert len(store.added) == 2
     assert all(category in _TOPICS for _, category in store.added)
+    # A file's facts carry their source and leave dating to the one-time pass.
+    assert all(d["dates_checked"] is False and d["source_path"] for d in store.details)
     assert (north_home / ".bootstrapped").exists()
     assert not (north_home / ".bootstrap_progress.json").exists()
 
@@ -467,7 +465,7 @@ async def test_bootstrap_dedups_identical_facts_within_run(monkeypatch: pytest.M
     north_home.mkdir()
     store = _FakeFactStore(bootstrap_count=0)
     router = _FakeRouter({"facts": [{"content": "User fact A", "subject": "user", "confidence": 0.9}]})
-    await run_bootstrap_if_needed(store, router, north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), router, north_home)
     assert len(store.added) == 1
     assert store.added[0][0] == "User fact A"
     assert store.added[0][1] in _TOPICS
@@ -480,14 +478,14 @@ async def test_bootstrap_no_candidate_files_marks_done(monkeypatch: pytest.Monke
     north_home = tmp_path / "north_home"
     north_home.mkdir()
     store = _FakeFactStore(bootstrap_count=0)
-    await run_bootstrap_if_needed(store, _FakeRouter([]), north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), _FakeRouter([]), north_home)
     assert (north_home / ".bootstrapped").exists()
 
 
 async def test_bootstrap_none_fact_store(tmp_path: Path) -> None:
     north_home = tmp_path / "north_home"
     north_home.mkdir()
-    await run_bootstrap_if_needed(None, _FakeRouter([]), north_home)
+    await run_bootstrap_if_needed(_gateway(None, tmp_path), _FakeRouter([]), north_home)
     assert not (north_home / ".bootstrapped").exists()
 
 
@@ -702,7 +700,7 @@ async def test_bootstrap_pauses_without_marker_on_rate_limit(
     north_home.mkdir()
     store = _FakeFactStore(bootstrap_count=0)
 
-    await run_bootstrap_if_needed(store, _RateLimitedRouter(), north_home)
+    await run_bootstrap_if_needed(_gateway(store, tmp_path), _RateLimitedRouter(), north_home)
 
     # Must NOT have written .bootstrapped
     assert not (north_home / ".bootstrapped").exists()

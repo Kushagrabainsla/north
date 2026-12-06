@@ -18,7 +18,7 @@ from agents.models import AgentConfig, AgentDependencies, AgentPayload
 from approval.approvals import Decision
 from approval.policy import Verdict
 from inference.models import ToolCall
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter
 from tools.base import Tool
 from tools.confidence import ConfidenceTracker
@@ -35,7 +35,7 @@ def _agent(tmp_path: Path, registry=None):
     config = AgentConfig.from_yaml(AGENTS_DIR / "north" / "config.yaml")
     cls = getattr(importlib.import_module("agents.north.agent"), config.resolved_class_name)
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MockInferenceRouter(),
         tool_registry=registry or ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

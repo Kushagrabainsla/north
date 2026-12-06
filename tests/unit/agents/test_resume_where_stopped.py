@@ -14,7 +14,7 @@ import pytest
 from agents.models import AgentConfig, AgentDependencies, AgentPayload
 from inference.exceptions import AllModelsRateLimitedError, ModelRateLimitedError, ProviderUnavailableError
 from inference.models import ToolCall, ToolCallResponse
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from orchestrator.agent_runs import AgentRunStore
 from tests.conftest import MockInferenceRouter
 from tools.base import Tool
@@ -64,7 +64,7 @@ def _agent(tmp_path: Path, model: _Model, runs: AgentRunStore, notes: _ReadsNote
     registry = ToolRegistry(auto_register=False)
     registry.register(notes)
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=model,
         tool_registry=registry,
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

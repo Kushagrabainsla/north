@@ -69,8 +69,9 @@ async def rebuild_profile(fact_store: FactStore | None, context_store: ContextSt
             text = (await context_store.read(document)).strip()
             if text:
                 sections.append(f"## {title}\n{text}")
-        if profile or sections:
-            await context_store.write(ContextDocument.USER, "\n\n".join(_core_first(profile, sections)))
+        # Written even when empty: with the last fact forgotten, skipping the write kept showing it.
+        text = "\n\n".join(_core_first(profile, sections)) if profile or sections else ""
+        await context_store.write(ContextDocument.USER, text)
     except Exception:
         logger.warning("Could not rebuild the user profile document", exc_info=True)
 

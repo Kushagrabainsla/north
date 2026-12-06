@@ -66,13 +66,15 @@ async def test_the_views_are_empty_rather_than_broken_when_unwired() -> None:
 
 @pytest.mark.asyncio
 async def test_episodes_are_listed_newest_first_without_their_vectors(tmp_path) -> None:
+    from memory import LocalMemoryGateway, SQLiteContextStore
     from memory.episodic import EpisodicStore
 
     store = EpisodicStore(db_path=tmp_path / "episodic.db")
     await store.record("task_a", "home", "Dimmed the lights", outcome="success")
     await store.record("task_b", "job", "Asked about applying for jobs", outcome="cancelled")
 
-    with bind_services(ApiServices(episodic_store=store)):
+    memory = LocalMemoryGateway(SQLiteContextStore(tmp_path / "memory.db"), episodic_store=store)
+    with bind_services(ApiServices(memory=memory)):
         rows = await web_api.memory_episodes(limit=10)
 
     assert [row["task_id"] for row in rows] == ["task_b", "task_a"]

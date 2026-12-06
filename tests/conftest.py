@@ -36,7 +36,7 @@ from inference.models import (
 )
 from jobs import SQLiteJobProcessor
 from ledger import SQLiteLedgerWriter
-from memory import FileContextStore
+from memory import SQLiteContextStore
 
 
 @pytest.fixture(autouse=True)
@@ -198,7 +198,7 @@ def build_test_dependencies(tmp_path: Path):
         job_processor: SQLiteJobProcessor
 
     return TestDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         ledger=SQLiteLedgerWriter(tmp_path / "ledger.db"),
         inference_router=MockInferenceRouter(),
         notifier=TerminalNotifier(),

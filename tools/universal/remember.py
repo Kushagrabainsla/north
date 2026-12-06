@@ -16,13 +16,11 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from memory.profile import rebuild_profile
 from tools import Tool, ToolInput, ToolOutput
 
 if TYPE_CHECKING:
     from approval.approvals import Request
-    from memory.base import ContextStore
-    from memory.facts import FactStore
+    from memory.base import MemoryGateway
 
 # The category facts from the user's own messages are filed under, so a found fact and a
 # stated one about the same thing replace each other.
@@ -64,9 +62,8 @@ class RememberTool(Tool):
         "required": ["fact", "about"],
     }
 
-    def __init__(self, fact_store: FactStore, context_store: ContextStore) -> None:
-        self._facts = fact_store
-        self._documents = context_store
+    def __init__(self, memory: MemoryGateway) -> None:
+        self._memory = memory
 
     async def describe(self, input: ToolInput) -> Request | None:
         from approval.approvals import Request
@@ -107,16 +104,16 @@ class RememberTool(Tool):
                 error="Say where you found it (`source`: a file path or a URL), or set `said_by_user` "
                 "when the user stated it in this conversation.",
             )
-        stored = await self._facts.add_fact_with_provenance(
+        stored = await self._memory.add_fact(
             content=fact,
             category=_CATEGORY,
             about=about,
             source_path=source or None,
             evidence=quote or None,
             confirmed=said,
+            # The tool takes no dates, so the one-time dating pass dates this fact.
+            dates_checked=False,
         )
-        # The profile is written from the facts; left alone it would not show this one.
-        await rebuild_profile(self._facts, self._documents)
         return ToolOutput(
             success=True,
             data={"fact": fact, "about": about, "new": stored, "confirmed": said, "source": source},

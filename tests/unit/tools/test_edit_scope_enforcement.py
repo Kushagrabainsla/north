@@ -163,12 +163,12 @@ async def test_agent_execute_call_threads_scope_to_tool(tmp_path: Path) -> None:
     from agents.models import AgentDependencies
     from agents.north.agent import NorthAgent
     from inference.models import ToolCall
-    from memory import FileContextStore
+    from memory import SQLiteContextStore
     from tools.confidence import ConfidenceTracker
     from tools.registry import ToolRegistry
 
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MagicMock(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

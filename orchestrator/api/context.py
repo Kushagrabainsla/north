@@ -5,11 +5,8 @@ from __future__ import annotations
 from fastapi import Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from memory.gateway import LocalMemoryGateway
 from memory.models import ContextDocument
-from memory.profile import rebuild_profile
-from orchestrator.api.deps import _get_context_injector, _get_context_store, router
-from orchestrator.api_context import current_services
+from orchestrator.api.deps import _get_context_injector, _get_memory, router
 
 _VALID_DOCS = {d.value.replace(".md", ""): d for d in ContextDocument}
 
@@ -37,15 +34,11 @@ class ContextWriteRequest(BaseModel):
 async def read_context(doc: str) -> ContextDocOut:
     """Read a context document."""
     document = _resolve_doc(doc)
-    context_store = _get_context_store()
+    memory = _get_memory()
     # soul.md has a shipped persona fallback when no user override exists.
-    # Use the same gateway path as agents so the Memory UI shows the effective
-    # document rather than an empty editor for a missing override.
-    content = (
-        await LocalMemoryGateway(context_store).read_persona()
-        if document is ContextDocument.SOUL
-        else await context_store.read(document)
-    )
+    # Read it as agents do so the Memory UI shows the effective document
+    # rather than an empty editor for a missing override.
+    content = await memory.read_persona() if document is ContextDocument.SOUL else await memory.read_document(document)
     return ContextDocOut(document=document.value, content=content)
 
 
@@ -64,22 +57,13 @@ def _writable(doc: str) -> ContextDocument:
 @router.put("/context/{doc}", status_code=204)
 async def write_context(doc: str, body: ContextWriteRequest) -> None:
     """Overwrite a context document entirely, and refresh the profile that shows it."""
-    document = _writable(doc)
-    store = _get_context_store()
-    await store.write(document, body.content)
-    await rebuild_profile(current_services().fact_store, store)
+    await _get_memory().write_document(_writable(doc), body.content)
 
 
 @router.delete("/context/{doc}", status_code=204)
 async def delete_context(doc: str) -> None:
     """Delete a user-customized context document, and refresh the profile that shows it."""
-    document = _writable(doc)
-    store = _get_context_store()
-    delete = getattr(store, "delete", None)
-    if delete is None:
-        raise HTTPException(status_code=405, detail="This context store does not support deletion")
-    await delete(document)
-    await rebuild_profile(current_services().fact_store, store)
+    await _get_memory().delete_document(_writable(doc))
 
 
 @router.post("/context/add", status_code=202)

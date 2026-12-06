@@ -40,14 +40,14 @@ def test_config_class_name_resolves(name: str) -> None:
 @pytest.mark.parametrize("name", AGENTS)
 def test_agent_instantiates(name: str, tmp_path: Path) -> None:
     from agents.models import AgentConfig, AgentDependencies
-    from memory import FileContextStore
+    from memory import SQLiteContextStore
     from tests.conftest import MockInferenceRouter
     from tools.confidence import ConfidenceTracker
     from tools.registry import ToolRegistry
 
     config = AgentConfig.from_yaml(AGENTS_DIR / name / "config.yaml")
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MockInferenceRouter(),
         tool_registry=ToolRegistry(auto_register=False),
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),

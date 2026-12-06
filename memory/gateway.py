@@ -1,21 +1,25 @@
 """Local implementation of the memory gateway. See docs/ARCHITECTURE.md Section 5.
 
-Owns the only path by which agents, tools, and internal checks read memory.
-Two boundaries are enforced here: episodic task history is scoped to a
-principal's own domain, and personal facts are scoped to the topics its domain
-has a use for. Nothing in the store is secret - the fact scoping is about not
-carrying a life story through a task that has no use for one.
+The one door to memory: agents, tools, the web API, onboarding and the memory
+pipelines read and write facts, notes and documents only through it. Two read
+boundaries are enforced here: episodic task history is scoped to a principal's
+own domain, and personal facts are scoped to the topics its domain has a use
+for. Nothing in the store is secret - the fact scoping is about not carrying a
+life story through a task that has no use for one. Each fact or document write
+refreshes the profile once, so user.md never lags the facts it shows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from memory.base import ContextStore, MemoryGateway
 from memory.models import ContextDocument, MemoryContext, MemoryPrincipal
+from memory.profile import move_rule_and_goal_facts, rebuild_profile
 from utils.prompts import load_prompt
 from utils.repository import repository_identity
 
@@ -146,11 +150,139 @@ class LocalMemoryGateway(MemoryGateway):
     def use_store(self) -> MemoryUseStore | None:
         return self._use_store
 
+    async def check(self) -> None:
+        await self._context_store.read(ContextDocument.SOUL)
+
+    # ------------------------------------------------------------ facts -- #
+
+    @property
+    def keeps_facts(self) -> bool:
+        return self._fact_store is not None
+
+    async def add_fact(self, content: str, category: str = "user", **details: Any) -> bool:
+        if self._fact_store is None:
+            return False
+        inserted = await self._fact_store.add_fact(content, category, **details)
+        # Also when nothing new was inserted: a restated fact can be confirmed or re-dated.
+        await self.refresh_profile()
+        return inserted
+
+    async def update_fact(
+        self,
+        fact_id: str,
+        content: str,
+        category: str | None = None,
+        dates: tuple[str | None, str | None] | None = None,
+    ) -> bool:
+        if self._fact_store is None:
+            return False
+        updated = await self._fact_store.update_fact(fact_id, content, category, dates)
+        if updated:
+            await self.refresh_profile()
+        return updated
+
+    async def delete_fact(self, fact_id: str) -> bool:
+        if self._fact_store is None:
+            return False
+        deleted = await self._fact_store.delete_fact(fact_id)
+        if deleted:
+            await self.refresh_profile()
+        return deleted
+
+    async def forget_facts(self, fact_ids: Iterable[str]) -> list[str]:
+        if self._fact_store is None:
+            return []
+        forgotten = await self._fact_store.forget(fact_ids)
+        await self.refresh_profile()
+        return forgotten
+
+    async def matching_facts(self, what: str) -> list[dict]:
+        return [] if self._fact_store is None else await self._fact_store.matching(what)
+
+    async def list_facts(self, category: str | None = None) -> list[dict]:
+        return [] if self._fact_store is None else await self._fact_store.all_facts(category)
+
+    async def count_facts_in(self, categories: Iterable[str]) -> int:
+        return 0 if self._fact_store is None else await self._fact_store.count_in_categories(categories)
+
+    async def fact_abouts(self) -> list[str]:
+        return [] if self._fact_store is None else await self._fact_store.abouts()
+
+    # ------------------------------------------------------------ notes -- #
+    # Notes are not part of the profile, so writing one does not refresh it.
+
+    async def record_note(
+        self,
+        task_id: str,
+        domain: str,
+        summary: str,
+        outcome: str = "success",
+        project_id: str = "",
+        workspace_id: str = "",
+    ) -> None:
+        if self._episodic_store is not None:
+            await self._episodic_store.record(task_id, domain, summary, outcome, project_id, workspace_id)
+
+    async def recent_notes(self, limit: int = 50) -> list[dict]:
+        return [] if self._episodic_store is None else await self._episodic_store.recent(limit=limit)
+
+    async def successful_notes(self, domains: frozenset[str]) -> list[tuple[str, str, list[float] | None]]:
+        return [] if self._episodic_store is None else await self._episodic_store.list_successful(domains)
+
+    # -------------------------------------------------------- documents -- #
+
     async def read_document(self, doc: ContextDocument) -> str:
         return await self._safe_read(doc)
 
     async def read_persona(self) -> str:
         return (await self._safe_read(ContextDocument.SOUL)).strip() or _default_persona()
+
+    async def write_document(self, doc: ContextDocument, content: str) -> None:
+        await self._context_store.write(doc, content)
+        await self.refresh_profile()
+
+    async def append_document(self, doc: ContextDocument, delta: str) -> None:
+        await self._context_store.append(doc, delta)
+        await self.refresh_profile()
+
+    async def delete_document(self, doc: ContextDocument) -> None:
+        await self._context_store.delete(doc)
+        await self.refresh_profile()
+
+    # --------------------------------------------------------- upkeep -- #
+
+    async def refresh_profile(self) -> None:
+        await rebuild_profile(self._fact_store, self._context_store)
+
+    async def maintain(self) -> None:
+        """Order matters: dedup compares vectors, so it runs *after* every fact has one from the current model.
+
+        Each step is a no-op on a store that is already consistent. Run after the
+        server is serving - until it finishes, recall falls back to recency
+        rather than failing.
+        """
+        if self._fact_store is None:
+            return
+        embedded = await self._fact_store.backfill_embeddings()
+        merged = await self._fact_store.deduplicate()
+        dated = await self._fact_store.date_facts()
+        await move_rule_and_goal_facts(self._fact_store, self._context_store)
+        if embedded or merged or dated:
+            logger.info(
+                "Fact store: re-embedded %d fact(s), merged %d duplicate(s), dated %d",
+                embedded,
+                merged,
+                dated,
+            )
+        # Facts learned, superseded or recovered since the last write belong in the profile.
+        await self.refresh_profile()
+
+    async def date_facts(self) -> int:
+        if self._fact_store is None:
+            return 0
+        dated = await self._fact_store.date_facts()
+        await self.refresh_profile()
+        return dated
 
     # ------------------------------------------------------------------ #
 

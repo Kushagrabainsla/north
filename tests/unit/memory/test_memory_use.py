@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from inference.models import CompletionRequest
-from memory import ContextDocument, FileContextStore, LocalMemoryGateway, MemoryContext
+from memory import ContextDocument, LocalMemoryGateway, MemoryContext, SQLiteContextStore
 from memory.facts import FactStore, _apply_recall_cutoff
 from memory.memory_use import EVENT, judge, quote_found, summarize
 from memory.models import MemoryItem
@@ -137,7 +137,7 @@ async def test_recall_returns_ids_skips_facts_the_profile_shows_and_uses_boosts(
     await facts.add_fact("The user's dentist is Dr. Lee")
     await facts.add_fact("The user lives in Oakland")
     by_text = {row["content"]: row["id"] for row in await facts.all_facts()}
-    context = FileContextStore(tmp_path / "context")
+    context = SQLiteContextStore(tmp_path / "memory.db")
     gateway = LocalMemoryGateway(context, facts, use_store=MemoryUseStore(tmp_path / "use.db"))
     principal = await gateway.principal_for("general", "general")
 

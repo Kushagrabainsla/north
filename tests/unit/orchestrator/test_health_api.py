@@ -19,8 +19,8 @@ class _Ledger:
 
 
 class _Memory:
-    async def read(self, _document):
-        return ""
+    async def check(self):
+        return None
 
 
 class _Jobs:
@@ -38,7 +38,7 @@ async def test_health_check_reports_real_ready_components() -> None:
     services = ApiServices(
         orchestrator=_Orchestrator(),
         ledger=_Ledger(),
-        context_store=_Memory(),
+        memory=_Memory(),
         job_processor=_Jobs(),
         stream_manager=object(),
         inference_router=_Inference(),

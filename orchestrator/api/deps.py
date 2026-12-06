@@ -18,7 +18,7 @@ from inference.base import InferenceRouter
 from jobs.base import JobProcessor
 from jobs.cron_store import UserCronStore
 from ledger.base import LedgerWriter
-from memory.base import ContextStore
+from memory.base import MemoryGateway
 from memory.injection import ContextInjector
 from orchestrator.agent_runs import AgentRunStore
 from orchestrator.api_context import bind_request_services, current_services, merge
@@ -47,7 +47,7 @@ def configure(
     stream_manager: EventStreamManager,
     ledger: LedgerWriter,
     agent_registry: AgentRegistry,
-    context_store: ContextStore,
+    memory: MemoryGateway,
     context_injector: ContextInjector,
     job_processor: JobProcessor,
     inference_router: InferenceRouter,
@@ -72,7 +72,7 @@ def configure(
         stream_manager=stream_manager,
         ledger=ledger,
         agent_registry=agent_registry,
-        context_store=context_store,
+        memory=memory,
         context_injector=context_injector,
         job_processor=job_processor,
         inference_router=inference_router,
@@ -107,8 +107,8 @@ def _get_agent_registry() -> AgentRegistry:
     return current_services().require("agent_registry")
 
 
-def _get_context_store() -> ContextStore:
-    return current_services().require("context_store")
+def _get_memory() -> MemoryGateway:
+    return current_services().require("memory")
 
 
 def _get_context_injector() -> ContextInjector:

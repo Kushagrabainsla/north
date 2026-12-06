@@ -23,7 +23,7 @@ from approval.policy import Action, ActionKind
 from approval.store import ApprovalStore
 from config.approval_mode import ApprovalMode
 from inference.models import ToolCall
-from memory import FileContextStore
+from memory import SQLiteContextStore
 from tests.conftest import MockInferenceRouter, approval_policy, approvals
 from tools.base import Tool
 from tools.confidence import ConfidenceTracker
@@ -68,7 +68,7 @@ def _agent(tmp_path: Path, mode: ApprovalMode, store: ApprovalStore, *tools: Too
     for tool in tools:
         registry.register(tool)
     deps = AgentDependencies(
-        context_store=FileContextStore(tmp_path / "context"),
+        context_store=SQLiteContextStore(tmp_path / "memory.db"),
         inference_router=MockInferenceRouter(),
         tool_registry=registry,
         confidence_tracker=ConfidenceTracker(db_path=tmp_path / "tools.db"),
