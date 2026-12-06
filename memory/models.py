@@ -83,6 +83,12 @@ class MemoryContext:
     # recall came from somewhere that has no ids (a test double, an old gateway).
     fact_ids: list[str] = field(default_factory=list)
     episode_ids: list[str] = field(default_factory=list)
+    # How much north holds in all, so the model knows more exists than it was shown.
+    # A task gets the core card and the matches only; told "that is your memory", it
+    # never called search_memory and searched the web for the user's own facts (Letta
+    # shows its agent the same counts).
+    facts_kept: int = 0
+    notes_kept: int = 0
 
     def items(self) -> list[MemoryItem]:
         """Every recalled thing as an item with an id, for recording which ones a task used."""
@@ -133,4 +139,9 @@ class MemoryContext:
             blocks.append("## Personal Context\n" + "\n".join(f"- {f}" for f in self.facts))
         if self.episodes:
             blocks.append("## Relevant past context\n" + "\n".join(f"- {e}" for e in self.episodes))
+        if self.facts_kept or self.notes_kept:
+            blocks.append(
+                f"north remembers {self.facts_kept} facts and {self.notes_kept} task notes; this shows the ones "
+                "that match. Use search_memory for anything the task needs that is not shown here."
+            )
         return "\n\n".join(b for b in blocks if b)

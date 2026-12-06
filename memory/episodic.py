@@ -420,6 +420,20 @@ class EpisodicStore:
             cutoff = (datetime.now(UTC) - timedelta(days=_RETENTION_DAYS)).isoformat()
             conn.execute("DELETE FROM episodes WHERE timestamp < ?", (cutoff,))
 
+    async def count(self, allowed_domains: frozenset[str] | None = None) -> int:
+        """How many notes a search can find, in *allowed_domains* when given."""
+        return await asyncio.to_thread(self._count_sync, allowed_domains)
+
+    def _count_sync(self, allowed_domains: frozenset[str] | None) -> int:
+        sql, params = "SELECT COUNT(*) FROM episodes", []
+        if allowed_domains is not None:
+            if not allowed_domains:
+                return 0
+            sql += f" WHERE domain IN ({','.join('?' for _ in allowed_domains)})"  # noqa: S608
+            params = sorted(allowed_domains)
+        with open_db_connection(self._db_path) as conn:
+            return conn.execute(sql, params).fetchone()[0]
+
     async def recent(self, limit: int = 50) -> list[dict[str, object]]:
         """The newest episodes, without their vectors.
 
