@@ -51,6 +51,9 @@ def adapter(tmp_path, profile):
     token.parent.mkdir(parents=True)
     token.write_text("key")
     browser._port = lambda _profile: 1
+    # The page reads around an action, for its effect: tested on their own below, so the scripted call
+    # sequences in the other tests stay as the action itself makes them.
+    browser._page_state = AsyncMock(return_value={})
     return browser
 
 
@@ -545,3 +548,71 @@ async def test_check_on_a_box_already_checked_does_nothing(adapter, profile):
 
     assert output.success and output.data["changed"] is False
     adapter._tool.assert_not_awaited()
+
+
+_PAGE = {
+    "url": "https://www.linkedin.com/in/ada/",
+    "title": "Ada",
+    "dialog": "",
+    "focus": "",
+    "nodes": 900,
+    "text": 5000,
+}
+
+
+@pytest.mark.parametrize(
+    ("after", "said"),
+    [
+        ({**_PAGE, "dialog": "Add a note"}, "a dialog opened: Add a note"),
+        ({**_PAGE, "url": "https://www.linkedin.com/feed/"}, "the page moved to https://www.linkedin.com/feed/"),
+        ({**_PAGE, "nodes": 950}, "the page changed"),
+        ({**_PAGE, "focus": "INPUT:Search"}, "only the focus moved"),
+    ],
+)
+def test_an_action_says_what_it_changed(after, said) -> None:
+    assert bridge._effect_of(_PAGE, after) == said
+
+
+@pytest.mark.asyncio
+async def test_a_click_that_changes_nothing_says_so(adapter, profile, monkeypatch):
+    """A click LinkedIn ignored came back as plain success, and the model made it again and again (2026-12-08)."""
+    monkeypatch.setattr(bridge, "_EFFECT_SECONDS", 0)
+    adapter._page_state = AsyncMock(return_value=_PAGE)
+    spot = {"found": True, "reachable": True, "x": 5, "y": 6, "role": "button", "name": '"More"'}
+    adapter._script = AsyncMock(return_value=spot)
+    adapter._tool = AsyncMock(return_value=text("clicked"))
+
+    output = await adapter.call(profile, {"action": "click", "task_id": "t", "selector": "#more"})
+
+    assert output.success and output.data["effect"].startswith("no visible change")
+
+
+@pytest.mark.asyncio
+async def test_a_click_that_opens_a_dialog_says_so(adapter, profile):
+    adapter._page_state = AsyncMock(side_effect=[_PAGE, {**_PAGE, "dialog": "Add a note"}])
+    spot = {"found": True, "reachable": True, "x": 5, "y": 6, "role": "button", "name": '"Connect"'}
+    adapter._script = AsyncMock(return_value=spot)
+    adapter._tool = AsyncMock(return_value=text("clicked"))
+
+    output = await adapter.call(profile, {"action": "click", "task_id": "t", "selector": "#connect"})
+
+    assert output.data["effect"] == "a dialog opened: Add a note"
+
+
+@pytest.mark.asyncio
+async def test_a_fill_says_what_the_field_kept(adapter, profile):
+    adapter._page_state = AsyncMock(side_effect=[_PAGE, {**_PAGE, "text": 5010}])
+    adapter._tool = AsyncMock(return_value=text("{}"))
+    adapter._script = AsyncMock(return_value="(408) 555-0100")
+
+    output = await adapter.call(
+        profile, {"action": "fill", "task_id": "t", "selector": "#phone", "value": "4085550100"}
+    )
+
+    assert output.data["value_now"] == "(408) 555-0100"  # the page's own format, not what was sent
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_state_and_value_scripts_parse():
+    for script in (bridge._STATE_SCRIPT, bridge._VALUE_SCRIPT % {"selector": json.dumps("#a")}):
+        subprocess.run(["node", "-e", "new Function(process.argv[1])", script], check=True)

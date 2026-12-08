@@ -671,7 +671,7 @@ def _step_result(number: int, step: dict[str, Any], output: ToolOutput) -> dict[
     if not output.success:
         result["error"] = output.error or "the step failed"
     data = output.data or {}
-    for key in ("url", "title", "signin_page", "held", "items", "count", "picked_profile"):
+    for key in ("url", "title", "signin_page", "held", "items", "count", "picked_profile", "effect", "value_now"):
         if key in data:
             result[key] = data[key]
     content = None

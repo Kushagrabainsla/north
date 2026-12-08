@@ -49,6 +49,14 @@ _CLICKABLE_SECONDS = 3
 _CLICKABLE_PAUSE = 0.1
 # After a check's click, how long the page may take to show the new state.
 _CHECKED_SECONDS = 1
+# Actions that act on the page, each reporting what it changed (`TaskWindowBrowser._effect`), and how long
+# north looks for a change before it says there was none. A check reads its own box back instead.
+_EFFECT_ACTIONS = frozenset({"click", "dblclick", "press", "type", "fill", "select"})
+_EFFECT_SECONDS = 1
+_NO_EFFECT = (
+    "no visible change: the page looks the same as before this action. Do not repeat it: inspect the page "
+    "or try another way."
+)
 # An extension reload restarts its worker, which reconnects to the daemon within a few seconds.
 _RELOAD_WAIT_TENTHS = 150
 _TASK_GROUP = "North"  # TaskWindow allows one or two words
@@ -226,6 +234,51 @@ if (el && el.isConnected) {
   out = {found: true, ...spot, role: roleOf(el) || el.tagName.toLowerCase(), name: JSON.stringify(labelOf(el))};
 }
 JSON.stringify(out)
+"""
+)
+
+# What an action can change on the page, read before and after it: where the page is, its open dialog, what has
+# focus, and the size of the shown tree and text, open shadow roots included. Cheap, and changes nothing.
+_STATE_SCRIPT = (
+    DEEP_JS
+    + """
+const shown = el => getComputedStyle(el).visibility !== "hidden" && el.getClientRects().length > 0;
+const dialogs = deepAll("dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]").filter(shown);
+const last = dialogs[dialogs.length - 1];
+const active = deepActive();
+JSON.stringify({url: location.href, title: document.title,
+  dialog: last ? (last.getAttribute("aria-label") || (last.innerText || "").trim().slice(0, 80)) : "",
+  focus: active && active !== document.body ? active.tagName + ":" + (active.getAttribute("aria-label") || "") : "",
+  nodes: deepAll().length, text: deepText().length})
+"""
+)
+
+
+def _effect_of(before: dict, after: dict) -> str:
+    """What changed between two page states, in words; "" when nothing did (or *after* could not be read)."""
+    if not after:
+        return ""
+    if after.get("url") != before.get("url"):
+        return f"the page moved to {after.get('url')}"
+    if after.get("dialog") != before.get("dialog"):
+        return f"a dialog opened: {after['dialog']}" if after.get("dialog") else "the dialog closed"
+    if (after.get("nodes"), after.get("text"), after.get("title")) != (
+        before.get("nodes"),
+        before.get("text"),
+        before.get("title"),
+    ):
+        return "the page changed"
+    if after.get("focus") != before.get("focus"):
+        return "only the focus moved"
+    return ""
+
+
+# The value a field holds now, after a fill or select; null when no element matches.
+_VALUE_SCRIPT = (
+    DEEP_JS
+    + """
+const el = deepQuery(%(selector)s);
+JSON.stringify(el ? String(el.value ?? el.innerText ?? "") : null)
 """
 )
 
@@ -777,6 +830,53 @@ class TaskWindowBrowser:
             return str(await self._script(profile, self._session(profile, task_id), code))
 
     async def _act(self, profile: BrowserProfile, task_id: str, action: str, params: dict) -> dict:
+        """Run *action*; one that acts on the page also reports what it changed there (`effect`)."""
+        if action not in _EFFECT_ACTIONS:
+            return await self._act_once(profile, task_id, action, params)
+        session = self._session(profile, task_id)
+        before = await self._page_state(profile, session)
+        data = await self._act_once(profile, task_id, action, params)
+        data["effect"] = await self._effect(profile, session, before)
+        if action in {"fill", "select"}:
+            data["value_now"] = await self._value_now(profile, session, params)
+        return data
+
+    async def _page_state(self, profile: BrowserProfile, session: str) -> dict:
+        """What an action can change on the page, cheaply: url, title, open dialog, focus, size of tree and text."""
+        try:
+            state = await self._script(profile, session, _STATE_SCRIPT)
+        except (_ToolError, BridgeInputError, RuntimeError, OSError, httpx.HTTPError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    async def _effect(self, profile: BrowserProfile, session: str, before: dict) -> str:
+        """What the action changed, looked at again for up to `_EFFECT_SECONDS` until something did.
+
+        Every action reported only that it ran. A click LinkedIn ignored and a check whose box stayed off both
+        came back as success, and the model made each one again and again (2026-12-08). agent-browser and
+        Playwright report or check an action's effect; this says what changed, or that nothing did.
+        """
+        if not before:
+            return "unknown: north could not read the page before the action"
+        deadline = asyncio.get_running_loop().time() + _EFFECT_SECONDS
+        while True:
+            after = await self._page_state(profile, session)
+            if verdict := _effect_of(before, after):
+                return verdict
+            if asyncio.get_running_loop().time() >= deadline:
+                return _NO_EFFECT
+            await asyncio.sleep(_CLICKABLE_PAUSE)
+
+    async def _value_now(self, profile: BrowserProfile, session: str, params: dict) -> str:
+        """The value the field holds after a fill or select: what the page kept, which can differ from what was sent."""
+        code = _VALUE_SCRIPT % {"selector": json.dumps(_selector(params))}
+        try:
+            value = await self._script(profile, session, code)
+        except (_ToolError, BridgeInputError, RuntimeError, OSError, httpx.HTTPError):
+            return "unknown"
+        return "the field is gone" if value is None else str(value)[:200]
+
+    async def _act_once(self, profile: BrowserProfile, task_id: str, action: str, params: dict) -> dict:
         session = self._session(profile, task_id)
         if params.get("uid") and action not in {"goto", "navigate", "read", "inspect", "extract", "query", "wait"}:
             await self.relocate(profile, task_id, str(params["uid"]))
