@@ -108,7 +108,51 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   </header>;
 }
 
-/** A titled block. `label` is a quiet word beside the title, such as a count. Blocks inside it are flat. */
+/** A list page, the same on every page that lists one kind of thing: its title, a line about it and
+ *  its main action ("+ New …"), then its filters and search, then the list. A row opens the thing's own
+ *  page (DetailPage); what else a row can do is in its ⋯ menu (EntityTable `menu`). */
+export function ListPage({ title, subtitle, action, tabs, search, notices, className, children }: {
+  title: string;
+  /** Required: every list page says in one line what it holds. */
+  subtitle: string;
+  action?: ReactNode;
+  tabs?: ReactNode;
+  search?: { value: string; onChange: (value: string) => void; label: string; count?: string };
+  notices?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return <div className={cx("page", "kit-list-page", className)}>
+    <PageHeader title={title} subtitle={subtitle} actions={action}/>
+    {notices}
+    {(tabs || search) && <Toolbar tabs={tabs} search={search && <SearchField {...search}/>}/>}
+    {children}
+  </div>;
+}
+
+/** One thing's own page: the way back to its list, its title, its actions, and the menu with the rest
+ *  (the same items as its row's ⋯ menu). Kept while the thing loads or fails, so the way back is always there. */
+export function DetailPage({ back, title, subtitle, actions, menu, notices, className, children }: {
+  back: { to: string; label: string };
+  title: string;
+  subtitle?: string;
+  actions?: ReactNode;
+  menu?: MenuItem[];
+  notices?: ReactNode;
+  className?: string;
+  children?: ReactNode;
+}) {
+  return <div className={cx("page", "kit-detail-page", className)}>
+    <div>
+      <Link className="kit-back" to={back.to}>← {back.label}</Link>
+      <PageHeader title={title} subtitle={subtitle}
+        actions={(actions || menu?.length) ? <>{actions}{menu && menu.length > 0 && <Menu items={menu}/>}</> : undefined}/>
+    </div>
+    {notices}
+    {children}
+  </div>;
+}
+
 /** A titled block. `label` is a quiet word beside the title, such as a count; `to` makes the title the
  *  link to the whole list; `about` is what the panel is for, shown only when asked. Blocks inside are flat. */
 export function Panel({ title, label, children, to, actions, about, className }: { title: string; label?: string; children: ReactNode; to?: string; actions?: ReactNode; about?: ReactNode; className?: string }) {
@@ -128,15 +172,15 @@ export interface MenuItem { label: string; onSelect: () => void; danger?: boolea
 
 const MENU_WIDTH = 190;
 
-/** The actions a header does not need on show, behind one three-dots button. A delete goes last, in red. */
-export function Menu({ items, label = "More actions" }: { items: MenuItem[]; label?: string }) {
+/** The actions a header or a row does not need on show, behind one three-dots button. A delete goes last, in red. */
+export function Menu({ items, label = "More actions", size = "md" }: { items: MenuItem[]; label?: string; size?: "sm" | "md" }) {
   const ordered = [...items.filter(item => !item.danger), ...items.filter(item => item.danger)];
   // Opens from the button's right edge, or from its left when that would run off the page.
   return <details className="kit-menu" onToggle={event => {
     const menu = event.currentTarget;
     if (menu.open) menu.classList.toggle("kit-menu-start", menu.getBoundingClientRect().right < MENU_WIDTH + 24);
   }}>
-    <summary className="kit-button kit-button-secondary kit-button-md" aria-label={label} title={label}><Ellipsis size={16}/></summary>
+    <summary className={cx("kit-button", size === "sm" ? "kit-button-quiet" : "kit-button-secondary", `kit-button-${size}`)} aria-label={label} title={label}><Ellipsis size={size === "sm" ? 14 : 16}/></summary>
     <div className="kit-menu-list" role="menu">{ordered.map(item => <button key={item.label} type="button" role="menuitem"
       className={cx("kit-menu-item", item.danger && "kit-menu-item-danger")}
       onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); item.onSelect(); }}>{item.label}</button>)}</div>
@@ -276,33 +320,41 @@ export interface Column {
 }
 
 /** A list of things of one kind with the same facts for each: skills, tools,
- *  flows, sessions, tasks. A row opens the thing, by `onOpen` or link `to`. */
-export function EntityTable<R>({ columns, rows, rowKey, cell, onOpen, to, rowActions, empty, label }: {
+ *  flows, sessions, tasks. A row opens the thing, by `onOpen` or link `to`.
+ *  `menu` is what else a row can do, behind its ⋯ button; `rowName` names the row for that button. */
+export function EntityTable<R>({ columns, rows, rowKey, cell, onOpen, to, menu, rowName, empty, label }: {
   columns: Column[];
   rows: R[];
   rowKey: (row: R) => string;
   cell: (row: R, key: string) => ReactNode;
   onOpen?: (row: R) => void;
   to?: (row: R) => string;
-  rowActions?: (row: R) => ReactNode;
+  menu?: (row: R) => MenuItem[];
+  rowName?: (row: R) => string;
   empty?: ReactNode;
   label: string;
 }) {
   // Something true of every row tells you nothing: such a column is left out.
   const shown = rows.length > 1 ? columns.filter(column => !column.same || new Set(rows.map(column.same)).size > 1) : columns;
-  const template = [...shown.map(column => column.width || "minmax(0, 1fr)"), rowActions ? "auto" : ""].filter(Boolean).join(" ");
+  const template = shown.map(column => column.width || "minmax(0, 1fr)").join(" ");
   return <div className="kit-table" role="table" aria-label={label} style={{ "--kit-columns": template } as React.CSSProperties}>
-    <div className="kit-table-head" role="row">{shown.map(column => <span role="columnheader" key={column.key}>{column.label}</span>)}{rowActions && <span/>}</div>
+    <div className="kit-table-row kit-table-row-head" role="row">
+      <div className="kit-table-head">{shown.map(column => <span role="columnheader" key={column.key}>{column.label}</span>)}</div>
+      {menu && <span className="kit-table-menu" role="columnheader"><span className="kit-visually-hidden">Actions</span></span>}
+    </div>
     {rows.length === 0 ? <Empty>{empty}</Empty> : rows.map(row => {
       const cells = <>{shown.map(column => <span role="cell" key={column.key}
         className={cx("kit-table-cell", Boolean(column.lines) && "kit-table-cell-clamp")}
         style={column.lines ? { "--kit-lines": column.lines } as React.CSSProperties : undefined}>{cell(row, column.key)}</span>)}</>;
       const link = to?.(row);
+      const items = menu?.(row) || [];
       return <div className={cx("kit-table-row", (link || onOpen) && "kit-table-row-open")} role="row" key={rowKey(row)}>
         {link ? <NavLink className="kit-table-open" to={link}>{cells}</NavLink>
           : onOpen ? <button type="button" className="kit-table-open" onClick={() => onOpen(row)}>{cells}</button>
           : <div className="kit-table-open">{cells}</div>}
-        {rowActions && <span className="kit-table-actions" role="cell">{rowActions(row)}</span>}
+        {menu && <span className="kit-table-menu" role="cell">
+          {items.length > 0 && <Menu size="sm" items={items} label={`Actions for ${rowName?.(row) || rowKey(row)}`}/>}
+        </span>}
       </div>;
     })}
   </div>;

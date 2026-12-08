@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { ActionBar, Button, EntityTable, Field, KeyValues, ListRow, Notice, Panel, RelatedLinks, ResourceView, Status, Tabs, confirmDelete, statusTone } from "./kit";
+import { ActionBar, Button, DetailPage, EntityTable, Field, ListPage, KeyValues, ListRow, Notice, Panel, RelatedLinks, ResourceView, Status, Tabs, confirmDelete, statusTone } from "./kit";
 
 const html = (element: ReturnType<typeof createElement>) =>
   renderToStaticMarkup(createElement(MemoryRouter, null, element));
@@ -86,6 +86,42 @@ describe("lists and tabs", () => {
     }));
     expect(table).toContain(">Skill<");
     expect(table).toContain('href="/skills/digest"');
+  });
+
+  it("put a row's other actions behind one ⋯ menu named for the row, with Delete last and red", () => {
+    const table = html(createElement(EntityTable<{ name: string }>, {
+      label: "Skills", columns: [{ key: "name", label: "Skill" }], rows: [{ name: "digest" }, { name: "shipped" }],
+      rowKey: row => row.name, cell: row => row.name, to: row => `/skills/${row.name}`,
+      menu: row => row.name === "digest"
+        ? [{ label: "Delete", danger: true, onSelect: () => undefined }, { label: "Run now", onSelect: () => undefined }]
+        : [],
+    }));
+    expect(table).toContain('aria-label="Actions for digest"');
+    expect(table.indexOf(">Run now<")).toBeLessThan(table.indexOf(">Delete<"));
+    expect(table).toContain('class="kit-menu-item kit-menu-item-danger"');
+    // A row with nothing else to do keeps its place in the column, with no button.
+    expect(table).not.toContain('aria-label="Actions for shipped"');
+    expect(table.match(/class="kit-table-menu"/g)?.length).toBe(3);
+  });
+
+  it("draw every list page the same way: title, line, main action, filters and search, list", () => {
+    const page = html(createElement(ListPage, {
+      title: "Skills", subtitle: "The playbooks North follows.", action: createElement(Button, { to: "/skills/new" }, "+ New skill"),
+      search: { value: "", onChange: () => undefined, label: "Search skills", count: "2 skills" }, children: "LIST",
+    }));
+    expect(page).toContain("<h1>Skills</h1><p>The playbooks North follows.</p>");
+    expect(page).toContain('href="/skills/new"');
+    expect(page.indexOf("kit-toolbar")).toBeLessThan(page.indexOf("LIST"));
+  });
+
+  it("give a thing's own page a way back to its list and its menu", () => {
+    const page = html(createElement(DetailPage, {
+      back: { to: "/skills", label: "Skills" }, title: "digest",
+      menu: [{ label: "Delete", danger: true, onSelect: () => undefined }], children: "BODY",
+    }));
+    expect(page).toContain('<a class="kit-back" href="/skills" data-discover="true">← Skills</a>');
+    expect(page).toContain("<h1>digest</h1>");
+    expect(page).toContain('aria-label="More actions"');
   });
 
   it("say which tab is chosen", () => {

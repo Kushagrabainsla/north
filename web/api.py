@@ -1372,7 +1372,7 @@ async def _artifact_owners(task_ids: list[str]) -> dict[str, dict[str, str]]:
     owners: dict[str, dict[str, str]] = {}
     for task_id in task_ids:
         if task_id in flows:
-            owners[task_id] = {"kind": "flow", "name": flows[task_id], "link": "/flows"}
+            owners[task_id] = {"kind": "flow", "name": flows[task_id], "link": f"/flows/{flows[task_id]}"}
         elif task_id in sessions:
             conversation_id, title = sessions[task_id]
             owners[task_id] = {"kind": "session", "name": title or "Session", "link": f"/sessions/{conversation_id}"}

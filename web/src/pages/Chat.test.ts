@@ -34,13 +34,14 @@ describe("the sessions list", () => {
     expect(html).toContain("kit-loading");
   });
 
-  it("opens a session from its row, with pin, archive and a red delete beside it", () => {
+  it("opens a session from its row; pin, rename, archive and a red delete are in the row's ⋯ menu", () => {
     served.data = { "/web/api/conversations?archived=false": [session] };
     const html = sessionsPage();
     expect(html).toMatch(/<a class="kit-table-open" href="\/sessions\/c1"[^>]*>.*Trip planning/);
-    expect(html).toContain('aria-label="Unpin session"');
-    expect(html).toContain('aria-label="Archive session"');
-    expect(html).toMatch(/class="kit-button kit-button-danger kit-button-sm"[^>]*aria-label="Delete session"/);
+    expect(html).toContain('aria-label="Actions for Trip planning"');
+    const menu = html.slice(html.indexOf('role="menu"'));
+    for (const item of ["Unpin", "Rename", "Edit goal", "Archive"]) expect(menu).toContain(`class="kit-menu-item">${item}<`);
+    expect(menu).toContain('class="kit-menu-item kit-menu-item-danger">Delete<');
     expect(html).toContain('aria-label="Search sessions"');
     expect(html).toContain("1 session<");
   });

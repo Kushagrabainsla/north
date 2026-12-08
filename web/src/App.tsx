@@ -6,10 +6,10 @@ import { Approvals } from "./pages/Approvals";
 import { Artifacts } from "./pages/Artifacts";
 import { Memory } from "./pages/Memory";
 import { SettingsPage } from "./pages/Settings";
-import { Skills } from "./pages/Skills";
+import { NewSkillPage, SkillPage, Skills } from "./pages/Skills";
 import { SystemPage } from "./pages/System";
-import { Tools } from "./pages/Tools";
-import { Flows } from "./pages/Flows";
+import { NewToolPage, ToolPage, Tools } from "./pages/Tools";
+import { FlowPage, Flows, NewFlowPage } from "./pages/Flows";
 import { Tasks } from "./pages/Tasks";
 import { ViewPage, Views } from "./pages/Views";
 import { DialogProvider } from "./dialog";
@@ -45,9 +45,16 @@ export function App() {
     <Route path="/inbox" element={<Approvals/>}/>
     <Route path="/approvals" element={<ApprovalsRedirect/>}/>
     <Route path="/memory" element={<Memory/>}/>
+    {/* Each list's row opens the thing's own page; "+ New" is a page too. */}
     <Route path="/skills" element={<Skills/>}/>
+    <Route path="/skills/new" element={<NewSkillPage/>}/>
+    <Route path="/skills/:name" element={<SkillPage/>}/>
     <Route path="/flows" element={<Flows/>}/>
+    <Route path="/flows/new" element={<NewFlowPage/>}/>
+    <Route path="/flows/:name" element={<FlowPage/>}/>
     <Route path="/tools" element={<Tools/>}/>
+    <Route path="/tools/new" element={<NewToolPage/>}/>
+    <Route path="/tools/:name" element={<ToolPage/>}/>
     <Route path="/views" element={<Views/>}/>
     <Route path="/views/:viewId" element={<ViewPage/>}/>
     <Route path="/lights" element={<Navigate to="/views" replace/>}/>

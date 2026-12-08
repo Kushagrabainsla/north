@@ -81,3 +81,16 @@ export function useHealth() {
     : "offline";
   return { ...resource, online, state };
 }
+
+/** The rows a list page shows: those of the chosen filter tab whose text holds the search.
+ *  `kind` names each row's tab ("all" shows every row). One hook for every list page. */
+export function listMatches<R>(rows: R[], query: string, text: (row: R) => string, filter = "all", kind?: (row: R) => string): R[] {
+  const words = query.trim().toLowerCase();
+  return rows.filter(row => (filter === "all" || kind?.(row) === filter) && (!words || text(row).toLowerCase().includes(words)));
+}
+
+export function useListFilter<R>(rows: R[], text: (row: R) => string, kind?: (row: R) => string) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  return { query, setQuery, filter, setFilter, shown: listMatches(rows, query, text, filter, kind) };
+}

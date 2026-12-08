@@ -33,7 +33,8 @@ interface ActionResult {
   confirm?: { title: string; message: string; fingerprint: string };
 }
 
-const ABOUT_PAGES: Record<About["kind"], string> = { flow: "/flows", skill: "/skills", tool: "/tools" };
+/** The page of the flow, skill or tool a view is about. */
+const aboutPage = (about: About) => `/${about.kind}s/${encodeURIComponent(about.name)}`;
 
 const COLUMNS: Column[] = [
   { key: "view", label: "View", width: "minmax(0, 2fr)" },
@@ -136,7 +137,7 @@ export function ViewPage() {
   return <div className="page">
     <PageHeader title={view?.title || "View"} subtitle={view?.description || undefined}
       actions={<>
-        {about && <Button to={ABOUT_PAGES[about.kind]}>{`The ${about.kind} ${about.name}`}</Button>}
+        {about && <Button to={aboutPage(about)}>{`The ${about.kind} ${about.name}`}</Button>}
         <Menu items={[{ label: "Refresh", onSelect: () => void resource.reload() }, ...(view && !draft ? [{ label: "Delete", danger: true, onSelect: () => void remove() }] : [])]}/>
       </>}/>
     {resource.loading && !view ? <Loading/> : resource.error && !view ? <Notice tone="error">{resource.error}</Notice> : view && <Stack>

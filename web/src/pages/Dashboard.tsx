@@ -76,7 +76,7 @@ export function problems(system: DashboardData["system"] | undefined, health: st
   const last = new Map<string, RunLite>();
   for (const run of runs) if (!last.has(run.flow)) last.set(run.flow, run);
   for (const run of last.values()) if (run.status === "cancelled" || run.status === "failed")
-    list.push({ key: `f:${run.flow}`, title: `Flow ${run.flow}`, detail: `last run ${run.status} ${timeAgo(run.started_at)}`, to: `/flows?open=${encodeURIComponent(run.flow)}`, tone: "bad", state: run.status });
+    list.push({ key: `f:${run.flow}`, title: `Flow ${run.flow}`, detail: `last run ${run.status} ${timeAgo(run.started_at)}`, to: `/flows/${encodeURIComponent(run.flow)}`, tone: "bad", state: run.status });
   return list;
 }
 

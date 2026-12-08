@@ -1,16 +1,17 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Folder, FolderOpen, Pin, PinOff, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderOpen, Pin } from "lucide-react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { api, del, patch, post } from "../api";
 import { ErrorNotice, InferenceCategories, Markdown, PageHeader, PromptTelemetry, timeAgo } from "../components";
-import { Button, confirmDelete, Empty, EntityTable, Loading, Notice, ResourceView, Menu, SearchField, Stack, Status, Tabs, Toolbar, type Column } from "../kit";
-import { useResource } from "../hooks";
+import { Button, confirmDelete, Empty, EntityTable, ListPage, Loading, Notice, ResourceView, Menu, Stack, Status, Tabs, type Column, type MenuItem } from "../kit";
+import { useListFilter, useResource } from "../hooks";
 import { useDialog } from "../dialog";
 import type { Approval, Conversation, Signal, Turn, WorkspaceListing } from "../types";
 import { STEP_EVENTS, clock, currentActivity, foldStep, latestThought, spoken, type Step } from "./liveSteps";
 import { ApprovalCard } from "./approvalCard";
 import { EventList } from "../events";
+import { draftKey } from "../askNorth";
 
 /** North's self-checks, rendered live rather than only reachable in the ledger.
  *  Each entry turns one SSE payload into a one-line verdict plus its details. */
@@ -327,64 +328,86 @@ export function sessionsEmptyMessage(search: string, tab: "active" | "archived")
   return tab === "archived" ? "No archived sessions." : "No sessions have been created yet.";
 }
 
+/** Pin, rename, change the goal, archive and delete a session: the same from its row and from its page. */
+function useSessionActions(changed: () => Promise<unknown>, deleted: (session: Conversation) => void) {
+  const dialog = useDialog();
+  const save = async (session: Conversation, change: Partial<Conversation>) => {
+    await patch(`/web/api/conversations/${session.id}`, change);
+    await changed();
+  };
+  const actions = {
+    pin: (session: Conversation) => save(session, { pinned: !session.pinned }),
+    archive: (session: Conversation) => save(session, { archived: !session.archived }),
+    rename: async (session: Conversation) => {
+      const title = await dialog.prompt("What should this session be called?", session.title, { title: "Rename session", confirmLabel: "Rename" });
+      if (title?.trim()) await save(session, { title: title.trim() });
+    },
+    editGoal: async (session: Conversation) => {
+      const goal = await dialog.prompt("What outcome should North keep working toward?", session.goal,
+        { title: "Edit active goal", confirmLabel: "Save goal" });
+      if (goal !== null) await save(session, { goal, goal_status: goal.trim() ? "active" : "idle" });
+    },
+    remove: async (session: Conversation) => {
+      if (!await confirmDelete(dialog, { noun: "session", name: session.title, consequence: DELETE_SESSION_COPY })) return;
+      await del(`/web/api/conversations/${session.id}`);
+      await changed();
+      deleted(session);
+    },
+  };
+  /** The items of a session's ⋯ menu, on its row and on its page. */
+  const menu = (session: Conversation): MenuItem[] => [
+    { label: session.pinned ? "Unpin" : "Pin", onSelect: () => void actions.pin(session) },
+    { label: "Rename", onSelect: () => void actions.rename(session) },
+    { label: "Edit goal", onSelect: () => void actions.editGoal(session) },
+    { label: session.archived ? "Unarchive" : "Archive", onSelect: () => void actions.archive(session) },
+    { label: "Delete", danger: true, onSelect: () => void actions.remove(session) },
+  ];
+  return { ...actions, menu };
+}
+
 export function Sessions() {
   const navigate = useNavigate();
-  const dialog = useDialog();
   const [tab, setTab] = useState<"active" | "archived">("active");
   const sessions = useResource<Conversation[]>(`/web/api/conversations?archived=${tab === "archived"}`, 5000);
-  const [search, setSearch] = useState("");
-  const visibleSessions = useMemo(() => (sessions.data || []).filter(session => session.title.toLowerCase().includes(search.toLowerCase())), [sessions.data, search]);
+  const list = useListFilter(sessions.data || [], session => `${session.title} ${session.goal} ${session.workspace}`);
+  const act = useSessionActions(() => sessions.reload(), () => undefined);
   const createSession = async () => {
     const session = await post<Conversation>("/web/api/conversations", { title: "New session" });
     await sessions.reload();
     navigate(`/sessions/${session.id}`);
   };
-  const togglePinned = async (session: Conversation) => {
-    await patch(`/web/api/conversations/${session.id}`, { pinned: !session.pinned });
-    await sessions.reload();
-  };
-  const toggleArchived = async (session: Conversation) => {
-    await patch(`/web/api/conversations/${session.id}`, { archived: !session.archived });
-    await sessions.reload();
-  };
-  const deleteSession = async (session: Conversation) => {
-    if (!await confirmDelete(dialog, { noun: "session", name: session.title, consequence: DELETE_SESSION_COPY })) return;
-    await del(`/web/api/conversations/${session.id}`);
-    await sessions.reload();
-  };
   const cell = (session: Conversation, key: string) => {
     if (key === "session") return <><b>{session.pinned && <Pin size={11} aria-label="Pinned"/>} {session.title}</b><small>{session.goal || (session.source === "cli" ? "CLI session" : "North session")}</small></>;
     if (key === "workspace") return session.workspace || "No workspace selected";
-    if (key === "activity") return timeAgo(session.updated_at);
+    if (key === "updated") return timeAgo(session.updated_at);
     if (key === "turns") return session.turn_count;
     return <Status value={session.archived ? "archived" : session.goal_status}/>;
   };
-  const rowActions = (session: Conversation) => <>
-    <Button variant="icon" onClick={() => void togglePinned(session)} aria-label={session.pinned ? "Unpin session" : "Pin session"} title={session.pinned ? "Unpin" : "Pin"} icon={session.pinned ? <PinOff size={13}/> : <Pin size={13}/>}/>
-    <Button variant="icon" onClick={() => void toggleArchived(session)} aria-label={session.archived ? "Unarchive session" : "Archive session"} title={session.archived ? "Unarchive" : "Archive"} icon={session.archived ? <ArchiveRestore size={13}/> : <Archive size={13}/>}/>
-    <Button variant="danger" size="sm" onClick={() => void deleteSession(session)} aria-label="Delete session" title="Delete" icon={<Trash2 size={13}/>}/>
-  </>;
-  return <div className="page capability-page session-page">
-    <PageHeader title="Sessions" subtitle="Your conversations with North." actions={<Button variant="primary" onClick={() => void createSession()}>+ New session</Button>} />
-    {sessions.error && sessions.data && <Notice tone="error">{sessions.error}</Notice>}
-    <Toolbar
-      tabs={<Tabs label="Session filter" value={tab} onChange={setTab} items={[{ value: "active", label: "Active" }, { value: "archived", label: "Archived" }]}/>}
-      search={<SearchField label="Search sessions" value={search} onChange={setSearch}
-        count={`${visibleSessions.length} session${visibleSessions.length === 1 ? "" : "s"}`}/>}/>
+  return <ListPage
+    title="Sessions"
+    subtitle="Your conversations with North."
+    className="capability-page session-page"
+    action={<Button variant="primary" onClick={() => void createSession()}>+ New session</Button>}
+    tabs={<Tabs label="Session filter" value={tab} onChange={setTab} items={[{ value: "active", label: "Active" }, { value: "archived", label: "Archived" }]}/>}
+    search={{ value: list.query, onChange: list.setQuery, label: "Search sessions",
+      count: `${list.shown.length} session${list.shown.length === 1 ? "" : "s"}` }}
+    notices={sessions.error && sessions.data && <Notice tone="error">{sessions.error}</Notice>}
+  >
     <ResourceView resource={sessions}>
-      {() => <EntityTable label="Sessions" columns={SESSION_COLUMNS} rows={visibleSessions} rowKey={session => session.id}
-        to={session => `/sessions/${session.id}`} cell={cell} rowActions={rowActions}
-        empty={sessionsEmptyMessage(search, tab)}/>}
+      {() => <EntityTable label="Sessions" columns={SESSION_COLUMNS} rows={list.shown} rowKey={session => session.id}
+        rowName={session => session.title} to={session => `/sessions/${session.id}`} cell={cell} menu={act.menu}
+        empty={sessionsEmptyMessage(list.query, tab)}/>}
     </ResourceView>
-  </div>;
+  </ListPage>;
 }
 
+// The list pages' one column order: the thing, its facts, when it last changed, its state.
 const SESSION_COLUMNS: Column[] = [
   { key: "session", label: "Session", width: "minmax(0, 2fr)" },
   { key: "workspace", label: "Workspace", width: "minmax(0, 1.4fr)" },
-  { key: "activity", label: "Activity", width: "minmax(0, .7fr)" },
   { key: "turns", label: "Turns", width: "minmax(0, .5fr)" },
-  { key: "status", label: "Status", width: "minmax(0, .8fr)" },
+  { key: "updated", label: "Updated", width: "88px" },
+  { key: "status", label: "Status", width: "112px" },
 ];
 
 export function Chat() {
@@ -418,7 +441,7 @@ export function Chat() {
   const follow = useStickToBottom({ initial: "instant", resize: "instant" });
   const openedAtBottom = useRef<string | null>(null);
   const { live, reasoning, signals, steps } = useTaskStreams(room.data?.turns || [], room.reload, approvalResource.reload);
-  useEffect(() => { setPrompt(conversationId ? localStorage.getItem(`north-chat-draft:${conversationId}`) || "" : ""); }, [conversationId]);
+  useEffect(() => { setPrompt(conversationId ? localStorage.getItem(draftKey(conversationId)) || "" : ""); }, [conversationId]);
   useEffect(() => {
     const element = composerInput.current;
     if (!element) return;
@@ -432,7 +455,7 @@ export function Chat() {
     // Another session opens at its bottom too, even if you had scrolled up in the one before.
     void follow.scrollToBottom("instant");
   }, [conversationId, room.data?.id]);
-  const updatePrompt = (value: string) => { setPrompt(value); if (conversationId) { if (value) localStorage.setItem(`north-chat-draft:${conversationId}`, value); else localStorage.removeItem(`north-chat-draft:${conversationId}`); } };
+  const updatePrompt = (value: string) => { setPrompt(value); if (conversationId) { if (value) localStorage.setItem(draftKey(conversationId), value); else localStorage.removeItem(draftKey(conversationId)); } };
   const createSession = async () => {
     const session = await post<Conversation>("/web/api/conversations", { title: "New session" });
     await chats.reload(); navigate(`/sessions/${session.id}`);
@@ -504,21 +527,9 @@ export function Chat() {
     event.target.value = "";
   };
   const respondApproval = async (card: Approval, decision: string, option = "", values: Record<string, unknown> = {}, reason = "") => { try { await post("/orchestrator/approval/respond", { card_id: card.id, decision, chosen_option: option, values, reason }); flash("Response received. North is continuing the task."); await Promise.all([approvalResource.reload(), room.reload()]); } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); } };
-  const rename = async () => {
-    if (!room.data) return;
-    const title = await dialog.prompt("What should this session be called?", room.data.title,
-      { title: "Rename session", confirmLabel: "Rename" });
-    if (title) { await patch(`/web/api/conversations/${room.data.id}`, { title }); await Promise.all([room.reload(), chats.reload()]); }
-  };
-  const editGoal = async () => {
-    if (!room.data) return;
-    const goal = await dialog.prompt("What outcome should North keep working toward?", room.data.goal,
-      { title: "Edit active goal", confirmLabel: "Save goal" });
-    if (goal !== null) {
-      await patch(`/web/api/conversations/${room.data.id}`, { goal, goal_status: goal.trim() ? "active" : "idle" });
-      await Promise.all([room.reload(), chats.reload()]);
-    }
-  };
+  // The same actions as the session's row in the list.
+  const act = useSessionActions(() => Promise.all([room.reload(), chats.reload()]),
+    session => { if (session.id === conversationId) navigate("/sessions"); });
   const markGoalAchieved = async () => {
     if (!room.data) return;
     await patch(`/web/api/conversations/${room.data.id}`, { goal_status: "achieved" });
@@ -538,34 +549,12 @@ export function Chat() {
     } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); return false; }
     finally { setSavingWorkspace(false); }
   };
-  const deleteChat = async (session: Conversation) => {
-    if (!await confirmDelete(dialog, { noun: "session", name: session.title, consequence: DELETE_SESSION_COPY })) return;
-    await del(`/web/api/conversations/${session.id}`);
-    await chats.reload();
-    if (session.id === conversationId) navigate("/sessions");
-  };
-  const togglePinned = async () => {
-    if (!room.data) return;
-    await patch(`/web/api/conversations/${room.data.id}`, { pinned: !room.data.pinned });
-    await Promise.all([room.reload(), chats.reload()]);
-  };
-  const toggleArchived = async () => {
-    if (!room.data) return;
-    await patch(`/web/api/conversations/${room.data.id}`, { archived: !room.data.archived });
-    await Promise.all([room.reload(), chats.reload()]);
-  };
   const currentWorkspace = room.data?.workspace || "";
   const taskRunning = (room.data?.turns || []).some(turn => turn.task_id && ["pending", "running", "queued", "retrying", "paused"].includes(turn.detail?.task.status || ""));
   return <div className={`chat-page session-room ${dragging ? "dragging" : ""}`} onDragEnter={event => { event.preventDefault(); setDragging(true); }} onDragOver={event => event.preventDefault()} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={event => { event.preventDefault(); setDragging(false); void appendFiles(Array.from(event.dataTransfer.files)); }}>
     <section className="chat-room" ref={follow.scrollRef}>
       {!conversationId ? <div className="chat-welcome"><div className="welcome-wordmark" aria-label="North">north<span aria-hidden="true">.</span></div><h1>What are we working on?</h1><p>Start a new session or return to one of your previous sessions.</p><Button variant="primary" onClick={() => void createSession()}>+ New session</Button></div> : room.loading && !room.data ? <Loading/> : !room.data ? <Notice tone="error">{room.error || "Session unavailable"}</Notice> : <>
-        <PageHeader title={room.data.title} subtitle={`${room.data.turns?.length || 0} prompts · ${compactGoal}`} actions={<Menu items={[
-          { label: room.data.pinned ? "Unpin" : "Pin", onSelect: () => void togglePinned() },
-          { label: "Rename", onSelect: () => void rename() },
-          { label: "Edit goal", onSelect: () => void editGoal() },
-          { label: room.data.archived ? "Unarchive" : "Archive", onSelect: () => void toggleArchived() },
-          { label: "Delete", danger: true, onSelect: () => void deleteChat(room.data!) },
-        ]}/>}/>
+        <PageHeader title={room.data.title} subtitle={`${room.data.turns?.length || 0} prompts · ${compactGoal}`} actions={<Menu items={act.menu(room.data)}/>}/>
         {room.error && <Notice tone="error">{room.error}</Notice>}
         <section className="session-goal"><div><small>Active goal</small><p>{room.data.goal || "No goal has been set for this session yet."}</p></div><div><Status value={room.data.goal_status}/>{room.data.goal && room.data.goal_status !== "achieved" && <Button size="sm" onClick={() => void markGoalAchieved()}>Mark achieved</Button>}</div></section>
         <div className="turns" ref={follow.contentRef}>{room.data.turns?.length ? room.data.turns.map((turn, index) => joinedTurn(room.data!.turns!, index) ? <JoinedTurn key={turn.id} turn={turn}/> : <TurnBundle key={turn.id} turn={turn} streamed={turn.task_id ? live[turn.task_id] : ""} reasoning={turn.task_id ? reasoning[turn.task_id] : ""} signals={turn.task_id ? signals[turn.task_id] : []} steps={turn.task_id ? steps[turn.task_id] : []} reload={room.reload} pendingApprovals={(approvalResource.data || []).filter(card => card.task_id === turn.task_id && card.status === "pending")} respondApproval={respondApproval}/>) : <Empty>A fresh room. Your prompts, North's responses and every step of the work will stay together here.</Empty>}</div>

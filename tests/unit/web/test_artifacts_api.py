@@ -104,7 +104,7 @@ async def test_each_task_group_is_named_by_its_flow_session_or_request(tmp_path)
     with bind_services(services):
         owners = {row["task"]: row["owner"] for row in await web_api.list_artifacts()}
 
-    assert owners["flowtask"] == {"kind": "flow", "name": "daily-news-briefing", "link": "/flows"}
+    assert owners["flowtask"] == {"kind": "flow", "name": "daily-news-briefing", "link": "/flows/daily-news-briefing"}
     assert owners["chattask"] == {"kind": "session", "name": "Trip planning", "link": "/sessions/conv1"}
     assert owners["task_plain0000"]["name"] == "Summarise my week"
     assert owners["task_plain0000"]["link"] == "/tasks/task_plain0000"

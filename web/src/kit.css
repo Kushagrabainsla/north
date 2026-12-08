@@ -140,7 +140,12 @@
 .kit-empty { padding: 12px 0; color: var(--faint); font-size: 12px; line-height: 1.55; }
 
 /* ── Table ── */
-.kit-table { border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; background: var(--surface); }
+/* Not overflow: hidden, which cut off a row's ⋯ menu: the first and last rows take the corners. */
+.kit-table { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.kit-table > :first-child { border-radius: 10px 10px 0 0; }
+.kit-table > :last-child { border-radius: 0 0 10px 10px; }
+.kit-table-row-head .kit-table-head { flex: 1; min-width: 0; border-bottom: 0; }
+.kit-table-menu { display: flex; justify-content: flex-end; min-width: 44px; padding-right: 12px; }
 .kit-table-head, .kit-table-open { display: grid; grid-template-columns: var(--kit-columns); gap: 16px; align-items: center; }
 .kit-table-head { padding: 10px 16px; border-bottom: 1px solid var(--line); color: var(--faint); font: 500 11px var(--mono); }
 .kit-table-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
@@ -152,7 +157,6 @@
 .kit-table-cell-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--kit-lines, 1); overflow: hidden; }
 .kit-table-cell b { display: block; font-size: 12px; }
 .kit-table-cell small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.45; }
-.kit-table-actions { display: flex; gap: 4px; padding-right: 12px; }
 .kit-table .kit-empty { padding: 14px 16px; }
 
 /* ── Rows ── */
@@ -212,6 +216,9 @@ button.kit-card-head:hover b, a.kit-card-head:hover b { color: var(--accent); }
 .kit-other-answer input { flex: 1; }
 
 /* ── Page header ── */
+/* The way back from a thing's own page to its list, above the title. */
+.kit-back { display: inline-block; margin-bottom: 8px; color: var(--muted); font: 500 11px var(--mono); text-decoration: none; }
+.kit-back:hover { color: var(--accent); }
 .kit-page-header { display: flex; flex-direction: row; justify-content: space-between; align-items: flex-start; gap: 24px; }
 .kit-page-header h1 { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -.03em; }
 .kit-page-header p { margin: 6px 0 0; max-width: 72ch; color: var(--muted); font-size: 12px; line-height: 1.55; }
@@ -279,7 +286,7 @@ button.kit-card-head:hover b, a.kit-card-head:hover b { color: var(--accent); }
 
 @media (max-width: 680px) {
   .kit-form-fields { grid-template-columns: 1fr; }
-  .kit-table-head { display: none; }
+  .kit-table-row-head { display: none; }
   .kit-table-open { grid-template-columns: 1fr; gap: 4px; }
   .kit-toolbar-actions { margin-left: 0; }
   .kit-row-line { flex-wrap: wrap; }

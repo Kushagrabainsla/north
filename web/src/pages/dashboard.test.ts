@@ -52,7 +52,7 @@ describe("Is anything broken?", () => {
     expect(list.map(problem => problem.title)).toEqual(["Mistral", "gpt-6.1-sol", "Coding agent claude", "Flow nightly-check"]);
     // A ready model and an unconnected browser profile are not problems; each lives on Settings.
     expect(list.map(problem => problem.title)).not.toContain("Groq");
-    expect(list.find(problem => problem.key === "f:nightly-check")?.to).toBe("/flows?open=nightly-check");
+    expect(list.find(problem => problem.key === "f:nightly-check")?.to).toBe("/flows/nightly-check");
   });
 
   it("judges a flow by its newest run only", () => {
