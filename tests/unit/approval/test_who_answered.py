@@ -48,13 +48,13 @@ def test_the_yes_option_is_found_wherever_it_is_listed() -> None:
     assert affirmative_option(["Postgres", "SQLite"]) is None
 
 
-async def test_the_agent_is_told_yolo_answered_its_question_not_the_user(tmp_path: Path) -> None:
+async def test_the_agent_is_told_yolo_answered_for_the_user_in_their_mode(tmp_path: Path) -> None:
     agent = _agent(tmp_path, ApprovalMode.YOLO, StubDecider(None), ApprovalStore())
 
     out = json.loads(await _ask(agent, "Delete it?", ("Yes", "No")))
 
     assert out["answer"] == "Yes"
-    assert "yolo" in out["answered_by"] and "the user has not seen" in out["answered_by"]
+    assert "yolo" in out["answered_by"] and "it is the user's answer" in out["answered_by"]
 
 
 async def test_the_agent_is_told_when_the_user_answered(tmp_path: Path) -> None:

@@ -59,7 +59,9 @@ async def test_autonomous_answers_from_memory_and_keeps_the_reason(tmp_path: Pat
         "success": True,
         "answered": True,
         "answer": "Postgres",
-        "answered_by": "north's memory decider, for the user; the user has not seen this card",
+        "answered_by": (
+            "north's memory decider, for the user, in the approval mode the user chose, so it is the user's answer"
+        ),
     }
     [card] = store.all()
     assert card.reason == "you use Postgres everywhere"

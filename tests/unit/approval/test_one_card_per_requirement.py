@@ -163,7 +163,7 @@ async def test_in_yolo_nothing_asks_and_the_agent_is_told_who_decided() -> None:
     done = await _call(agent, "delete", {"target": "old_safe.log"})
 
     assert asked["approved"] and done["success"]
-    assert "yolo" in asked["decided_by"] and "the user has not seen" in asked["decided_by"]
+    assert "yolo" in asked["decided_by"] and "it is the user's answer" in asked["decided_by"]
     assert store.pending() == [] and len(store.all()) == 1  # one resolved record, decided by yolo
 
 

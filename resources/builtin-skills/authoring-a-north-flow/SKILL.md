@@ -33,6 +33,7 @@ Select an enabled `profile_id` for each browser tool call from the saved profile
 - Every step names a `skill` with an execution contract, gives concrete `instructions`, and gives its `inputs`. Agents and tools belong to the skill's contract, never to a step.
 - A saved choice (a folder, a list, a limit) is a literal value in the step's `inputs`: `folder: ~/Reading`. `${inputs.x}` is only for a value that a person gives new for each run; a flow has no place to save such a value, and a schedule gives none.
 - Safety is the step's `approval`, because a sentence in the instructions does not stop a tool: `never` refuses changes, `on_mutation` asks before each change, `before_step` asks once before the step starts. A step's approval can be stricter than its skill's minimum, never looser.
+- Write "get approval for X" in the instructions, never "ask the user" or "wait for the user": the user's approval mode decides who answers (the user, their earlier answers, or north for them), and an answer from the mode is the user's answer.
 - Bound every step: limits, timeouts, and duplicate handling. Never "all" without a maximum.
 - Keep user-specific paths and preferences in the step's `inputs`, not in the skill or the instruction text.
 

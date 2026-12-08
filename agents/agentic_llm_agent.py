@@ -1257,7 +1257,7 @@ class AgenticLLMAgent(LLMAgent):
             title=str(params.get("title") or "Approve what north is about to do")[:160],
             message=str(params.get("message") or ""),
         )
-        decided_by = _ANSWERED_BY.get(decision.decided_by, "north; the user has not seen this card")
+        decided_by = _ANSWERED_BY.get(decision.decided_by, _ANSWERED_BY_NORTH)
         if not decision.allowed:
             return json.dumps(
                 {
@@ -1506,14 +1506,19 @@ _EMPTY: tuple[Any, ...] = (None, "", [], {})
 # Who answered a card, as the agent is told it. Told only the answer, an agent
 # reported north's yolo answers as yours: "you've said you'll delete it yourself",
 # "You approved the deletion", for cards you never saw.
+# Who answered, for the model. Every answer but the user's own came from the approval mode the user chose, and
+# counts as the user's answer: "the user has not seen this card" made the agent refuse an Autonomous yes to a
+# batch, because the flow said to send nothing until the user approved (2026-11-24). CODING_STYLE §16.1.4.
+_YOUR_MODE = "in the approval mode the user chose, so it is the user's answer"
 _ANSWERED_BY: dict[str, str] = {
     DecidedBy.YOU: "the user",
-    DecidedBy.REPLAY: "north, replaying the user's own answer to the same card",
-    DecidedBy.SAFE_LIST: "north's safe list; the user has not seen this card",
-    DecidedBy.MEMORY_DECIDER: "north's memory decider, for the user; the user has not seen this card",
-    DecidedBy.YOLO: "north in yolo mode, which says yes to everything; the user has not seen this card",
-    DecidedBy.NORTH: "north's fixed rules; the user has not seen this card",
+    DecidedBy.REPLAY: f"north, from the user's own earlier answer, {_YOUR_MODE}",
+    DecidedBy.SAFE_LIST: f"north's safe list, {_YOUR_MODE}",
+    DecidedBy.MEMORY_DECIDER: f"north's memory decider, for the user, {_YOUR_MODE}",
+    DecidedBy.YOLO: f"north in yolo mode, {_YOUR_MODE}",
+    DecidedBy.NORTH: f"north's fixed rules, {_YOUR_MODE}",
 }
+_ANSWERED_BY_NORTH = f"north, {_YOUR_MODE}"
 
 
 def _tool_input(payload: AgentPayload, params: dict[str, Any]) -> ToolInput:
@@ -1534,7 +1539,7 @@ def _tool_input(payload: AgentPayload, params: dict[str, Any]) -> ToolInput:
 
 
 def _answered_by(card: Card) -> str:
-    return _ANSWERED_BY.get(card.decided_by or DecidedBy.YOU, "north; the user has not seen this card")
+    return _ANSWERED_BY.get(card.decided_by or DecidedBy.YOU, _ANSWERED_BY_NORTH)
 
 
 def _one_copy(tool: Tool, data: dict[str, Any]) -> dict[str, str]:
