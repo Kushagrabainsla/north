@@ -237,7 +237,7 @@ async def test_tasks_get_separate_sessions_that_survive_a_restart(adapter, profi
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_page_scripts_parse():
     scripts = [
-        bridge._SNAPSHOT_SCRIPT % {"limit": 10},
+        bridge._SNAPSHOT_SCRIPT % {"limit": 10, "focus": "true"},
         bridge._LOCATE_SCRIPT % {"selector": json.dumps("#a")},
         bridge._TABLES_SCRIPT % {"limit": 5, "query": json.dumps("")},
         bridge._ASSERT_SCRIPT % {"kind": '"text"', "condition": '"contains"', "expected": '"x"', "selector": '""'},

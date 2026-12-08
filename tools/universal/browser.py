@@ -38,7 +38,7 @@ from tools.models import ToolInput, ToolOutput
 from tools.universal.browser_accounts import BrowserAccounts, Pick, site_of
 from tools.universal.browser_describe import describe_and_look, describe_browser_call
 from tools.universal.browser_query import query_script
-from tools.universal.browser_taskwindow import TaskWindowBrowser, page_chars
+from tools.universal.browser_taskwindow import FOCUS_PARAM, TaskWindowBrowser, page_chars
 from utils.net import HostNotFoundError, UnsafeUrlError, validate_public_url
 from utils.processes import stop_process_group
 from utils.spans import span
@@ -91,6 +91,11 @@ _STEP_KEYS_REFUSED = ("profile_id", "task_id", "steps", "urls")
 _STEP_RESULT_CHARS = 8_000
 # What the page shows after an action that changes it, so the model needs no inspect to see the result.
 _PAGE_VIEW_LIMIT = 60
+# What a page view in an existing profile left out, said once above it, so the model knows to inspect.
+_PAGE_VIEW_SCOPES = {
+    "dialog": "Only the open dialog is shown; inspect shows the whole page.",
+    "main": "The main content comes first, then the rest of the page.",
+}
 _VIEW_AFTER = frozenset({"click", "dblclick", "press", "select", "check", "uncheck"})
 # A failed action shows the page too: a wait that ran out (12), an element not found or covered (23), and
 # the model's next call was an inspect just to see why (2026-11-10 to 11-22).
@@ -669,6 +674,8 @@ def _format_page_view(page: dict[str, Any]) -> str:
     if page.get("error"):
         return f"### Page now\nNorth could not read the page: {page['error']}"
     head = f"### Page now: {page.get('title') or ''} - {page.get('url') or ''}".rstrip(" -")
+    if note := _PAGE_VIEW_SCOPES.get(page.get("scope", "")):
+        head += f"\n{note}"
     return f"{head}\n```yaml\n{page.get('snapshot') or ''}\n```"
 
 
@@ -1863,15 +1870,20 @@ class BrowserTool(Tool):
             await self._existing_browser.aclose()
 
     async def _page_view(self, input: ToolInput, base: dict[str, Any]) -> dict[str, Any]:
-        """The page as it is now, short: its url, title and the elements one can act on, with their uids."""
-        view = await self.run(
-            input.model_copy(update={"params": {**base, "action": "inspect", "limit": _PAGE_VIEW_LIMIT, "_step": True}})
-        )
+        """The page as it is now, short: its url, title and the elements one can act on, with their uids.
+
+        In an existing profile it shows the open dialog alone, else the main content first (`FOCUS_PARAM`).
+        """
+        params = {**base, "action": "inspect", "limit": _PAGE_VIEW_LIMIT, "_step": True, FOCUS_PARAM: True}
+        view = await self.run(input.model_copy(update={"params": params}))
         if not view.success:
             return {"error": view.error or "the page could not be read"}
         data = view.data or {}
         snapshot = data.get("snapshot") or data.get("tree") or ""  # chrome-agent names it tree
-        return {"url": data.get("url", ""), "title": data.get("title", ""), "snapshot": snapshot}
+        page = {"url": data.get("url", ""), "title": data.get("title", ""), "snapshot": snapshot}
+        if data.get("scope"):
+            page["scope"] = data["scope"]
+        return page
 
     async def _step_stop(self, profile: BrowserProfile | None, params: dict[str, Any]) -> str:
         """Why a list must stop before this step, or "": it would send or spend, or north cannot see it.

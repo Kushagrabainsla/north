@@ -105,6 +105,10 @@ _SIDE_EFFECT = "Possible side-effect in debug-evaluate"
 # What V8 says when it stops a read-only script that ran past the extension's time limit (10 s).
 _TERMINATED = "Execution was terminated"
 
+# The page view's own inspect param: show what an action brought up (the open dialog, else the main
+# content first), not the page from its top. The model never sends it.
+FOCUS_PARAM = "_focus"
+
 _PAGE_CHANGING = frozenset(
     {"goto", "navigate", "click", "dblclick", "fill", "type", "press", "select", "check", "uncheck", "eval", "upload"}
 )
@@ -124,6 +128,15 @@ const roleOf = el => el.getAttribute("role")
 const nameOf = el => (el.getAttribute("aria-label") || (el.labels && el.labels[0] && el.labels[0].innerText)
   || (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) ? el.placeholder || el.name || "" : el.innerText)
   || el.getAttribute("title") || el.getAttribute("alt") || "").trim().replace(/\\s+/g, " ").slice(0, 200);
+// Roles whose text name is the start of all the text they hold, not a label. Such a name is shown only
+// when the page gave one (aria-label): inspect lists the text under them, so the copy was 200 wasted chars.
+const SUMMARIES = new Set(["main", "navigation", "banner", "contentinfo", "complementary", "region", "search",
+  "form", "dialog", "alertdialog", "list", "table", "grid", "group", "toolbar", "menu", "menubar", "tablist",
+  "listbox", "tree"]);
+const labelOf = el => {
+  const role = roleOf(el);
+  return SUMMARIES.has(role) ? (el.getAttribute("aria-label") || "").trim().slice(0, 200) : nameOf(el);
+};
 """
 )
 
@@ -131,15 +144,21 @@ const nameOf = el => (el.getAttribute("aria-label") || (el.labels && el.labels[0
 # element so later calls can find it. Existing tags are kept, so a uid an agent
 # or approval card saw keeps naming the same element. Plain text is uid=-. It walks the page as it is
 # shown: into open shadow roots and through slots, so a dialog in a shadow root is listed too.
+# Text that only repeats the name of the control it is in is left out: the name already holds it.
+#
+# With focus (the page view after an action), the open dialog is all there is to see; else the main
+# content comes first and the rest of the page fills what the limit leaves. The page view read the page
+# from the top: on LinkedIn its 60 lines were skip links and the nav bar, the same after every click,
+# and never the dialog the click opened, so the model read the dialog in a second call (2026-12-08).
 _SNAPSHOT_SCRIPT = (
     _ELEMENT_JS
     + """
-const limit = %(limit)d;
+const limit = %(limit)d, focus = %(focus)s;
 const shown = el => getComputedStyle(el).visibility !== "hidden" && el.getClientRects().length > 0;
 let next = Number(document.documentElement.dataset.northNext || 0);
 const lines = [];
-const walk = (el, depth) => {
-  if (lines.length >= limit || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName)) return;
+const walk = (el, depth, owner, skip) => {
+  if (lines.length >= limit || el === skip || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName)) return;
   // A hidden element is not listed, but its children still are: wrappers with
   // display: contents or visibility: hidden can hold visible content.
   if (el.type === "hidden" || getComputedStyle(el).display === "none") return;
@@ -147,17 +166,34 @@ const walk = (el, depth) => {
   const interactive = shown(el) && (role || el.isContentEditable || el.hasAttribute("onclick") || el.tabIndex >= 0);
   if (interactive) {
     if (!el.dataset.northUid) el.dataset.northUid = "n" + (++next);
+    const name = labelOf(el);
+    owner = SUMMARIES.has(role) ? "" : name;
     lines.push("  ".repeat(depth) + "uid=" + el.dataset.northUid + " " + (role || el.tagName.toLowerCase())
-      + " " + JSON.stringify(nameOf(el)));
+      + " " + JSON.stringify(name));
   } else if (!flatChildren(el).length && shown(el) && el.innerText && el.innerText.trim()) {
     const words = el.innerText.trim().replace(/\\s+/g, " ").slice(0, 200);
-    lines.push("  ".repeat(depth) + "uid=- text " + JSON.stringify(words));
+    if (!owner.includes(words)) lines.push("  ".repeat(depth) + "uid=- text " + JSON.stringify(words));
   }
-  for (const child of flatChildren(el)) walk(child, depth + (interactive ? 1 : 0));
+  for (const child of flatChildren(el)) walk(child, depth + (interactive ? 1 : 0), owner, skip);
 };
-walk(document.body || document.documentElement, 0);
+const page = document.body || document.documentElement;
+// A region with display: contents has no box of its own, but its content is shown (MDN's <main>).
+const drawn = el => getComputedStyle(el).display === "contents"
+  ? getComputedStyle(el).visibility !== "hidden" : shown(el);
+const DIALOGS = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]";
+const dialogs = focus ? deepAll(DIALOGS).filter(drawn) : [];
+const main = focus ? deepAll("main, [role=main]").find(drawn) : null;
+let scope = "page";
+if (dialogs.length) {
+  scope = "dialog";
+  walk(dialogs[dialogs.length - 1], 0, "", null);  // the last one opened is on top
+} else if (main) {
+  scope = "main";
+  walk(main, 0, "", null);
+  walk(page, 0, "", main);
+} else walk(page, 0, "", null);
 document.documentElement.dataset.northNext = String(next);
-JSON.stringify({snapshot: lines.join("\\n"), url: location.href, title: document.title})
+JSON.stringify({snapshot: lines.join("\\n"), url: location.href, title: document.title, scope})
 """
 )
 
@@ -173,7 +209,7 @@ if (el && el.isConnected) {
   const r = el.getBoundingClientRect();
   const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
   const hit = deepFromPoint(x, y);
-  out = {found: true, x, y, role: roleOf(el) || el.tagName.toLowerCase(), name: JSON.stringify(nameOf(el)),
+  out = {found: true, x, y, role: roleOf(el) || el.tagName.toLowerCase(), name: JSON.stringify(labelOf(el)),
     reachable: !!hit && (hit === el || flatContains(el, hit) || flatContains(hit, el))};
 }
 JSON.stringify(out)
@@ -193,7 +229,7 @@ if (!deepQuery('[data-north-uid="' + uid + '"]')) {
   const hits = [];
   for (const el of deepAll()) {
     if ((roleOf(el) || el.tagName.toLowerCase()) !== role || !shown(el)) continue;
-    if (JSON.stringify(nameOf(el)) === name) hits.push(el);
+    if (JSON.stringify(labelOf(el)) === name) hits.push(el);
     if (hits.length > 1) break;
   }
   if (hits.length === 1) { hits[0].dataset.northUid = uid; out = "found"; }
@@ -890,13 +926,14 @@ class TaskWindowBrowser:
 
     async def _inspect(self, profile: BrowserProfile, task_id: str, session: str, params: dict) -> dict:
         limit = min(max(int(params.get("limit") or 100), 1), 1000)
-        page = await self._script(profile, session, _SNAPSHOT_SCRIPT % {"limit": limit})
+        focus = "true" if params.get(FOCUS_PARAM) else "false"
+        page = await self._script(profile, session, _SNAPSHOT_SCRIPT % {"limit": limit, "focus": focus})
         seen = self._seen.setdefault((profile.id, task_id), {})
         for line in page["snapshot"].splitlines():
             uid, _, rest = line.strip().removeprefix("uid=").partition(" ")
             role, _, name = rest.partition(" ")
             seen[uid] = (role, name)
-        return {"snapshot": page["snapshot"], "url": page["url"], "title": page["title"]}
+        return {"snapshot": page["snapshot"], "url": page["url"], "title": page["title"], "scope": page["scope"]}
 
     async def _click(self, profile: BrowserProfile, task_id: str, session: str, params: dict, *, double: bool) -> dict:
         if params.get("xy") and not (params.get("uid") or params.get("selector")):
@@ -1042,7 +1079,7 @@ class TaskWindowBrowser:
                 )
                 return SimpleNamespace(stdout=json.dumps({"result": self._text(result)}))
             if action == "inspect":
-                page = await self._script(profile, session, _SNAPSHOT_SCRIPT % {"limit": 1000})
+                page = await self._script(profile, session, _SNAPSHOT_SCRIPT % {"limit": 1000, "focus": "false"})
                 return SimpleNamespace(stdout=json.dumps({"snapshot": page["snapshot"]}))
             raise RuntimeError("Unsupported page read.")
 

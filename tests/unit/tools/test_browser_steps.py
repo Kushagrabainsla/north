@@ -24,6 +24,7 @@ from config.strategy import NorthSettings
 from tests.conftest import bind_approvals
 from tools.models import ToolInput, ToolOutput
 from tools.universal.browser import BrowserTool
+from tools.universal.browser_taskwindow import FOCUS_PARAM
 
 pytestmark = pytest.mark.usefixtures("chrome_installed")
 
@@ -279,6 +280,45 @@ async def test_a_single_click_shows_the_page_after_it(settings) -> None:
 
     assert native.ran == ["click", "inspect"]
     assert "### Page now: T - u" in tool.format_output(output.data)
+
+
+async def test_the_page_view_after_a_click_shows_the_dialog_it_opened(settings) -> None:
+    """The page view asks the bridge for the open dialog, and tells the model that it shows only that."""
+    native = _bridge()
+    asked = []
+
+    async def call(profile, params):
+        native.ran.append(params["action"])
+        if params["action"] == "inspect":
+            asked.append(params.get(FOCUS_PARAM))
+            snapshot = 'uid=n9 dialog "Add a note"'
+            return ToolOutput(success=True, data={"snapshot": snapshot, "url": "u", "title": "T", "scope": "dialog"})
+        return ToolOutput(success=True, data={"action": params["action"]})
+
+    native.call = AsyncMock(side_effect=call)
+    tool = BrowserTool(north_settings=settings, existing_browser=native)
+
+    output = await tool.run(ToolInput(params={"action": "click", "uid": "n4", "profile_id": "work", "task_id": TASK}))
+
+    assert asked == [True]
+    assert "Only the open dialog is shown; inspect shows the whole page." in tool.format_output(output.data)
+
+
+async def test_the_model_s_own_inspect_shows_the_whole_page(settings) -> None:
+    native = _bridge()
+    asked = []
+    plain = native.call.side_effect
+
+    async def call(profile, params):
+        asked.append(params.get(FOCUS_PARAM))
+        return await plain(profile, params)
+
+    native.call = AsyncMock(side_effect=call)
+    tool = BrowserTool(north_settings=settings, existing_browser=native)
+
+    await tool.run(ToolInput(params={"action": "inspect", "profile_id": "work", "task_id": TASK}))
+
+    assert asked == [None]
 
 
 async def test_a_read_shows_no_extra_page_view(settings) -> None:
