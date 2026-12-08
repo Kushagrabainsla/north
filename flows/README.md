@@ -14,7 +14,6 @@ The runner is `FlowRunner` in `tools/universal/flow_runner.py`.
 | `validation.py` | `validate_flow_capabilities`, `schedulable_flow_error`, `step_tools`, `STEP_TOOLS`, `resolve_execution_tools`, `schema_errors`, `FlowValidationReport` | Checks that each step can run: the skill exists and is active, the inputs match the skill contract, the approval is not below the skill's minimum, and each tool exists. |
 | `store.py` | `FlowRunStore`, `FlowRun` | SQLite checkpoints of flow runs (table `flow_runs`): status, current step, inputs and step outputs. It never runs code. |
 | `exceptions.py` | `FlowError`, `FlowNotFoundError`, `FlowParseError` | Registry errors. |
-| `judge.py` | `judge_step`, `Judgement` | After a step of the user's flow passes its checks, one model call (`flow_judge`) compares its output with the skill's `success_criteria`: yes, no or unknown. A "no" or "unknown" makes the run need attention. |
 
 ## The FLOW.yaml format
 
@@ -39,7 +38,7 @@ steps:                         # a non-empty list; step names are unique
 
 - `orchestrator/app.py` `_build_flows` makes `FlowRegistry(builtin_dir=resources/builtin-flows, learned_dir=~/.north/flows)`.
 - `orchestrator/app.py` makes `FlowRunStore(~/.north/flow_runs.db)` and calls `pause_interrupted` at startup. The nightly cleanup calls `prune`.
-- `tools/universal/flow_runner.py` (`FlowRunner`) runs steps and writes checkpoints. `tools/universal/create_flow.py`, `use_flow.py` and `flow_schedules.py` make, show and schedule flows.
+- `tools/universal/flow_runner.py` (`FlowRunner`) runs steps and writes checkpoints; `tools/universal/flow_judge.py` checks a finished step of the user's flow against its skill's `success_criteria` (yes, no or unknown), and a "no" or "unknown" makes the run need attention. `tools/universal/create_flow.py`, `use_flow.py` and `flow_schedules.py` make, show and schedule flows.
 - `orchestrator/api/cron.py`, `tools/universal/flow_schedules.py` and `web/extensions.py` call `schedulable_flow_error` before they put a flow on a schedule.
 - `web/extensions.py` parses, checks and lists flows and runs for the dashboard.
 - The public interface is `flows/__init__.py` `__all__`: `FLOW_FILENAME`, `Flow`, `FlowRegistry`, `FlowRun`, `FlowRunStore`, `FlowSource`, `FlowStep`.

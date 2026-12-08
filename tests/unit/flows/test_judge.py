@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 
-from flows.judge import COMPONENT, judge_step
 from flows.store import FlowRunStore
 from inference.models import CompletionResponse
 from tests.conftest import MockInferenceRouter
 from tests.unit.flows.test_runner import FakeAgent, FakeAgents, _skills, _users_flow
+from tools.universal.flow_judge import COMPONENT, judge_step
 from tools.universal.flow_runner import FlowRunner
 
 _FLOW = """name: demo

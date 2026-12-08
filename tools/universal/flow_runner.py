@@ -17,7 +17,6 @@ from approval import ApprovalDecision
 from approval.continuation import CardOutcome
 from approval.interaction import UserInteraction
 from flows.exceptions import FlowNotFoundError
-from flows.judge import judge_step
 from flows.models import FlowSource, flow_fingerprint
 from flows.registry import FlowRegistry
 from flows.store import FlowRun, FlowRunStore
@@ -28,6 +27,7 @@ from flows.validation import (
 )
 from inference.exceptions import missing_resource
 from skills.checks import run_checks
+from tools.universal.flow_judge import judge_step
 from utils.handoff import ensure_handoff_dir, missing_artifact_paths
 from utils.tasks import spawn
 from utils.time import format_local, localnow
@@ -102,7 +102,7 @@ class FlowRunner:
         judge_router=None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
-        # Checks a finished step against its skill's success criteria (`flows.judge`); None checks nothing.
+        # Checks a finished step against its skill's success criteria (`flow_judge`); None checks nothing.
         self._judge_router = judge_router
         # Stops the scheduled job that runs a flow, by its id: a run's task id is its job's id.
         self._stop_job = stop_job
