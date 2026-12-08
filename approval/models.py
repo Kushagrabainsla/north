@@ -201,6 +201,8 @@ class Card(BaseModel):
     action_label: str = ""
     # What a standing rule made from this card's answer would name (`Action.rule_scope`); "" when none can.
     rule_scope: str = ""
+    # What kind of action this card is about (`Action.kind_of`): your answer decides the same kind again.
+    kind_of: str = ""
     # Which of `options` mean no. Declared when the card is made: read from the
     # words, "Discard" and "Don't send" were recorded as approvals.
     rejecting: list[str] = Field(default_factory=list)
@@ -247,6 +249,7 @@ class Card(BaseModel):
         action_key: str = "",
         rejecting: Sequence[str] | None = None,
         rule_scope: str = "",
+        kind_of: str = "",
     ) -> Card:
         """Build a card with a fresh id and the defaults every caller wants.
 
@@ -273,6 +276,7 @@ class Card(BaseModel):
             source=source,
             action_key=action_key,
             rule_scope=rule_scope,
+            kind_of=kind_of,
         )
 
     @property

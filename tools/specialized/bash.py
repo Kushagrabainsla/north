@@ -339,6 +339,9 @@ class BashTool(Tool):
             leaves_sandbox=bool(outside),
             obviously_destructive=deletes_a_root(command)
             or any(hint in command for hint in _OBVIOUS_DESTRUCTIVE_HINTS),
+            # The same command in the same folder, writing to the same folders, is the same kind.
+            kind_of=f"run `{command}` in {cwd or boundary or 'no folder'}"
+            + (f" writing to {', '.join(outside)}" if outside else ""),
         )
 
     def format_output(self, data: dict[str, Any]) -> str:

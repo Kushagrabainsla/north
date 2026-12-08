@@ -342,6 +342,7 @@ class Approvals:
             action_key=request.action.describe(),
             # A rule is offered only for a yes that may stand for the next one: no send, spend or north setting.
             rule_scope=request.action.rule_scope if may_replay_yes(request.action) else "",
+            kind_of=request.action.kind_of,
         )
 
 

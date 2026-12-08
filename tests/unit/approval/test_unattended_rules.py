@@ -361,3 +361,22 @@ async def test_a_step_list_counts_its_rules_only_when_it_runs(store) -> None:
     _switch_on_browser(store)
     await _policy(store).rule(_browser("steps", parts=("goto", "click")))
     assert all(rule.fire_count == 0 for rule in store.all() if rule.kind == "browser")
+
+
+async def test_in_autonomous_your_yes_to_a_kind_decides_the_next_one(tmp_path) -> None:
+    """The daily outreach asked about each new invitation of a kind you had approved (issue #134)."""
+    from approval.approval_memory import ApprovalMemory
+    from approval.models import Card, CardType
+
+    memory = ApprovalMemory(tmp_path / "memory.db")
+    kind = 'browser Click "Send invitation" on www.linkedin.com in profile p1'
+    card = Card.new(type=CardType.APPROVAL, agent="browser", title="Send", message="Ada", kind_of=kind)
+    memory.record("browser", "send to Ada", "approved", card=card)
+    policy = ApprovalPolicy(mode_provider=lambda: ApprovalMode.AUTONOMOUS, approval_memory=memory)
+    send = Action(
+        agent="browser", kind=ActionKind.BROWSER, summary="send to Alan", reaches_third_party=True, kind_of=kind
+    )
+
+    assert (await policy.rule(send)).verdict is Verdict.ALLOW
+    memory.record("browser", "send to Bo", "rejected", card=card)
+    assert (await policy.rule(send)).verdict is Verdict.REFUSE  # a later no wins

@@ -139,6 +139,8 @@ class GhTool(Tool):
                 read_only=call.action not in _MUTATING_ACTIONS,
                 leaves_sandbox=call.action in _MUTATING_ACTIONS,
                 reaches_third_party=call.action in _POSTING_ACTIONS,
+                # A comment on another PR of the same repository is the same kind; the text and number differ.
+                kind_of=f"gh {call.action} in {call.cwd}",
             ),
             title="GitHub Operation - Approval Required",
             message=f"```\n{' '.join(call.cmd)}\n```",

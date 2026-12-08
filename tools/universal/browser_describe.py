@@ -252,6 +252,10 @@ def _request(action: str, params: dict[str, Any], page: _Page, element: _Element
             reaches_third_party=sends,
             spends_money=spends,
             details=message,
+            # The same control's words on the same site is the same kind; a uid alone names no kind.
+            kind_of=(
+                f"browser {headline} on {urlparse(page.url).netloc}" if element and element.text and page.url else ""
+            ),
         ),
         title=f"Browser - {headline}",
         message=message,

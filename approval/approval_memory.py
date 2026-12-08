@@ -259,6 +259,25 @@ class ApprovalMemory:
             return None
         return str(row["decision"]) if row else None
 
+    def recall_kind(self, agent: str, kind_of: str) -> str | None:
+        """Your latest yes or no to an action of the same kind (`Action.kind_of`), or None.
+
+        Only your own answers count: a ruling north made for you is not a decision of yours.
+        """
+        if not kind_of:
+            return None
+        try:
+            with open_db_connection(self._db_path) as conn:
+                row = conn.execute(
+                    "SELECT decision FROM decisions WHERE agent = ? AND kind = ? AND decided_by = ? "
+                    "AND decision IN (?, ?) ORDER BY decided_at DESC, id DESC LIMIT 1",
+                    (agent, kind_of, DecidedBy.YOU, *_REPLAYABLE),
+                ).fetchone()
+        except Exception:
+            logger.warning("ApprovalMemory: could not read decisions of kind %r", kind_of, exc_info=True)
+            return None
+        return str(row[0]) if row else None
+
     def all_decisions(self) -> list[dict[str, object]]:
         """Every action north replays a decision for, with your latest answer, newest first.
 
@@ -458,8 +477,8 @@ class ApprovalMemory:
             with open_db_connection(self._db_path) as conn:
                 conn.execute(
                     "INSERT INTO decisions (card_id, fingerprint, agent, signature, decision, chosen_option, reason, "
-                    "decided_by, card_source, title, summary, edited_fields, decided_at, flow) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "decided_by, card_source, title, summary, edited_fields, decided_at, flow, kind) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         card.id if card else "",
                         fp,
@@ -477,6 +496,7 @@ class ApprovalMemory:
                         json.dumps(edited_fields or []),
                         datetime.now(UTC).isoformat(),
                         self._flow_for(card),
+                        card.kind_of if card else "",
                     ),
                 )
         except Exception:

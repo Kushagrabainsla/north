@@ -40,7 +40,7 @@ _DECISIONS_INDEXES = (
 )
 # Columns added after the table was first made. ``flow`` is the flow whose run asked
 # ('' for a chat or other work): an answer read later says where it came from (#133).
-_ADDED_COLUMNS = {"flow": "TEXT NOT NULL DEFAULT ''"}
+_ADDED_COLUMNS = {"flow": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''"}
 # The vector of each decision's text, kept by the hash of that text: what
 # `ApprovalMemory.matching` ranks by. Derived data, cleared when the embedding model changes.
 DECISION_VECTORS = "decision_vectors"
