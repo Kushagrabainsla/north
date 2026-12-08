@@ -47,6 +47,8 @@ _LAUNCH_WAIT_SECONDS = 30
 # A click waits this long for its element to be drawn, uncovered and still, looking again each pause.
 _CLICKABLE_SECONDS = 3
 _CLICKABLE_PAUSE = 0.1
+# After a check's click, how long the page may take to show the new state.
+_CHECKED_SECONDS = 1
 # An extension reload restarts its worker, which reconnects to the daemon within a few seconds.
 _RELOAD_WAIT_TENTHS = 150
 _TASK_GROUP = "North"  # TaskWindow allows one or two words
@@ -199,20 +201,41 @@ JSON.stringify({snapshot: lines.join("\\n"), url: location.href, title: document
 
 # Where an element is on screen, after scrolling it into view, and what it is,
 # so a click lands on the element the approval described or not at all.
+# A control's own label counts as the control, as a browser and Playwright count it: a click on the label
+# goes to the control. Sites hide a checkbox under its styled label (LinkedIn's "Filter by People"), and
+# 20 clicks on it ended "another element covers this one" in one run (2026-12-08). When the control itself
+# cannot be hit at all, north clicks its label.
 _LOCATE_SCRIPT = (
     _ELEMENT_JS
     + """
 const el = deepQuery(%(selector)s);
 let out = {found: false};
 if (el && el.isConnected) {
-  el.scrollIntoView({block: "center", inline: "center"});
-  const r = el.getBoundingClientRect();
-  const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
-  const hit = deepFromPoint(x, y);
-  out = {found: true, x, y, role: roleOf(el) || el.tagName.toLowerCase(), name: JSON.stringify(labelOf(el)),
-    reachable: !!hit && (hit === el || flatContains(el, hit) || flatContains(hit, el))};
+  const labels = [...(el.labels || [])].filter(label => label.getClientRects().length);
+  const spotOf = target => {
+    target.scrollIntoView({block: "center", inline: "center"});
+    const r = target.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    const hit = deepFromPoint(x, y);
+    const reachable = !!hit && (hit === el || flatContains(el, hit) || flatContains(hit, el)
+      || labels.some(label => flatContains(label, hit)));
+    return {x, y, reachable};
+  };
+  let spot = spotOf(el);
+  if (!spot.reachable && labels.length) spot = spotOf(labels[0]);
+  out = {found: true, ...spot, role: roleOf(el) || el.tagName.toLowerCase(), name: JSON.stringify(labelOf(el))};
 }
 JSON.stringify(out)
+"""
+)
+
+# Whether a checkbox, radio or switch is checked now: true, false, or null when nothing matches.
+_CHECKED_SCRIPT = (
+    DEEP_JS
+    + """
+const el = deepQuery(%(selector)s);
+JSON.stringify(!el ? null : typeof el.checked === "boolean" && el.tagName === "INPUT" ? el.checked
+  : el.getAttribute("aria-checked") === "true")
 """
 )
 
@@ -781,8 +804,10 @@ class TaskWindowBrowser:
             }
         if action in {"click", "dblclick"}:
             return await self._click(profile, task_id, session, params, double=action == "dblclick")
-        if action in {"fill", "select", "check", "uncheck"}:
-            value = {"check": True, "uncheck": False}.get(action, str(params.get("value", "")))
+        if action in {"check", "uncheck"}:
+            return await self._check(profile, task_id, session, params, wanted=action == "check")
+        if action in {"fill", "select"}:
+            value = str(params.get("value", ""))
             await self._tool(
                 profile, "form_input", {"selector": _selector(params), "value": value, "sessionToken": session}
             )
@@ -959,6 +984,27 @@ class TaskWindowBrowser:
         arguments = {"action": kind, "x": x, "y": y, "human": False, "sessionToken": session}
         await self._tool(profile, "computer", arguments)
         return {"x": x, "y": y}
+
+    async def _check(self, profile: BrowserProfile, task_id: str, session: str, params: dict, *, wanted: bool) -> dict:
+        """Make a checkbox checked (*wanted*) or not, as Playwright's check does: click it, then read it back.
+
+        It set the checked property instead. A page's own code does not see that: LinkedIn's "Filter by
+        People" stayed off, each call still reported success, and the model checked it 60 times (2026-12-08).
+        """
+        code = _CHECKED_SCRIPT % {"selector": json.dumps(_selector(params))}
+        state = await self._script(profile, session, code)
+        if state is None:
+            raise BridgeInputError("Element was not found or was removed; inspect again.")
+        if state == wanted:
+            return {"checked": wanted, "changed": False}
+        await self._click(profile, task_id, session, params, double=False)
+        deadline = asyncio.get_running_loop().time() + _CHECKED_SECONDS
+        while (state := await self._script(profile, session, code)) != wanted:
+            if asyncio.get_running_loop().time() >= deadline:
+                now = "checked" if state else "not checked"
+                raise BridgeInputError(f"Clicking did not change its state: it is still {now}. Inspect the page.")
+            await asyncio.sleep(_CLICKABLE_PAUSE)
+        return {"checked": wanted, "changed": True}
 
     async def _clickable(self, profile: BrowserProfile, session: str, selector: str) -> dict:
         """Where to click *selector*, once it is on the page, not covered and has stopped moving.

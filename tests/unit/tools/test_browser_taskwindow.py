@@ -504,3 +504,44 @@ async def test_a_click_on_a_vanished_uid_lands_on_the_element_found_again(adapte
     output = await adapter.call(profile, {"action": "click", "task_id": "t", "uid": "n4"})
 
     assert output.success and (output.data["x"], output.data["y"]) == (7, 8)
+
+
+def _checkbox_looks(*states):
+    """The page reads of a check: its state, then two looks at where to click, then its state again."""
+    spot = {"found": True, "reachable": True, "x": 7, "y": 8, "role": "checkbox", "name": '"Filter by People"'}
+    first, *after = states
+    return [first, spot, spot, *after]
+
+
+@pytest.mark.asyncio
+async def test_check_clicks_the_box_and_reads_it_back(adapter, profile):
+    """Setting the property did not reach LinkedIn's own code: "success" 60 times, filter still off."""
+    adapter._script = AsyncMock(side_effect=_checkbox_looks(False, True))
+    adapter._tool = AsyncMock(return_value=text("clicked"))
+
+    output = await adapter.call(profile, {"action": "check", "task_id": "t", "selector": "#people"})
+
+    assert output.success and output.data["changed"] is True
+    assert [call.args[1] for call in adapter._tool.call_args_list] == ["computer"]  # a click, not form_input
+
+
+@pytest.mark.asyncio
+async def test_check_fails_when_the_click_did_not_change_the_box(adapter, profile, monkeypatch):
+    monkeypatch.setattr(bridge, "_CHECKED_SECONDS", 0)
+    adapter._script = AsyncMock(side_effect=_checkbox_looks(False, False))
+    adapter._tool = AsyncMock(return_value=text("clicked"))
+
+    output = await adapter.call(profile, {"action": "check", "task_id": "t", "selector": "#people"})
+
+    assert not output.success and "did not change its state: it is still not checked" in output.error
+
+
+@pytest.mark.asyncio
+async def test_check_on_a_box_already_checked_does_nothing(adapter, profile):
+    adapter._script = AsyncMock(return_value=True)
+    adapter._tool = AsyncMock()
+
+    output = await adapter.call(profile, {"action": "check", "task_id": "t", "selector": "#people"})
+
+    assert output.success and output.data["changed"] is False
+    adapter._tool.assert_not_awaited()

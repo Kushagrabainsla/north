@@ -36,6 +36,7 @@ from agents.context_compaction import (
 from agents.llm_agent import LLMAgent
 from agents.models import AgentPayload
 from agents.reasoning import ReasoningStreamSplitter, strip_reasoning
+from agents.repeated_calls import NOTE_AT, RepeatedCalls, stopped_answer, with_repeat_note
 from agents.schemas import ASK_USER_SCHEMA, FIND_TOOLS_SCHEMA, REQUEST_APPROVAL_SCHEMA, REQUEST_SECRET_SCHEMA
 from agents.tool_output_reduction import salient_excerpt
 from agents.tool_results import extract_success as _extract_success
@@ -166,6 +167,8 @@ class _RunTally:
     stopped_change: str | None = None
     # Whether the run left a card for the user to decide.
     left_for_user: bool = False
+    # The same call with the same result, counted for stuck detection (not saved: a resumed run starts over).
+    repeats: RepeatedCalls = field(default_factory=RepeatedCalls)
 
     def evidence(self) -> dict[str, Any]:
         """What the run did that its answer is checked against, saved with its progress."""
@@ -346,13 +349,14 @@ class AgenticLLMAgent(LLMAgent):
         payload: AgentPayload,
         tool_map: dict[str, Tool],
         messages: list[dict],
+        repeats: RepeatedCalls | None = None,
     ) -> list[tuple[str, bool]]:
         """Execute the requested tool calls and update logging/history.
 
         Read-only calls run concurrently; mutating calls run sequentially so two
         edits to the same file cannot race. Results are returned in call order.
         Returns ``(tool_name, success)`` per call as evidence for output
-        verification.
+        verification. *repeats* counts calls that give the same result again (`agents.repeated_calls`).
         """
         # Announce every call *before* execution so the UI shows live in-progress
         # state rather than a retrospective log after the tool has already finished.
@@ -392,6 +396,8 @@ class AgenticLLMAgent(LLMAgent):
             result_str, view = _take_view(result_str, tool_map.get(call.name))
             if view:
                 views[call.name] = view
+            if repeats is not None and (times := repeats.count(call.name, call.params, result_str)) >= NOTE_AT:
+                result_str = with_repeat_note(result_str, times, _NORTH_NOTE)
             without_views.append((call, result_str, success, images))
         self._append_tool_call_exchange(messages, without_views)
         _keep_newest_views(messages, views)
@@ -659,7 +665,9 @@ class AgenticLLMAgent(LLMAgent):
 
             for call in response.calls:
                 tally.note_call(call.name)
-            evidence = await self._handle_tool_calls_response(response.calls, payload, tool_map, messages)
+            evidence = await self._handle_tool_calls_response(
+                response.calls, payload, tool_map, messages, tally.repeats
+            )
             if payload.execution_profile == "quick_readonly":
                 if any(self._is_mutating_call(call, tool_map) for call in response.calls):
                     await self._escalate_execution_profile(payload, "mutating_tool")
@@ -671,6 +679,9 @@ class AgenticLLMAgent(LLMAgent):
                 mutating = self._is_mutating_call(call, tool_map)
                 tally.note_outcome(name, call.params, mutating=mutating, success=success)
             await self._save_progress(payload, messages, messages_read, iteration + 1, tally)
+            if tally.repeats.stuck:
+                answer = stopped_answer(tally.repeats.stuck)
+                return tally.answer(answer, answer[:_SUMMARY_CHARS], outcome="blocked")
 
         return tally.answer(
             "Reached the maximum number of reasoning steps without a final answer.",

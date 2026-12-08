@@ -159,3 +159,49 @@ def test_a_page_with_no_main_is_read_from_its_top(tmp_path) -> None:
     page = _snapshot(tmp_path, "page({main: false})", focus=True)
     assert page["scope"] == "page"
     assert _lines(page)[0] == 'uid=n1 link "Skip to main content"'
+
+
+_HIDDEN_BOX = """
+page();
+const box = node("INPUT", {attrs: {"aria-label": "Filter by People"}});
+box.type = "checkbox";
+box.isConnected = true;
+const label = node("LABEL", {text: "People"});
+box.labels = [label];
+document.body.children.push(box, label);
+box.parentNode = label.parentNode = document.body;
+for (const el of [box, label]) el.scrollIntoView = () => {};
+box.getBoundingClientRect = () => ({left: 0, top: 0, width: 1, height: 1});
+label.getBoundingClientRect = () => ({left: 100, top: 40, width: 60, height: 20});
+document.querySelector = () => box;
+document.elementFromPoint = (x, y) => (x === 130 ? label : globalThis.cover || label);
+"""
+
+
+def _locate(tmp_path: Path, setup: str) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node to run the page script")
+    code = bridge._LOCATE_SCRIPT % {"selector": json.dumps("input")}
+    script = tmp_path / "locate.js"
+    script.write_text(f"{_FAKE_PAGE}\n{setup};\nconsole.log(eval({json.dumps(code)}));\n", encoding="utf-8")
+    done = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20, check=True)
+    return json.loads(done.stdout)
+
+
+def test_a_checkbox_under_its_own_label_can_be_clicked(tmp_path) -> None:
+    """LinkedIn's "Filter by People": 20 clicks ended "another element covers this one" (2026-12-08)."""
+    spot = _locate(tmp_path, _HIDDEN_BOX)
+    assert spot["reachable"] is True
+    assert (spot["x"], spot["y"]) == (1, 1)  # its label is on top of it there: a click goes to the box
+
+
+def test_a_checkbox_that_cannot_be_hit_is_clicked_on_its_label(tmp_path) -> None:
+    spot = _locate(tmp_path, _HIDDEN_BOX + "globalThis.cover = node('DIV', {text: 'banner'});")
+    assert spot["reachable"] is True
+    assert (spot["x"], spot["y"]) == (130, 50)  # the label's center
+
+
+def test_an_element_covered_by_something_else_is_still_refused(tmp_path) -> None:
+    setup = _HIDDEN_BOX + "globalThis.cover = node('DIV', {text: 'banner'}); label.getClientRects = () => [];"
+    assert _locate(tmp_path, setup)["reachable"] is False
