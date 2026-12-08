@@ -114,6 +114,10 @@ class GhTool(Tool):
         "required": ["action"],
     }
 
+    def mutates(self, params: dict[str, Any] | None = None) -> bool:
+        """A read (pr_view, issue_list, run_view, ...) changes nothing: it runs in every mode, with no card."""
+        return str((params or {}).get("action") or "").strip() in _MUTATING_ACTIONS
+
     def format_output(self, data: dict[str, Any]) -> str:
         stdout = str(data.get("stdout", "")).strip()
         if "pr/diff" in str(data.get("command", "")) or "pr diff" in str(data.get("command", "")):

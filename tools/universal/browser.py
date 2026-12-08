@@ -1326,26 +1326,29 @@ class BrowserTool(Tool):
         return self._existing_browser.outcome_unknown(profile, str(params.get("task_id") or "default"))
 
     def mutates(self, params: dict[str, Any] | None = None) -> bool:
-        """Classify writes and any use of a signed-in profile per call; True means the approval layer decides.
+        """Whether this call can change something; True means the approval layer decides.
 
-        Every call in a profile goes to the approval layer, which remembers what you
-        allowed in the task: the yes to opening a site covers reading it for the rest
-        of the task (see `_read_scope`). The browser kept that memory itself and it
-        failed, so every page asked again (issue #76, W7). Listing profiles never asks.
+        A read runs in every mode, in a signed-in profile too: opening a page, reading it, querying,
+        inspecting, a screenshot, a wait or a check change nothing, as `fetch_url` changes nothing.
+        Every call in a profile went to the approval layer, so reading a site you are signed in to cost a
+        card or a model call (2026-12-08). A click, typing, a key press, an upload or a script can change
+        something; a script that Chrome proves only reads is then decided as a read (`_describe`).
         """
         values = params or {}
         action = str(values.get("action") or "").strip().lower()
-        if action == "list_profiles":
-            return False
         if action == "close":
             # Closing shuts only the tabs this task opened, as the task's end does: no card. A run waited
             # 6 minutes for one (2026-12-08). It still asks when an earlier action's outcome is unknown, as a
             # close clears that guard (TaskWindowBrowser), so a person decides what comes after it.
             return self._outcome_unknown(values)
-        if values.get("profile_id"):
-            return True
+        if action == "preflight":
+            return bool(values.get("profile_id"))  # it can start the profile's Chrome in the background
         if action == "steps":
-            return any(isinstance(s, dict) and s.get("action") in self._MUTATING_ACTIONS for s in values["steps"])
+            # A script in a list can only read: Chrome stops it before any change (`_steps_problem`).
+            return any(
+                isinstance(s, dict) and s.get("action") in self._MUTATING_ACTIONS and s.get("action") != _READ_ONLY_STEP
+                for s in values["steps"]
+            )
         return action in self._MUTATING_ACTIONS
 
     def _note_page(self, key: tuple[str, str], action: str, params: dict[str, Any], success: bool) -> None:
@@ -1559,6 +1562,8 @@ class BrowserTool(Tool):
                         agent="browser",
                         kind=ActionKind.BROWSER,
                         operation="eval",
+                        mutating=False,
+                        read_only=True,  # proved, not guessed: a read runs in every mode
                         summary=f"read the page with a script in {label}",
                         args=json.dumps({"js": params.get("js"), "profile_config": config_id}, sort_keys=True),
                         scope=read_scope,

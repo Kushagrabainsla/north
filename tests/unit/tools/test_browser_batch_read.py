@@ -118,7 +118,7 @@ async def test_a_batch_that_cannot_run_is_refused_before_any_card(params, proble
     assert not store.all(10)
 
 
-async def test_a_batch_on_one_site_asks_once_and_covers_reading_that_site(tmp_path, profile) -> None:
+async def test_a_batch_read_never_asks(tmp_path, profile) -> None:
     settings = NorthSettings(tmp_path / "settings.json")
     settings.set_browser_profiles([profile])
     native = Mock()
@@ -137,9 +137,10 @@ async def test_a_batch_on_one_site_asks_once_and_covers_reading_that_site(tmp_pa
         await running
         return message
 
-    assert "Open and read 5 pages on linkedin.com" in await asks(action="read", urls=URLS)
+    # Reading pages is a read, in a signed-in profile too: no card in any mode (2026-12-08).
+    assert await asks(action="read", urls=URLS) == ""
     assert await asks(action="read", url="https://www.linkedin.com/in/someone-else/") == ""
-    assert "on example.org, linkedin.com" in await asks(action="read", urls=[URLS[0], "https://example.org/"])
+    assert await asks(action="read", urls=[URLS[0], "https://example.org/"]) == ""
 
 
 async def test_north_s_own_browser_reads_a_batch_page_by_page_in_one_call() -> None:

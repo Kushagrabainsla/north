@@ -8,7 +8,6 @@ the call is refused and the agent asks you.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import shutil
 import sqlite3
@@ -148,14 +147,10 @@ async def test_a_call_that_names_no_profile_uses_the_one_signed_in_and_says_so(t
         BrowserTool(north_settings=settings, existing_browser=native, accounts=accounts), ApprovalMode.ASK, store=store
     )
 
-    running = asyncio.create_task(tool.execute(ToolInput(params={"action": "goto", "url": LINKEDIN, "task_id": "t"})))
-    while not store.pending():
-        await asyncio.sleep(0.01)
-    [card] = store.pending()
-    assert card.title == "Browser: School"  # the card names the picked profile
-    store.resolve(card.id, "approved", decided_by="you")
-    output = await running
+    # Opening a page is a read: it runs in every mode, Ask included, with no card.
+    output = await tool.execute(ToolInput(params={"action": "goto", "url": LINKEDIN, "task_id": "t"}))
 
+    assert not store.pending()
     assert native.call.await_args.args[0].id == "school"
     assert output.data["picked_profile"].startswith("School (school): signed in on linkedin.com as Ada Lovelace")
 

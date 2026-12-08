@@ -227,13 +227,13 @@ async def test_a_yes_covers_only_that_exact_list(settings) -> None:
     assert len(await _cards(tool, store, _call(changed))) == 1
 
 
-async def test_a_list_that_only_reads_an_opened_site_needs_no_new_card(settings) -> None:
+async def test_a_list_that_only_reads_needs_no_card(settings) -> None:
     store = ApprovalStore()
     tool = bind_approvals(
         BrowserTool(north_settings=settings, existing_browser=_bridge()), ApprovalMode.ASK, store=store
     )
 
-    assert await _cards(
+    assert not await _cards(
         tool,
         store,
         ToolInput(params={"action": "goto", "url": "https://search.example/", "profile_id": "work", "task_id": TASK}),
@@ -244,7 +244,7 @@ async def test_a_list_that_only_reads_an_opened_site_needs_no_new_card(settings)
         {"action": "wait", "condition": "text", "pattern": "Next"},
     ]
     assert await _cards(tool, store, _call(reads)) == []
-    assert len(await _cards(tool, store, _call([{"action": "goto", "url": "https://other.example/"}]))) == 1
+    assert await _cards(tool, store, _call([{"action": "goto", "url": "https://other.example/"}])) == []
 
 
 async def test_in_autonomous_mode_the_decider_rules_once_for_a_list(settings) -> None:
@@ -451,7 +451,7 @@ async def test_a_list_that_opens_a_page_and_reads_it_with_a_script_needs_no_new_
     opened = ToolInput(
         params={"action": "goto", "url": "https://search.example/", "profile_id": "work", "task_id": TASK}
     )
-    assert await _cards(tool, store, opened)
+    assert not await _cards(tool, store, opened)
     assert await _cards(tool, store, _call(READ)) == []
 
 
@@ -460,7 +460,7 @@ async def test_the_card_of_a_list_shows_its_script_whole(settings) -> None:
     native = _reading_bridge(ToolOutput(success=True, data={"action": "eval", "read_only": True, "result": 1}))
     tool = bind_approvals(BrowserTool(north_settings=settings, existing_browser=native), ApprovalMode.ASK, store=store)
 
-    [card] = await _cards(tool, store, _call(READ))
+    card = await tool.describe(_call(READ))  # a list that only reads raises no card: its text, as a card shows it
 
     assert "2. Read the page with a script that Chrome stops before any change:" in card.message
     assert READ[1]["js"] in card.message

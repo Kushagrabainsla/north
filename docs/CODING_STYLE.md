@@ -1424,6 +1424,14 @@ routine work must leave the user's window, active tab and keyboard focus unchang
 Foreground-only work asks through the existing interaction layer first. Third-party
 code that touches personal data is audited, pinned, and never auto-updated.
 
+### 16.1.4 What Is a Read, and Who Decides
+
+A **read** is a call that cannot change anything and cannot send anything to a person: opening or reading a page (in a signed-in profile too), a query, `pr_view`, a `fetch_url`. A read runs in every mode, with no card and no model call. Each tool answers per call in `Tool.mutates(params)`; a tool with read and change actions must answer per action (`tests/unit/architecture/test_reads_always_run.py`). Recording the world (camera, microphone) is not a read.
+
+**The mode decides who approves, never a prompt.** A flow or skill says "get approval for X", not "ask the user". The mode routes it: the user, the safe list, the user's past decisions on the same kind of action, or the approval model. An answer from the mode is the user's answer.
+**Why:** reads went to cards and models (the browser in a signed-in profile, `gh` reads), and a flow's "send nothing until the user approves" made the agent refuse an Autonomous yes (2026-11-24, 12-08).
+**How to apply:** a new tool with mixed actions overrides `mutates`; never write "ask the user" into a skill, flow or agent prompt for an approval.
+
 ### 16.2 Confidence Scoring
 
 ```python
