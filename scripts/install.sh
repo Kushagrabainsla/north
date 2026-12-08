@@ -43,7 +43,8 @@ fi
 # ── 3. Install north CLI ──────────────────────────────────────────────────────
 
 info "Installing north CLI from GitHub..."
-uv tool install "git+$REPO@main" --force --no-cache -q
+# uv's own Python: python.org's macOS build cannot load SQLite extensions, which memory search needs.
+uv tool install --managed-python "git+$REPO@main" --force --no-cache -q
 success "north CLI installed"
 
 # Make sure the uv tool bin is on PATH for the rest of this session

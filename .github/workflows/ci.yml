@@ -223,17 +223,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Set up uv
+      # uv's own Python, as north installs it: python.org's macOS build cannot load
+      # SQLite extensions, so meaning search was off and recall tests failed there.
+      - name: Set up uv and its Python
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.12"
 
       - name: Install dependencies
+        env:
+          UV_MANAGED_PYTHON: "1"
         run: uv sync --locked
 
       - name: Run tests
@@ -241,6 +241,7 @@ jobs:
           NORTH_HOME: /tmp/north-ci
           NORTH_ENV: test
           NORTH_OPENROUTER_API_KEY: ci-dummy-key
+          UV_MANAGED_PYTHON: "1"
         run: uv run pytest -x -q --tb=short -m "not integration"
 
   test-macos:
@@ -253,17 +254,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Set up uv
+      # uv's own Python, as north installs it: python.org's macOS build cannot load
+      # SQLite extensions, so meaning search was off and recall tests failed there.
+      - name: Set up uv and its Python
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.12"
 
       - name: Install dependencies
+        env:
+          UV_MANAGED_PYTHON: "1"
         run: uv sync --locked
 
       - name: Run tests
@@ -271,4 +272,5 @@ jobs:
           NORTH_HOME: /tmp/north-ci
           NORTH_ENV: test
           NORTH_OPENROUTER_API_KEY: ci-dummy-key
+          UV_MANAGED_PYTHON: "1"
         run: uv run pytest -q --tb=short -m "not integration"

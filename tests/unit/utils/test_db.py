@@ -120,3 +120,33 @@ def test_sqlite_vec_loaded(tmp_path: Path):
     with open_db_connection(db_path) as conn:
         version = conn.execute("SELECT vec_version()").fetchone()[0]
         assert version.startswith("v")
+
+
+# Memory's meaning search needs sqlite-vec. On CI's macOS runner, uv picked python.org's Python, which
+# cannot load SQLite extensions; the load failed with no message and six recall tests failed instead.
+
+
+def test_vector_search_loads_on_this_python() -> None:
+    """If this fails, north and its tests run on a Python that cannot load SQLite extensions: use uv's own."""
+    from utils.db import load_vector_search
+
+    conn = sqlite3.connect(":memory:")
+    assert load_vector_search(conn) == ""
+    distance = conn.execute("SELECT vec_distance_cosine('[1, 0]', '[1, 0]')").fetchone()[0]
+    assert distance == pytest.approx(0.0)
+
+
+def test_a_python_that_cannot_load_extensions_says_why_once(monkeypatch, caplog) -> None:
+    import utils.db as db
+
+    class NoExtensions:  # python.org's macOS sqlite3.Connection has no enable_load_extension
+        pass
+
+    monkeypatch.setattr(db, "_vector_search_warned", False)
+    with caplog.at_level("WARNING", logger="utils.db"):
+        first = db.load_vector_search(NoExtensions())  # type: ignore[arg-type]
+        second = db.load_vector_search(NoExtensions())  # type: ignore[arg-type]
+
+    assert first == second == db.VECTOR_SEARCH_FIX
+    assert "--managed-python" in first
+    assert [record.getMessage() for record in caplog.records].count(f"Vector search is off: {first}") == 1

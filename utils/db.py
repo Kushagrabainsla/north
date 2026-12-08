@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import sqlite3
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # Thread-local storage: each thread caches one connection per canonical db_path,
 # and tracks transaction nesting depth.
@@ -22,6 +25,38 @@ _local = threading.local()
 # connections across threads, with automatic cleanup of terminated thread connections.
 _registry_lock = threading.Lock()
 _thread_conns: dict[int, dict[str, sqlite3.Connection]] = {}
+
+
+VECTOR_SEARCH_FIX = (
+    "this Python cannot load SQLite extensions (python.org's macOS build cannot); "
+    "memory recalls by words alone. Reinstall north with uv's own Python: "
+    "uv tool install --managed-python --force <north source>"
+)
+_vector_search_warned = False
+
+
+def load_vector_search(conn: sqlite3.Connection) -> str:
+    """Load sqlite-vec, which memory's meaning search needs. Returns "" when it loaded, else why not.
+
+    The load was inside `contextlib.suppress(Exception)`: on a Python that cannot load SQLite
+    extensions, meaning search was off and nothing said so. The reason is logged once.
+    """
+    global _vector_search_warned
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        return ""
+    except AttributeError:
+        why = VECTOR_SEARCH_FIX
+    except Exception as exc:
+        why = f"sqlite-vec did not load ({exc}); memory recalls by words alone"
+    if not _vector_search_warned:
+        _vector_search_warned = True
+        logger.warning("Vector search is off: %s", why)
+    return why
 
 
 def _prune_dead_threads_locked() -> None:
@@ -56,12 +91,7 @@ def _get_pooled_connection(db_path: Path) -> tuple[str, sqlite3.Connection]:
                 if tid in _thread_conns:
                     _thread_conns[tid].pop(key, None)
     conn = sqlite3.connect(key)
-    with contextlib.suppress(Exception):
-        import sqlite_vec
-
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
+    load_vector_search(conn)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")

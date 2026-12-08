@@ -118,7 +118,7 @@ def test_local_update_installs_editable_without_pulling(tmp_path, monkeypatch) -
     )
 
     assert result.exit_code == 0
-    assert commands == [["uv", "tool", "install", "--editable", "--force", str(checkout.resolve())]]
+    assert commands == [["uv", "tool", "install", "--managed-python", "--editable", "--force", str(checkout.resolve())]]
     assert all("pull" not in command for command in commands)
 
 

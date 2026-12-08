@@ -2259,7 +2259,7 @@ def _update_local_checkout(project_root: Path, options: _UpdateOptions) -> None:
     was_running = _stop_server_if_running(options.port)
 
     _install(
-        ["uv", "tool", "install", "--editable", "--force", str(project_root)],
+        ["uv", "tool", "install", *_MANAGED_PYTHON, "--editable", "--force", str(project_root)],
         port=options.port,
         was_running=was_running,
     )
@@ -2268,6 +2268,11 @@ def _update_local_checkout(project_root: Path, options: _UpdateOptions) -> None:
     typer.secho("✓ north installed from the local checkout.", fg=typer.colors.GREEN)
     if options.restart:
         _start_server_process(options.port)
+
+
+# uv's own Python, never a system one: python.org's macOS build cannot load SQLite extensions,
+# so memory's meaning search (sqlite-vec) was off with no message.
+_MANAGED_PYTHON = ("--managed-python",)
 
 
 def _update_from_git(install_url: str, options: _UpdateOptions) -> None:
@@ -2285,7 +2290,7 @@ def _update_from_git(install_url: str, options: _UpdateOptions) -> None:
         )
 
     _install(
-        ["uv", "tool", "install", _pinned_git_spec(install_url), "--force", "--no-cache", "-q"],
+        ["uv", "tool", "install", *_MANAGED_PYTHON, _pinned_git_spec(install_url), "--force", "--no-cache", "-q"],
         port=options.port,
         was_running=was_running,
     )
