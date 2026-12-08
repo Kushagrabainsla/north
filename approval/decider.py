@@ -100,6 +100,25 @@ _FROM_CHAT = (
     "The user started this run from chat. Their messages in this session are below, and they can see what north does."
 )
 _NOT_FROM_CHAT = "This run did not start from chat: a schedule, a flow or a program started it. Nobody is watching."
+# What the model may reply, and when it may leave the decision to the user. It could abstain on anything, and
+# an abstain put the card to the user: in Autonomous mode north asked about a LinkedIn search (57 minutes
+# waiting) and about closing its own tab (2026-12-07, 12-08). Only an action that must cite the user may
+# abstain; any other action is approved or rejected, as Claude Code's auto mode decides it.
+_NEEDS_COVER_RULE = (
+    "If the request sends something to a person, spends money or leaves the sandbox or the workspace (the facts "
+    "above say so), approve it only when a message or an item above that the user stated covers exactly this "
+    'action, and cite it in "used". If nothing covers it, do not guess: reply with the decision "abstain" and '
+    "one line saying what is missing, and the user will be asked."
+)
+_DECIDE_RULE = (
+    "This request sends nothing, spends nothing, destroys nothing and stays in the sandbox. Decide it: approve "
+    "or reject. You cannot leave it to the user: when nothing above bears on it, decide as a careful person "
+    "acting for them would. A reject goes back to the agent with your reason, and the agent tries another way."
+)
+_ANSWER_RULE = (
+    "Answer the question: you cannot leave it to the user. When nothing above bears on it, answer as a careful "
+    "person acting for them would."
+)
 
 
 @dataclass(frozen=True)
@@ -184,6 +203,8 @@ class MemoryDecider:
             facts=subject.facts,
             options=", ".join(subject.options) if subject.options else "none - answer in your own words",
             content=_UNTRUSTED_TAG.sub("", subject.content)[:_CONTENT_CHARS],
+            cover_rule=_cover_rule(subject),
+            decisions=_decisions(subject),
         )
         try:
             response = await self._inference_router.complete(
@@ -204,6 +225,10 @@ class MemoryDecider:
             logger.warning("Memory decider: the model call failed - the card waits for you", exc_info=True)
             return None
         if isinstance(reply, dict) and str(reply.get("decision") or "").strip().lower() == "abstain":
+            if _must_decide(subject):
+                # Not one of its choices here: unsure about a harmless action is a no the agent can work around.
+                reason = str(reply.get("reason") or "no reason given").strip()
+                return Answer(ApprovalDecision.REJECTED, "", f"North was not sure: {reason}", DecidedBy.MEMORY_DECIDER)
             # Asked for when nothing you stated covers a step out of the sandbox; it was logged "unreadable".
             logger.info(
                 "Memory decider: abstained on a %s from %s (%s) - the card waits for you",
@@ -382,6 +407,28 @@ def _read_reply(reply: Any, subject: _Subject, items: list[_Item]) -> Answer | N
     if subject.options:
         option = next((choice for choice in subject.options if choice.lower() == option.lower()), "")
     return Answer(ApprovalDecision.ANSWERED, option, reason, DecidedBy.MEMORY_DECIDER, used) if option else None
+
+
+def _cover_rule(subject: _Subject) -> str:
+    """The rule for leaving *subject* to the user: only an action that must cite the user may be left."""
+    if subject.kind == "question":
+        return _ANSWER_RULE
+    return _DECIDE_RULE if _must_decide(subject) else _NEEDS_COVER_RULE
+
+
+def _decisions(subject: _Subject) -> str:
+    """The decisions the model may reply for *subject*, as the reply format lists them."""
+    if subject.kind == "question":
+        return '"answer"'
+    return '"approve" | "reject"' if _must_decide(subject) else '"approve" | "reject" | "abstain"'
+
+
+def _must_decide(subject: _Subject) -> bool:
+    """A plain action that needs no cover: the model decides it, and never leaves it to the user.
+
+    Prepared work keeps "abstain": its fields are what a person is meant to read (a batch of invitations).
+    """
+    return subject.kind == "action" and not subject.needs_cover
 
 
 def _is_a_guess(answer: Answer, subject: _Subject) -> bool:

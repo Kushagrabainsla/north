@@ -480,3 +480,36 @@ async def test_a_script_cannot_be_a_step_in_north_s_own_browser(tmp_path) -> Non
 
     assert not output.success and "only in your own Chrome profiles" in output.error
     assert not store.all(10)
+
+
+def test_closing_the_task_s_own_tab_asks_nothing(settings) -> None:
+    """A run waited 6 minutes for a card to close its own tab (2026-12-08)."""
+    native = _bridge()
+    native.outcome_unknown = Mock(return_value=False)
+    tool = BrowserTool(north_settings=settings, existing_browser=native)
+
+    assert tool.mutates({"action": "close", "profile_id": "work", "task_id": TASK}) is False
+
+
+def test_closing_after_an_action_with_an_unknown_outcome_still_asks(settings) -> None:
+    """A close clears the guard against repeating that action, so a person decides."""
+    native = _bridge()
+    native.outcome_unknown = Mock(return_value=True)
+    tool = BrowserTool(north_settings=settings, existing_browser=native)
+
+    assert tool.mutates({"action": "close", "profile_id": "work", "task_id": TASK}) is True
+
+
+async def test_a_list_names_each_step_that_changes_something_for_the_safe_list(settings) -> None:
+    native = _bridge()
+    tool = BrowserTool(north_settings=settings, existing_browser=native)
+    steps = [
+        {"action": "goto", "url": "https://search.example/"},
+        *SEARCH,
+        {"action": "eval", "js": "document.title"},  # can only read: not a part
+        {"action": "read", "url": "https://search.example/b"},
+    ]
+
+    request = await tool.describe(_call(steps))
+
+    assert request.action.parts == ("goto", "fill", "click", "goto")

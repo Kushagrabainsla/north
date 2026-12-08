@@ -618,6 +618,22 @@ def _steps_problem(params: dict[str, Any], *, read_only_scripts: bool = True) ->
     return ""
 
 
+def _changing_parts(steps: list[dict[str, Any]], mutating: frozenset[str]) -> tuple[str, ...]:
+    """The operation of each step that opens a page or changes one, for the safe list (`Action.parts`).
+
+    Opening a page is "goto" however a step names it. A script in a list can only read: Chrome stops it before
+    any change, so it is not a part. Waits, queries and checks read only.
+    """
+    parts = []
+    for step in steps:
+        action = str(step.get("action") or "")
+        if action in _NAVIGATING_ACTIONS:
+            parts.append("goto")
+        elif action in mutating and action != _READ_ONLY_STEP:
+            parts.append(action)
+    return tuple(parts)
+
+
 def _step_target(step: dict[str, Any]) -> str:
     """What a step acts on, in the words of its own params: for a card line and the step's result."""
     action = str(step.get("action") or "")
@@ -1302,6 +1318,13 @@ class BrowserTool(Tool):
         profile = next((p for p in self._profiles() if p.id == profile_id and p.enabled), None)
         return self._existing_browser is not None and profile is not None and profile.context == "existing"
 
+    def _outcome_unknown(self, params: dict[str, Any]) -> bool:
+        """Whether an action in this task's tab of your own Chrome ended with its outcome unknown."""
+        profile = next((p for p in self._profiles() if p.id == params.get("profile_id")), None)
+        if profile is None or profile.context != "existing" or self._existing_browser is None:
+            return False
+        return self._existing_browser.outcome_unknown(profile, str(params.get("task_id") or "default"))
+
     def mutates(self, params: dict[str, Any] | None = None) -> bool:
         """Classify writes and any use of a signed-in profile per call; True means the approval layer decides.
 
@@ -1314,6 +1337,11 @@ class BrowserTool(Tool):
         action = str(values.get("action") or "").strip().lower()
         if action == "list_profiles":
             return False
+        if action == "close":
+            # Closing shuts only the tabs this task opened, as the task's end does: no card. A run waited
+            # 6 minutes for one (2026-12-08). It still asks when an earlier action's outcome is unknown, as a
+            # close clears that guard (TaskWindowBrowser), so a person decides what comes after it.
+            return self._outcome_unknown(values)
         if values.get("profile_id"):
             return True
         if action == "steps":
@@ -1493,6 +1521,7 @@ class BrowserTool(Tool):
                 agent="browser",
                 kind=ActionKind.BROWSER,
                 operation="steps",
+                parts=_changing_parts(steps, self._MUTATING_ACTIONS),
                 summary=f"{label}: {len(steps)} browser steps on {where}",
                 command=where,
                 args=json.dumps({"steps": steps, "profile_config": config_id}, sort_keys=True),

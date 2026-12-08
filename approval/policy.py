@@ -159,6 +159,9 @@ class Action:
     # or spends money ("" for never). Set by the approval layer from its own record, so it is a
     # fact north established, shown on the card and to the memory decider. Not part of the identity.
     done_before: str = ""
+    # For an action made of steps (a browser step list): the operation of each step that changes something.
+    # The safe list allows the whole only when it allows every one of them. Not part of the identity.
+    parts: tuple[str, ...] = ()
 
     def named_paths(self) -> tuple[Path, ...]:
         """What a "no" to this action covers: the paths it names, else the one it acts on."""
@@ -498,6 +501,9 @@ class ApprovalPolicy:
             return Ruling(Verdict.ALLOW, "reversible device toggle", DecidedBy.SAFE_LIST)
         if action.kind is ActionKind.BROWSER and self.unattended.approves_browser(action.operation):
             return Ruling(Verdict.ALLOW, "opening a page or filling a field, no click", DecidedBy.SAFE_LIST)
+        # A step list is as safe as its steps: allowed when the list allows every step that changes something.
+        if action.kind is ActionKind.BROWSER and self.unattended.approves_browser_steps(action.parts):
+            return Ruling(Verdict.ALLOW, "steps that only open pages or fill fields", DecidedBy.SAFE_LIST)
         if self.unattended.approves_self_message(action.operation):
             return Ruling(Verdict.ALLOW, "message to you", DecidedBy.SAFE_LIST)
         if (

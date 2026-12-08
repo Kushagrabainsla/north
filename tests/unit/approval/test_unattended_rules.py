@@ -344,3 +344,20 @@ def test_restoring_defaults_never_switches_browser_filling_on(store) -> None:
 
     assert {r.pattern for r in store.all() if r.kind == "browser"} == {"goto", "fill", "type", "select"}
     assert store.patterns("browser") == ()
+
+
+async def test_a_step_list_is_as_safe_as_its_steps(store) -> None:
+    """A list that only opens pages and fills fields runs when those rules are on; one click asks."""
+    _switch_on_browser(store)
+    policy = _policy(store)
+
+    assert (await policy.rule(_browser("steps", parts=("goto", "fill", "goto")))).verdict is Verdict.ALLOW
+    assert (await policy.rule(_browser("steps", parts=("goto", "click")))).verdict is Verdict.ASK
+    assert (await policy.rule(_browser("steps", parts=("fill", "press")))).verdict is Verdict.ASK
+    assert (await policy.rule(_browser("steps"))).verdict is Verdict.ASK  # no parts: nothing to judge it by
+
+
+async def test_a_step_list_counts_its_rules_only_when_it_runs(store) -> None:
+    _switch_on_browser(store)
+    await _policy(store).rule(_browser("steps", parts=("goto", "click")))
+    assert all(rule.fire_count == 0 for rule in store.all() if rule.kind == "browser")

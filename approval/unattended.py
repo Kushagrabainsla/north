@@ -157,10 +157,19 @@ class UnattendedPolicy:
 
         Never a click or a key press, whatever the table holds: those can submit, send or buy.
         """
-        verb = operation.strip().lower()
-        if verb not in BROWSER_EDIT_ACTIONS or verb not in self._patterns(KIND_BROWSER):
+        return self.approves_browser_steps((operation,))
+
+    def approves_browser_steps(self, operations: tuple[str, ...]) -> bool:
+        """True when your rules allow every one of *operations*: a step list is as safe as its steps.
+
+        Each rule counts as used only when the whole list is allowed.
+        """
+        verbs = [operation.strip().lower() for operation in operations]
+        allowed = self._patterns(KIND_BROWSER)
+        if not verbs or any(verb not in BROWSER_EDIT_ACTIONS or verb not in allowed for verb in verbs):
             return False
-        self._fired(KIND_BROWSER, verb)
+        for verb in verbs:
+            self._fired(KIND_BROWSER, verb)
         return True
 
     def approves_self_message(self, operation: str) -> bool:

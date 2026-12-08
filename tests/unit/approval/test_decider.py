@@ -425,3 +425,47 @@ async def test_a_long_profile_is_cut_after_a_whole_sentence() -> None:
     assert cut.endswith("sentence.…")
     assert "not to send" not in cut
     assert _cut("short") == "short"
+
+
+def _search() -> Action:
+    return Action(
+        agent="browser",
+        kind=ActionKind.BROWSER,
+        operation="steps",
+        summary="sjsu.edu: 3 browser steps on linkedin.com (fill the search box, press Enter, wait)",
+    )
+
+
+async def test_a_harmless_action_must_be_decided_not_left_to_you() -> None:
+    """In Autonomous mode north asked about a LinkedIn search and waited 57 minutes (2026-12-08)."""
+    decider, model = _decider({"decision": "approve", "reason": "a search sends nothing", "used": []}, facts=())
+
+    assert (await decider.rule(_search())).decision == ApprovalDecision.APPROVED
+    prompt = model.requests[0].prompt
+    assert '"decision": "approve" | "reject",' in prompt
+    assert "You cannot leave it to the user" in prompt
+
+
+async def test_an_abstain_on_a_harmless_action_is_a_no_the_agent_can_work_around() -> None:
+    decider, _ = _decider({"decision": "abstain", "reason": "no prior approval covers this search"}, facts=())
+
+    answer = await decider.rule(_search())
+
+    assert answer.decision == ApprovalDecision.REJECTED
+    assert answer.reason == "North was not sure: no prior approval covers this search"
+
+
+async def test_a_send_or_a_step_out_of_the_sandbox_may_still_be_left_to_you() -> None:
+    decider, model = _decider({"decision": "abstain", "reason": "nothing covers it"}, facts=())
+
+    assert await decider.rule(_send()) is None
+    assert await decider.rule(_push()) is None
+    assert '"decision": "approve" | "reject" | "abstain",' in model.requests[0].prompt
+
+
+async def test_prepared_work_may_still_be_left_to_you() -> None:
+    """A batch of invitations is read by a person: this change leaves issue #134 as it was."""
+    decider, _ = _decider({"decision": "abstain", "reason": "a new batch"}, facts=())
+    batch = Action(agent="north", kind=ActionKind.OTHER, summary="Approve this batch", carries_work=True)
+
+    assert await decider.rule(batch) is None

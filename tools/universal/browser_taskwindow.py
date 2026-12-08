@@ -1102,6 +1102,10 @@ class TaskWindowBrowser:
     def _in_flight(self, profile: BrowserProfile, task_id: str) -> bool:
         return self._marker(profile, task_id).is_file()
 
+    def outcome_unknown(self, profile: BrowserProfile, task_id: str) -> bool:
+        """Whether a page action in *task_id*'s tab ended with its outcome unknown; a close clears it."""
+        return self._in_flight(profile, task_id)
+
     def _mark(self, profile: BrowserProfile, task_id: str, action: str | None) -> None:
         """Record a page action before it runs; it stays if North cannot tell whether it happened."""
         path = self._marker(profile, task_id)
