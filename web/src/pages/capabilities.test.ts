@@ -34,7 +34,7 @@ describe("the sibling Skills, Tools and Flows tables", () => {
   it("share one column shape, differing only in the names", () => {
     const shape = (columns: ReturnType<typeof capabilityColumns>) => columns.map(({ key, width }) => [key, width]);
     expect(shape(capabilityColumns("Skill", "Runs as"))).toEqual(shape(capabilityColumns("Flow", "Schedule")));
-    expect(capabilityColumns("Tool", "Operation").map(column => column.label)).toEqual(["Tool", "Description", "Operation", "Updated", "Status"]);
+    expect(capabilityColumns("Tool", "Operation").map(column => column.label)).toEqual(["Tool", "Description", "Operation", "Status"]);
   });
 
   it("names where a thing came from only when it is not built in", () => {

@@ -197,18 +197,6 @@ def _validate_execution_dependencies(execution, domains: list[str]) -> None:
                 raise HTTPException(status_code=422, detail=f"Unknown tool {tool_name!r}") from None
 
 
-def _changed_at(path: Path | None) -> float | None:
-    """When a file you or north wrote last changed, in epoch seconds, for a list's Updated column.
-
-    None for what north ships, and for a file that is gone: a shipped file's date says only when
-    north was installed.
-    """
-    try:
-        return path.stat().st_mtime if path is not None else None
-    except OSError:
-        return None
-
-
 @router.get("/skills")
 async def list_skills() -> list[dict[str, Any]]:
     registry = current_services().require("skill_registry")
@@ -221,9 +209,6 @@ async def list_skills() -> list[dict[str, Any]]:
             "status": skill.status,
             "domains": sorted(skill.domains),
             "execution": _execution_view(skill.execution),
-            "updated_at": _changed_at(
-                skill.directory / SKILL_FILENAME if skill.source is SkillSource.LEARNED else None
-            ),
             # Your edit of a built-in: deleting it brings the built-in back, so its row says "Restore built-in".
             "overrides_builtin": skill.source is SkillSource.LEARNED and registry.overrides_builtin(skill.name),
         }
@@ -445,8 +430,6 @@ async def list_tools() -> list[dict[str, Any]]:
             "mutating": tool.is_mutating,
             "reading": _tool_reading(tool),
         }
-    for name, row in result.items():
-        row["updated_at"] = _changed_at(_find_tool_path(name, learned_dir) if row["source"] == "learned" else None)
     return [result[name] for name in sorted(result)]
 
 
@@ -566,7 +549,6 @@ async def list_flows() -> list[dict[str, Any]]:
             "status": flow.status,
             "domains": sorted(flow.domains),
             "steps": len(flow.steps),
-            "updated_at": _changed_at(flow.directory / FLOW_FILENAME if flow.source is FlowSource.LEARNED else None),
         }
         for flow in sorted(registry.all(), key=lambda item: item.name)
     ]

@@ -80,18 +80,3 @@ async def test_dashboard_edit_of_builtin_tool_creates_candidate_override(tmp_pat
     assert result["status"] == "candidate"
     assert learned.joinpath("candidates", "universal", "fetch_url.py").exists()
     assert registry.get("fetch_url") is original
-
-
-async def test_each_list_says_when_your_own_thing_last_changed_and_not_for_what_north_ships(tmp_path) -> None:
-    """The list pages share an Updated column. A shipped file's date says only when north was installed."""
-    learned = tmp_path / "learned" / "tools"
-    registry = ToolRegistry(learned_dir=learned)
-    with bind_services(ApiServices(tool_registry=registry, north_home=tmp_path)):
-        await web_api.create_tool(
-            web_api.ToolCreate(name="job_lookup", description="Look up one job listing.", tool_type="specialized")
-        )
-        listed = {row["name"]: row for row in await web_api.list_tools()}
-
-    assert isinstance(listed["job_lookup"]["updated_at"], float)
-    shipped = [row for row in listed.values() if row["source"] == "built-in"]
-    assert shipped and all(row["updated_at"] is None for row in shipped)

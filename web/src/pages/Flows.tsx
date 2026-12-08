@@ -68,7 +68,6 @@ interface FlowSummary {
   status: string;
   domains: string[];
   steps: number;
-  updated_at?: number | null;
 }
 interface FlowStepDraft {
   name: string;

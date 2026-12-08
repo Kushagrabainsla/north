@@ -9,7 +9,6 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { del, post } from "../api";
 import { askNorth } from "../askNorth";
-import { timeAgo } from "../components";
 import { useDialog } from "../dialog";
 import { useListFilter, useResource } from "../hooks";
 import {
@@ -44,7 +43,6 @@ const COLUMNS: Column[] = [
   { key: "view", label: "View", width: "minmax(0, 2fr)" },
   { key: "about", label: "About" },
   { key: "reads", label: "Reads" },
-  { key: "updated", label: "Updated", width: "88px" },
 ];
 
 /** The views north made about one flow, skill or tool. */
@@ -103,8 +101,7 @@ export function Views() {
         cell={(view, key) => {
           if (key === "view") return <><b>{view.title}</b>{view.description && <small>{view.description}</small>}</>;
           if (key === "about") return view.about ? `${view.about.kind} ${view.about.name}` : "—";
-          if (key === "reads") return view.reads.join(", ") || "nothing";
-          return timeAgo(view.updated_at);
+          return view.reads.join(", ") || "nothing";
         }}/>}
     </ResourceView>
   </ListPage>;
