@@ -18,12 +18,20 @@ domains: [general, engineering]
 - **`instructions`**: a short numbered procedure. Include only what the model would not know: this user's conventions, the order that matters, what to check, and what "done" looks like. Give the reason behind a rule ("dates in the user's time zone: the digest is read in the morning there"), and say what to do rather than what not to do. One default way to do each thing, not a menu of options.
 - Keep credentials, file paths, account names and one-time facts out of the instructions: they arrive as inputs.
 
+## For a skill that uses a website: a procedure, not a goal
+"Search LinkedIn People filtered by company" makes every run find the site's menus again: about 6 model turns per item, each one a chance to fail, and a smaller model fails more. Write the path once:
+- **A direct URL before clicks.** If the site puts a search or a filter in its address, give the URL with its parameters (`https://www.linkedin.com/search/results/people/?keywords={role}%20{company}`), not the clicks that reach it.
+- **One exact sequence for each control, in the site's own words**, in one browser `steps` call where the page allows it: "click 'Connect' (or 'More', then 'Connect'), click 'Add a note', fill the note, click 'Send invitation'".
+- **Read with one `query` or read-only script**, not page by page with views.
+- **The end check and the stop rule**: what the page shows when the item is done ("the button now says 'Pending'"), and when to stop for good (a warning, a limit message, an action that had no visible effect twice).
+- When a site changes and a step fails, the model finds the new path; update the skill with it.
+
 ## Only for a skill that a flow will run: `execution`
 A flow step runs a skill through its execution contract, on north, and every field is required:
 - `tools`: the exact tools it may use, and no more.
 - `approval`: `never` (it changes nothing), `on_mutation` (ask before each change), or `before_step` (ask once before the step runs). In `instructions`, write "get approval for X", never "ask the user": the user's approval mode decides who answers, and its answer is the user's.
 - `inputs` and `outputs`: JSON object schemas with `type`, `properties` and `required`; the final answer must match `outputs`.
-- `success_criteria`: checkable statements, not hopes.
+- `success_criteria`: checkable statements, not hopes, that the step's output can show: "`sent` is the number of requests sent, and each one is in the log", not "outreach went well". A judge reads them against the output after each run, and a run that does not meet them needs the user's attention.
 
 ## A complete example (a call to `create_skill`)
 
