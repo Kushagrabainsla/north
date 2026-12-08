@@ -84,7 +84,7 @@ class PartProfile:
 NESTED_SEPARATOR = ":"
 COMPACT_SUFFIX = "compact"
 
-_TINY_STRUCTURED_PARTS = ("critic", "north_star_checker")
+_TINY_STRUCTURED_PARTS = ("critic", "north_star_checker", "flow_judge")
 _BACKGROUND_PARTS = ("extraction_pipeline", "episode_consolidator", "skill_distiller", "memory_use")
 
 # The context a serious coding task needs before it is worth starting.
@@ -158,6 +158,7 @@ def profile_for(component: str, overrides: dict[str, PartProfile] | None = None)
 _KINDS: dict[str, WorkKind] = {
     "critic": WorkKind.CHECKS,
     "north_star_checker": WorkKind.CHECKS,
+    "flow_judge": WorkKind.CHECKS,
     "approval_decider": WorkKind.APPROVALS,
     "mcp_tool_reader": WorkKind.APPROVALS,
     **dict.fromkeys(

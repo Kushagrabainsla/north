@@ -17,6 +17,7 @@ from approval import ApprovalDecision
 from approval.continuation import CardOutcome
 from approval.interaction import UserInteraction
 from flows.exceptions import FlowNotFoundError
+from flows.judge import judge_step
 from flows.models import FlowSource, flow_fingerprint
 from flows.registry import FlowRegistry
 from flows.store import FlowRun, FlowRunStore
@@ -98,8 +99,11 @@ class FlowRunner:
         tool_registry=None,
         workspace: str = "",
         stop_job: Callable[[str], Awaitable[None]] | None = None,
+        judge_router=None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
+        # Checks a finished step against its skill's success criteria (`flows.judge`); None checks nothing.
+        self._judge_router = judge_router
         # Stops the scheduled job that runs a flow, by its id: a run's task id is its job's id.
         self._stop_job = stop_job
         self._flows = flow_registry
@@ -412,11 +416,13 @@ class FlowRunner:
                 # 0 stale rows" every night would bury the reminders. Stopping is.
                 return
             if run.status == "completed":
+                # A step its judge did not find done: the run ended, but its work may not have happened.
+                attention = f"{run.error}\n\n" if run.error else ""
                 await self._interaction.deliver(
                     task_id=run.task_id or None,
                     source="flow",
-                    title=f"{run.flow_name} is ready",
-                    message=_produced(run),
+                    title=f"{run.flow_name} needs attention" if run.error else f"{run.flow_name} is ready",
+                    message=f"{attention}{_produced(run)}",
                 )
             elif run.status in STOPPED:
                 await self._interaction.report(
@@ -757,19 +763,25 @@ class FlowRunner:
                     )
                 failed_checks = "\n".join(f"- {problem}" for problem in problems)
 
+            data = {
+                "output": result.output,
+                "summary": result.summary,
+                "result": contract_output,
+                "tools_used": result.tools_used,
+                "agent_run_id": result.run_id,
+                "artifacts": written,
+            }
+            if execution and self._judge_router is not None and not self._is_norths_own(flow.name):
+                judged = await judge_step(
+                    self._judge_router, tuple(execution.success_criteria), contract_output, list(result.tools_used)
+                )
+                data["judged"] = judged.as_dict()
             outputs.append(
                 {
                     "step": step.name,
                     "skill": step.skill or "inline-instructions",
                     "agent": selected_agent_name,
-                    "data": {
-                        "output": result.output,
-                        "summary": result.summary,
-                        "result": contract_output,
-                        "tools_used": result.tools_used,
-                        "agent_run_id": result.run_id,
-                        "artifacts": written,
-                    },
+                    "data": data,
                 }
             )
             run = self._store.update(
@@ -784,7 +796,19 @@ class FlowRunner:
             status="completed",
             current_step=len(flow.steps),
             outputs=outputs,
+            error=_unmet(outputs),
         )
+
+
+def _unmet(outputs: list[dict[str, Any]]) -> str:
+    """Why a finished run needs your attention: each step its judge did not find done; "" when none."""
+    lines = []
+    for item in outputs:
+        judged = (item.get("data") or {}).get("judged") or {}
+        if judged and judged.get("met") != "yes":
+            verdict = "did not do its job" if judged.get("met") == "no" else "could not be checked"
+            lines.append(f"Step '{item.get('step')}' {verdict}: {judged.get('reason')}")
+    return "\n".join(lines)
 
 
 _ENDED = frozenset({"completed", "failed", "paused", "rejected"})

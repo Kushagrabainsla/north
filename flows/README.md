@@ -14,6 +14,7 @@ The runner is `FlowRunner` in `tools/universal/flow_runner.py`.
 | `validation.py` | `validate_flow_capabilities`, `schedulable_flow_error`, `step_tools`, `STEP_TOOLS`, `resolve_execution_tools`, `schema_errors`, `FlowValidationReport` | Checks that each step can run: the skill exists and is active, the inputs match the skill contract, the approval is not below the skill's minimum, and each tool exists. |
 | `store.py` | `FlowRunStore`, `FlowRun` | SQLite checkpoints of flow runs (table `flow_runs`): status, current step, inputs and step outputs. It never runs code. |
 | `exceptions.py` | `FlowError`, `FlowNotFoundError`, `FlowParseError` | Registry errors. |
+| `judge.py` | `judge_step`, `Judgement` | After a step of the user's flow passes its checks, one model call (`flow_judge`) compares its output with the skill's `success_criteria`: yes, no or unknown. A "no" or "unknown" makes the run need attention. |
 
 ## The FLOW.yaml format
 
