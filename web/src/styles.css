@@ -897,3 +897,10 @@ audio.artifact-media, video.artifact-sound-only { width: 100%; height: 54px; bac
 .markdown th, .markdown td { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .markdown th { color: var(--text); background: var(--surface-2); }
 .markdown input[type="checkbox"] { margin-right: 6px; accent-color: var(--accent); }
+
+/* The privacy cover: north's logo on the plain page colour, over the whole window. The line under it
+   shows only on hover, so a glance at the screen sees the logo and nothing else. */
+.privacy-cover { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; width: 100%; border: 0; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.privacy-cover small { color: var(--faint); font-size: 11px; opacity: 0; transition: opacity .2s; }
+.privacy-cover:hover small, .privacy-cover:focus-visible small { opacity: 1; }
+.privacy-cover:focus-visible { outline: none; }

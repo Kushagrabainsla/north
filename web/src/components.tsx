@@ -8,9 +8,10 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { AgentRun, Conversation, InferenceCategory, Notice as NoticeEntry } from "./types";
-import { LayoutDashboard, MessagesSquare, CheckSquare, FileText, Inbox, Brain, Sparkles, GitBranch, Wrench, LayoutTemplate, Cpu, Settings, Search, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, MessagesSquare, CheckSquare, FileText, Inbox, Brain, Sparkles, GitBranch, Wrench, LayoutTemplate, Cpu, Settings, Search, EyeOff, type LucideIcon } from "lucide-react";
 import { useInbox } from "./inbox";
 import { CommandPalette } from "./palette";
+import { coverShortcutLabel, PrivacyCover, usePrivacyCover } from "./privacyCover";
 
 let displayTimezone = "UTC";
 
@@ -93,6 +94,9 @@ export function Layout() {
   const lastRuns = new Map<string, string>();
   for (const run of inbox.runs.data || []) if (!lastRuns.has(run.flow)) lastRuns.set(run.flow, run.status);
   const flowFailed = [...lastRuns.values()].some(status => status === "cancelled" || status === "failed");
+  const privacy = usePrivacyCover();
+  // Covered, the window holds only the logo: no page, no sidebar, no palette is drawn.
+  if (privacy.covered) return <PrivacyCover onShow={privacy.uncover}/>;
   return <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
     <aside className="sidebar">
       <div className="brand">
@@ -118,7 +122,7 @@ export function Layout() {
         <div className="nav-group nav-system"><span className="nav-group-label">North</span>{systemNav.map(([to, label, Icon]) => <NavigationLink key={to} to={to} label={label} Icon={Icon}/>)}</div>
       </nav>
       {settings.data?.autonomy === "yolo" && <NavLink to="/settings" className="yolo-warning" title="Every approval is yes">⚠ yolo: every approval is yes</NavLink>}
-      <div className="sidebar-footer"><NavLink to="/system" className="health-link"><HealthIndicator/></NavLink><button className="sidebar-toggle" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? "›" : "‹"}</button></div>
+      <div className="sidebar-footer"><NavLink to="/system" className="health-link"><HealthIndicator/></NavLink><button className="sidebar-toggle" onClick={privacy.cover} aria-label="Hide north" title={`Hide north (${coverShortcutLabel(navigator.platform || "")})`}><EyeOff size={13}/></button><button className="sidebar-toggle" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? "›" : "‹"}</button></div>
     </aside>
     <main className="workspace"><Outlet /></main>
     <CommandPalette/>

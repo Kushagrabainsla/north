@@ -6,6 +6,7 @@ export const UI_PREFERENCE_KEYS = {
   chatListWidth: "north-chat-list-width",
   memoryTab: "north-memory-tab",
   memoryDocument: "north-memory-document",
+  privacyCover: "north-privacy-cover",
 } as const;
 
 /** Decode a browser preference without letting stale or malformed storage break the UI. */

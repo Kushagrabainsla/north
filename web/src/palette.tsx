@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "./api";
+import { COVER_EVENT } from "./privacyCover";
 import type { Artifact, Conversation } from "./types";
 
 /** One thing you can jump to: a page, a session, a flow, a file or a setting. */
@@ -89,7 +90,10 @@ export function CommandPalette() {
 
   const results = useMemo(() => {
     const pages: Target[] = PAGES.map(([label, to, hint]) => ({ kind: "Go to", label, hint, go: () => { navigate(to); setOpen(false); } }));
-    const all = [...pages, ...found];
+    // Things to do rather than places to go. The cover hides the dashboard behind north's logo.
+    const actions: Target[] = [{ kind: "Do", label: "Hide north", hint: "privacy cover focus",
+      go: () => { setOpen(false); window.dispatchEvent(new Event(COVER_EVENT)); } }];
+    const all = [...pages, ...actions, ...found];
     if (!query.trim()) return pages.slice(0, 8);
     return all
       .map(target => ({ target, rank: Math.max(score(target.label, query), target.hint ? score(target.hint, query) - 1 : -1) }))
