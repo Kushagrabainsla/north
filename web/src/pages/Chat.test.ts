@@ -28,7 +28,8 @@ describe("the sessions list", () => {
   it("keeps its header while the list loads", () => {
     served.data = {};
     const html = sessionsPage();
-    expect(html).toContain("<h1>Sessions</h1>");
+    // Every list page says in one line what it holds; Sessions alone had none.
+    expect(html).toContain("<h1>Sessions</h1><p>Your conversations with North.</p>");
     expect(html).toContain('class="kit-button kit-button-primary kit-button-md"><span>+ New session</span>');
     expect(html).toContain("kit-loading");
   });

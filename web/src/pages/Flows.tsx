@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { ViewsAbout } from "./Views";
 import { X } from "lucide-react";
 import { api, del, patch, post } from "../api";
-import { formatDateTime, Modal, PageHeader, Panel } from "../components";
+import { formatDateTime, Modal, PageHeader } from "../components";
 import { useDialog } from "../dialog";
 import { useResource } from "../hooks";
 import {
@@ -462,19 +462,16 @@ function RunDetails({ run }: { run: FlowRunView }) {
   );
 }
 
-// One run's row, opening to what each step did. Used under "Recent runs" and in
-// a flow's own history, so a run reads the same wherever it is listed. A paused
-// run - one that stopped on an error or a restart - can be resumed at the step
-// it stopped on, or discarded (#33).
+// One run's row in a flow's Runs tab, opening to what each step did. Every flow run is also
+// on the Tasks page. A paused run - one that stopped on an error or a restart - can be resumed
+// at the step it stopped on, or discarded (#33).
 function RunRow({
   run,
-  showFlow,
   open,
   onToggle,
   onChanged,
 }: {
   run: FlowRunView;
-  showFlow: boolean;
   open: boolean;
   onToggle: () => void;
   onChanged: () => Promise<unknown>;
@@ -512,9 +509,8 @@ function RunRow({
   const hasBody = Boolean(run.error || actionError || open);
   return (
     <ListRow
-      title={showFlow ? run.flow : how || "run"}
+      title={how || "run"}
       meta={[
-        showFlow && how,
         <span title={formatDateTime(run.started_at)}>
           {agoText(run.started_at)}
         </span>,
@@ -1204,7 +1200,7 @@ export function Flows() {
                   {flow.steps} step{flow.steps === 1 ? "" : "s"} ·{" "}
                   {scheduleSummary(byFlow.get(flow.name) || [])}
                   {/* The schedule is this column's job. The last run shows only when it did not finish:
-                    a red dot, because Recent runs below is the home of every run. */}
+                    a red dot. Every run is in the flow's Runs tab and on the Tasks page. */}
                   {["cancelled", "failed", "paused"].includes(lastRunOf(allRuns, flow.name)?.status || "") &&
                     <small className="last-run-bad"><i className="dot-bad" aria-hidden="true"/>{lastRunText(lastRunOf(allRuns, flow.name))}</small>}
                 </>
@@ -1216,29 +1212,8 @@ export function Flows() {
         )}
       </ResourceView>
 
-      {/* No Next up panel: the table's Schedule column says when each flow runs next. */}
-      <Panel title="Recent runs" label="history">
-        <ResourceView
-          resource={runs}
-          isEmpty={(rows) => !rows.length}
-          empty="No flow has run yet."
-        >
-          {(rows) =>
-            rows
-              .slice(0, 8)
-              .map((run) => (
-                <RunRow
-                  key={run.run_id}
-                  run={run}
-                  showFlow
-                  open={openRun === run.run_id}
-                  onToggle={() => toggleRun(run.run_id)}
-                  onChanged={reloadRuns}
-                />
-              ))
-          }
-        </ResourceView>
-      </Panel>
+      {/* No Next up and no Recent runs panel: the table's Schedule column says when each flow runs next,
+        and its runs are in its Runs tab and on the Tasks page. */}
 
       <Modal
         open={Boolean(selected)}
@@ -1321,7 +1296,6 @@ export function Flows() {
                   <RunRow
                     key={run.run_id}
                     run={run}
-                    showFlow={false}
                     open={openRun === run.run_id}
                     onToggle={() => toggleRun(run.run_id)}
                     onChanged={reloadRuns}
