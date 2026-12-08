@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { post } from "../api";
-import { BrowserProfiles, browserProfilesSummary, type BrowserProfile } from "../browserProfiles";
+import { BrowserProfiles, browserProfilesSummary, type BrowserEngine, type BrowserProfile } from "../browserProfiles";
 import {
   CodingAgents, ProviderConnections, providersSummary, Secrets, secretsSummary, TelegramConnection, telegramSummary,
   type SecretsList, type TelegramStatus,
@@ -26,9 +26,18 @@ export interface KindRow {
   description: string;
   choice: ModelRow | null;
 }
+/** The model that turns text into vectors. Shown, not chosen: a new one means embedding all memory again. */
+export interface EmbeddingsRow {
+  model: string;
+  provider: string;
+  local: boolean;
+  state: string;
+  detail: string;
+}
 export interface ModelsData {
   default: ModelRow;
   kinds: KindRow[];
+  embeddings?: EmbeddingsRow;
 }
 export interface SettingsData {
   power: string;
@@ -127,7 +136,29 @@ export function ModelsPanel({ models, catalog, busy, save }: {
           actions={<ModelSelect label={row.label} choice={row.choice} sameAs={models.default} catalog={catalog}
             busy={busy} onChange={(choice) => save({ [row.kind]: choice })} />} />
       ))}
+      {models.embeddings && <EmbeddingsListRow embeddings={models.embeddings} />}
     </div>
+  );
+}
+
+/** Where the Embeddings row says the model runs. */
+export function embeddingsWhere(embeddings: EmbeddingsRow): string {
+  if (embeddings.local) return "On-device. No data leaves this Mac.";
+  return embeddings.provider ? `From ${embeddings.provider}.` : "Not configured.";
+}
+
+/** The model north runs itself, for memory, skill and tool search. It is named because every stored vector carries it. */
+function EmbeddingsListRow({ embeddings }: { embeddings: EmbeddingsRow }) {
+  return (
+    <ListRow title="Embeddings" description={`Memory, skill and tool search. ${embeddingsWhere(embeddings)}`}
+      actions={<code>{embeddings.model || "–"}</code>}>
+      {/* The model can be named and still fail to load. */}
+      {embeddings.state === "unavailable" && (
+        <Notice tone="error">
+          Not working: {embeddings.detail}. Skills cannot be learned, and tool, code and memory search fall back to keywords.
+        </Notice>
+      )}
+    </ListRow>
   );
 }
 
@@ -235,7 +266,7 @@ export const CONNECTIONS: { key: ConnectionKey; title: string; description: stri
 export function Connections() {
   // Read one time, and again when a modal closes: a row says where things stand, its panel keeps itself current.
   const system = useResource<{ providers: any[] }>("/web/api/system");
-  const browsers = useResource<{ profiles: BrowserProfile[] }>("/web/api/browser/profiles");
+  const browsers = useResource<{ profiles: BrowserProfile[]; engine?: BrowserEngine }>("/web/api/browser/profiles");
   const telegram = useResource<TelegramStatus>("/web/api/telegram");
   // MCP servers start after North does, so this row is read again while the page is open.
   const mcp = useResource<{ servers: McpServerRow[] }>("/web/api/mcp", 10000);
@@ -244,7 +275,7 @@ export function Connections() {
   const summaries: Record<ConnectionKey, Summary | null> = {
     providers: system.data && providersSummary(system.data.providers || []),
     agents: null,
-    browsers: browsers.data && browserProfilesSummary(browsers.data.profiles || []),
+    browsers: browsers.data && browserProfilesSummary(browsers.data.profiles || [], browsers.data.engine),
     telegram: telegram.data && telegramSummary(telegram.data),
     mcp: mcp.data && serversSummary(mcp.data.servers || []),
     secrets: secrets.data && secretsSummary(secrets.data),

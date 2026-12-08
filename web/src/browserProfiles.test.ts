@@ -64,6 +64,10 @@ describe("browser profile presentation", () => {
     expect(browserProfilesSummary([{ enabled: true }, { enabled: true }, { enabled: false }])).toEqual({ label: "2 on", tone: "good" });
     expect(browserProfilesSummary([{ enabled: false }])).toEqual({ label: "All off", tone: "neutral" });
     expect(browserProfilesSummary([])).toEqual({ label: "None yet", tone: "neutral" });
+    // No profile works with no engine: the warning that sat on the System page is on this row now.
+    expect(browserProfilesSummary([{ enabled: true }], { state: "unavailable", detail: "install chrome-agent" }))
+      .toEqual({ label: "Engine missing", tone: "bad" });
+    expect(browserProfilesSummary([{ enabled: true }], { state: "available", detail: "" })).toEqual({ label: "1 on", tone: "good" });
   });
 
   it("uses the kit's secondary button and a helpful empty state", () => {

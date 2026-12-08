@@ -200,6 +200,7 @@ const STATUS_TONES: Record<string, Tone> = {
   waiting: "warn", waiting_for_approval: "warn", waiting_for_user: "warn", paused: "warn", candidate: "warn", draft: "warn",
   needs_attention: "warn", degraded: "warn", interrupted: "warn", stale: "warn", not_set: "warn",
   failed: "bad", error: "bad", rejected: "bad", cancelled: "bad", blocked: "bad", offline: "bad", yolo: "bad",
+  unavailable: "bad",
 };
 
 export const statusTone = (value: string): Tone => STATUS_TONES[value] || "neutral";

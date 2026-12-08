@@ -35,9 +35,21 @@ class KindRow(BaseModel):
     choice: ModelRow | None = None
 
 
+class EmbeddingsRow(BaseModel):
+    """The model that turns text into vectors. Shown, not chosen: a new model means embedding all memory again."""
+
+    model: str = ""
+    provider: str = ""
+    local: bool = False
+    # "ready", "loading", "unavailable" or "unknown"; detail says why when it is not ready.
+    state: str = "unknown"
+    detail: str = ""
+
+
 class ModelsOut(BaseModel):
     default: ModelRow = Field(default_factory=ModelRow)
     kinds: list[KindRow] = Field(default_factory=list)
+    embeddings: EmbeddingsRow = Field(default_factory=EmbeddingsRow)
 
 
 class SettingsOut(BaseModel):
@@ -66,6 +78,27 @@ def _row(choice: ModelChoice) -> ModelRow:
     return ModelRow(model=choice.model, power=choice.power.value)
 
 
+def embeddings_row() -> EmbeddingsRow:
+    """Which model makes the vectors, where it runs, and whether it works.
+
+    Every stored vector is stamped with this model, so it decides which memories can be
+    compared. The model can be named and still fail to load, so the state is found by trying.
+    """
+    from inference.providers.local_embeddings import PROVIDER_NAME as LOCAL_EMBEDDINGS
+
+    router_ = current_services().inference_router
+    # Not every router reports all three (a test double, a router without the local model).
+    provider = getattr(router_, "embedding_provider_name", lambda: "")()
+    state, detail = getattr(router_, "embedding_state", lambda: ("unknown", ""))()
+    return EmbeddingsRow(
+        model=getattr(router_, "embedding_model_id", lambda: "")(),
+        provider=provider,
+        local=provider == LOCAL_EMBEDDINGS,
+        state=state,
+        detail=detail,
+    )
+
+
 def _models_out(settings_obj: NorthSettings | None) -> ModelsOut:
     rows = []
     for kind in WorkKind:
@@ -73,7 +106,11 @@ def _models_out(settings_obj: NorthSettings | None) -> ModelsOut:
         choice = settings_obj.kind_model(kind) if settings_obj else None
         row = _row(choice) if choice is not None else None
         rows.append(KindRow(kind=kind.value, label=label, description=description, choice=row))
-    return ModelsOut(default=_row(settings_obj.default_model if settings_obj else ModelChoice()), kinds=rows)
+    return ModelsOut(
+        default=_row(settings_obj.default_model if settings_obj else ModelChoice()),
+        kinds=rows,
+        embeddings=embeddings_row(),
+    )
 
 
 def _settings_out(settings_obj: NorthSettings | None) -> SettingsOut:

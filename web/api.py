@@ -36,7 +36,6 @@ from ledger.models import INFERENCE_CALL, LedgerSource
 from memory.extraction import learning_status
 from orchestrator.api_context import bind_request_services, current_services, merge
 from orchestrator.models import Prompt, TaskRequest
-from tools.universal.browser import browser_availability
 from utils.reveal import reveal
 from utils.secrets import redact
 from utils.time import localnow
@@ -791,55 +790,20 @@ def _bootstrap_overview(home: Path) -> tuple[list, list[str], bool]:
     return progress, candidates, marker.exists()
 
 
-def _mcp_servers() -> list[dict[str, Any]]:
-    registry = current_services().tool_registry
-    counts: dict[str, int] = {}
-    for tool in registry.available_tools(auto_reload=False) if registry is not None else []:
-        if server := getattr(tool, "server_name", None):
-            counts[server] = counts.get(server, 0) + 1
-    return [{"name": name, "tools": count} for name, count in sorted(counts.items())]
-
-
-def _tool_registry_notes() -> dict[str, str]:
-    registry = current_services().tool_registry
-    return registry.unavailable() if registry is not None and hasattr(registry, "unavailable") else {}
-
-
-def _embeddings_overview() -> dict[str, Any]:
-    """Which model turns text into vectors, and whether it runs on this machine.
-
-    Worth naming in the interface rather than leaving to the logs: it is the one
-    model north uses that costs nothing and sends nothing anywhere, and it is
-    also the model every stored vector is stamped with - so "which embeddings am
-    I on?" is a question with real consequences for the memory indexes.
-    """
-    from inference.providers.local_embeddings import PROVIDER_NAME as LOCAL_EMBEDDINGS
-
-    router_ = current_services().inference_router
-    model = getattr(router_, "embedding_model_id", lambda: "")()
-    provider = getattr(router_, "embedding_provider_name", lambda: "")()
-    # Whether they work, not only which model is meant: the model failing to load sat behind "Ready".
-    state, detail = getattr(router_, "embedding_state", lambda: ("unknown", ""))()
-    return {
-        "model": model,
-        "provider": provider,
-        "local": provider == LOCAL_EMBEDDINGS,
-        "state": state,
-        "detail": detail,
-    }
-
-
 @router.get("/system")
 async def system_overview() -> dict[str, Any]:
+    from orchestrator.api.settings import embeddings_row
+
     settings = current_services().require("north_settings")
-    embeddings = _embeddings_overview()
+    # The model itself is a row in the Settings Models panel; here it is only the local provider's state.
+    embeddings = embeddings_row()
     providers = []
     for definition in PROVIDER_DEFINITIONS:
         credential = definition.resolve_credential(settings)
         configured = definition.is_configured(settings)
         state, state_detail = ("configured" if configured else "not_configured"), ""
         if definition.auth_kind is AuthKind.LOCAL:
-            state, state_detail = embeddings["state"], embeddings["detail"]
+            state, state_detail = embeddings.state, embeddings.detail
         elif configured:
             state, state_detail = _provider_state(definition.id)
         providers.append(
@@ -869,16 +833,8 @@ async def system_overview() -> dict[str, Any]:
     read = {item["path"] for item in completed if item.get("status") == "completed"}
     return {
         "providers": providers,
-        "embeddings": embeddings,
-        # MCP servers that started, with how many tools each offers, and configured tools that are not
-        # working, with why: a server that failed to start was only a warning in north.log.
-        "mcp_servers": _mcp_servers(),
-        "not_working": sorted(_tool_registry_notes().values()),
-        # Whether agents can drive a real browser. It depends on a binary north
-        # cannot install for you, so the page says which of the three states it
-        # is in rather than leaving the gap to be found mid-task.
-        "browser": dict(zip(("state", "detail"), browser_availability(), strict=True)),
-        # Models and power are on the Settings page only (#80): a second copy here disagreed with it.
+        # Models, power, embeddings, MCP servers and the browser engine are on the Settings page only (#80):
+        # a second copy here repeated it or disagreed with it.
         "settings": {"autonomy": settings.autonomy.value},
         "bootstrap": {
             "status": "complete" if bootstrapped else ("in_progress" if progress else "not_started"),

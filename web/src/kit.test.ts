@@ -51,6 +51,7 @@ describe("a state's colour is set by its word, the same everywhere", () => {
     expect(statusTone("completed")).toBe("good");
     expect(statusTone("active")).toBe("good");
     expect(statusTone("failed")).toBe("bad");
+    expect(statusTone("unavailable")).toBe("bad");
     expect(statusTone("paused")).toBe("warn");
     expect(statusTone("something-new")).toBe("neutral");
   });

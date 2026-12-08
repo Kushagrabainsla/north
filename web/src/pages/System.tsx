@@ -3,7 +3,7 @@ import { api, del, post } from "../api";
 import { HealthIndicator, PageHeader, Panel, unpricedNote } from "../components";
 import { useDialog } from "../dialog";
 import { useResource } from "../hooks";
-import { Button, EntityTable, ListRow, Notice, ResourceView, SectionHeader, Stat, StatGrid, Status, Tabs } from "../kit";
+import { Button, EntityTable, ListRow, Notice, ResourceView, SectionHeader, Stat, StatGrid, Tabs } from "../kit";
 
 type LastUpdate = { state: "waiting" | "running" | "updated" | "failed" | "cancelled"; detail: string; at: string };
 export type UpdateStatus = { version: string; commit: string | null; last: LastUpdate | null };
@@ -137,7 +137,6 @@ function UpdatePanel() {
 
 
 export function SystemPage() {
-  const overview = useResource<any>("/web/api/system", 8000);
   // One period for every figure on the page: the home of usage and cost.
   const [days, setDays] = useState<"7" | "30">("7");
   const metrics = useResource<any>(`/orchestrator/metrics?days=${days}`, 15000);
@@ -147,8 +146,6 @@ export function SystemPage() {
   );
   const totalCost = Number(metrics.data?.total_cost_usd ?? 0);
   const unpriced = metrics.data?.unpriced_calls;
-  const browser = overview.data?.browser;
-  const embeddings = overview.data?.embeddings;
 
   return (
     <div className="page">
@@ -169,7 +166,7 @@ export function SystemPage() {
         <Stat label="Output tokens" value={Number(metrics.data?.total_tokens_out || 0).toLocaleString()} />
         <Stat label="Model cost" value={`$${totalCost.toFixed(2)}${unpricedNote(unpriced)}`} />
       </StatGrid>
-      {/* Which models north uses, and the power, are on the Settings page only (#80). */}
+      {/* Models, embeddings, MCP servers and the browser engine are on the Settings page only (#80). */}
       <div className="two-column">
         <Panel title="Cost by model" label="Month to date">
           <ResourceView resource={costs}>
@@ -183,38 +180,8 @@ export function SystemPage() {
             />}
           </ResourceView>
         </Panel>
-        <Panel title="Runtime configuration">
-          {/* Autonomy is set and shown on Settings only. The browser engine shows here only when it
-            is missing: browser profiles and their connection are on Settings. */}
-          {browser?.state === "unavailable" && <ListRow title="Browser engine" description="missing">
-            <Notice tone="warning">{browser.detail}</Notice>
-          </ListRow>}
-          {/* MCP servers you configured: the ones that started, and below, anything configured that is not
-            working. A server whose command did not exist was only a warning in north.log. */}
-          {(overview.data?.mcp_servers || []).map((server: { name: string; tools: number }) => (
-            <ListRow key={`mcp-${server.name}`} title={`MCP: ${server.name}`} description={`${server.tools} tool${server.tools === 1 ? "" : "s"}`} />
-          ))}
-          {(overview.data?.not_working || []).map((why: string) => (
-            <ListRow key={why} title={why} status={<Status label="Not working" tone="bad" />} />
-          ))}
-          {/* The one model north runs itself. Worth naming: every stored vector is
-            stamped with it, so "which embeddings am I on?" decides which memories
-            can still be compared with which. */}
-          <ListRow
-            title="Embeddings"
-            description={embeddings?.model || "–"}
-            meta={[embeddings?.local ? "on-device · no data leaves this machine" : embeddings?.provider || "not configured"]}
-          >
-            {/* Whether they work: the model can be named and still fail to load. */}
-            {embeddings?.state === "unavailable" && (
-              <Notice tone="error">
-                Not working: {embeddings.detail}. Skills cannot be learned, and tool, code and memory search fall back to keywords.
-              </Notice>
-            )}
-          </ListRow>
-        </Panel>
+        <UpdatePanel />
       </div>
-      <UpdatePanel />
     </div>
   );
 }

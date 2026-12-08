@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { choiceText, choiceValue, CONNECTIONS, ModelSelect, SettingsPage, valueChoice } from "./Settings";
+import { choiceText, choiceValue, CONNECTIONS, embeddingsWhere, ModelSelect, SettingsPage, valueChoice } from "./Settings";
 import { DialogProvider } from "../dialog";
 
 const settings = {
@@ -15,6 +15,7 @@ const settings = {
       { kind: "tasks", label: "Your tasks", description: "The work you ask north to do.", choice: null },
       { kind: "background", label: "Background", description: "Small jobs.", choice: { model: "", power: "eco" } },
     ],
+    embeddings: { model: "BAAI/bge-small-en-v1.5", provider: "local", local: true, state: "unavailable", detail: "403 Forbidden" },
   },
   timezone: "UTC",
   timezone_options: ["UTC"],
@@ -64,6 +65,23 @@ describe("a row's one list (#80)", () => {
       label: "Checks", choice: { model: "groq:gone-model", power: "cruise" }, catalog, busy: false, onChange: () => {},
     }));
     expect(markup).toContain('<optgroup label="Not reachable now"><option value="model:groq:gone-model" selected="">');
+  });
+});
+
+// The embedding model sat on the System page, in a panel that repeated Settings.
+describe("the Embeddings row in Models", () => {
+  it("names the model, where it runs, and why it does not work", () => {
+    const markup = render();
+    expect(markup).toContain("<b>Embeddings</b>");
+    expect(markup).toContain("BAAI/bge-small-en-v1.5");
+    expect(markup).toContain("On-device. No data leaves this Mac.");
+    expect(markup).toContain("Not working: 403 Forbidden.");
+  });
+
+  it("says where a model from a provider runs", () => {
+    const row = { model: "text-embedding-3-small", provider: "openai", local: false, state: "ready", detail: "" };
+    expect(embeddingsWhere(row)).toBe("From openai.");
+    expect(embeddingsWhere({ ...row, provider: "" })).toBe("Not configured.");
   });
 });
 

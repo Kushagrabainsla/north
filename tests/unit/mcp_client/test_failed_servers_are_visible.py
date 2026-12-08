@@ -63,9 +63,11 @@ async def test_the_agent_searching_for_its_tools_is_told_it_failed(tmp_path: Pat
     assert any("'crm'" in why and "was not found" in why for why in out["not_available"])
 
 
-async def test_system_and_tools_name_the_servers(tmp_path: Path, move_north_home) -> None:
+async def test_the_tools_page_names_the_server_and_leaves_the_failed_one_to_settings(
+    tmp_path: Path, move_north_home
+) -> None:
+    """A failed server is named on Settings → MCP servers, with why; it is not a row on the Tools page."""
     from config.strategy import NorthSettings
-    from web.api import system_overview
     from web.extensions import list_tools
 
     registry = await _started(tmp_path, move_north_home)
@@ -74,12 +76,10 @@ async def test_system_and_tools_name_the_servers(tmp_path: Path, move_north_home
         tool_registry=registry, north_settings=NorthSettings(tmp_path / "settings.json"), north_home=tmp_path
     )
     with bind_services(services):
-        overview = await system_overview()
         tools = await list_tools()
 
-    assert [server["name"] for server in overview["mcp_servers"]] == ["gmail"]
-    assert any("'crm'" in why for why in overview["not_working"])
     assert {tool["source"] for tool in tools if tool["name"].startswith("mcp__gmail__")} == {"MCP: gmail"}
+    assert not any("crm" in tool["name"] for tool in tools)
 
 
 async def test_the_nightly_check_starts_a_server_again_before_it_names_it(tmp_path: Path, move_north_home) -> None:

@@ -185,7 +185,7 @@ def browser_availability() -> tuple[str, str]:
                      works, but the first browse pays for it and it needs network
     ``unavailable``  nothing to run; the browser tool will fail every call
 
-    Read by ``north status`` and the System page so the gap is visible before an
+    Read by ``north status`` and Settings → Browser profiles so the gap is visible before an
     agent discovers it mid-task. Everything else in north works without it.
     """
     command = _find_chrome_agent_binary()

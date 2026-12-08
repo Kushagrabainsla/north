@@ -10,7 +10,9 @@ export interface BrowserProfile {
 }
 interface ConnectSetup { folder: string; steps: string[]; }
 interface ProfileTest { status: string; error?: string; data?: { profile_verified?: boolean }; }
-interface ProfilesData { profiles: BrowserProfile[]; tests: Record<string, ProfileTest>; }
+/** Whether the browser tool can run at all: "available", "on demand" or "unavailable", and why. */
+export interface BrowserEngine { state: string; detail: string; }
+interface ProfilesData { profiles: BrowserProfile[]; tests: Record<string, ProfileTest>; engine?: BrowserEngine; }
 type DiscoveredProfile = BrowserProfile & { browser: string };
 
 export function newBrowserProfile(): BrowserProfile {
@@ -25,8 +27,11 @@ export function profileTestLabel(test?: ProfileTest): string {
   return test.error || "Connection not verified";
 }
 
-/** The profiles in a few words, for their row in Settings. */
-export function browserProfilesSummary(profiles: Pick<BrowserProfile, "enabled">[]): { label: string; tone: "good" | "neutral" } {
+/** The profiles in a few words, for their row in Settings. No profile works while the engine is missing. */
+export function browserProfilesSummary(
+  profiles: Pick<BrowserProfile, "enabled">[], engine?: BrowserEngine,
+): { label: string; tone: "good" | "neutral" | "bad" } {
+  if (engine?.state === "unavailable") return { label: "Engine missing", tone: "bad" };
   const on = profiles.filter((profile) => profile.enabled).length;
   return on ? { label: `${on} on`, tone: "good" } : { label: profiles.length ? "All off" : "None yet", tone: "neutral" };
 }
@@ -55,6 +60,9 @@ export function BrowserProfiles() {
   return <Panel title="Browser profiles" className="browser-profiles"
     about={<><p>Give each profile a purpose. North picks one for each task and asks through your approval mode when unclear.</p><p>Discovery reads names and directories only, never passwords, cookies or history. Switch off only stops North using a profile; your browser and logins stay as they are.</p></>}>
     {(error || resource.error) && <Notice tone="error">{error || resource.error}</Notice>}
+    {resource.data?.engine?.state === "unavailable" && <Notice tone="warning">
+      Browser engine missing. North cannot use any profile until it is installed: {resource.data.engine.detail}
+    </Notice>}
     {resource.loading && <Loading/>}
     {!resource.loading && !resource.error && !profiles.length && !draft && <Empty>No browser profiles yet. Connect an existing profile or create a separate one for North.</Empty>}
     <div>{profiles.map(profile => {

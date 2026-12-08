@@ -64,3 +64,36 @@ async def test_with_no_chrome_the_browser_is_not_offered_and_a_call_raises_no_ca
     assert "browser" not in registry.all_tool_names()
     assert "no Chrome or Chromium was found" in registry.unavailable()["browser"]
     assert not out.success and out.error.startswith("The browser cannot work here: no Chrome or Chromium")
+
+
+async def test_the_tools_page_lists_a_tool_this_machine_cannot_run_with_why(monkeypatch, tmp_path) -> None:
+    """Not offered to agents is not hidden from you: the Tools page names the tool and what this machine lacks."""
+    from orchestrator.api_context import ApiServices, bind_services
+    from web.extensions import list_tools
+
+    monkeypatch.setattr(browser, "_find_chrome", lambda: None)
+    registry = ToolRegistry(auto_register=False)
+    registry.register(browser.BrowserTool(binary_cmd=["chrome-agent"]))
+    registry.require("browser", browser.browser_unavailable)
+    registry.note_unavailable("mcp:crm", "MCP server 'crm' failed to start")
+
+    with bind_services(ApiServices(tool_registry=registry, north_home=tmp_path)):
+        rows = {row["name"]: row for row in await list_tools()}
+
+    assert rows["browser"]["status"] == "unavailable"
+    assert "no Chrome or Chromium was found" in rows["browser"]["description"]
+    assert "mcp:crm" not in rows  # a failed server is named on Settings → MCP servers
+
+
+async def test_browser_profiles_say_when_the_engine_is_missing(monkeypatch, tmp_path) -> None:
+    """The warning lived on the System page; it is now with the profiles it stops."""
+    from config.strategy import NorthSettings
+    from orchestrator.api_context import ApiServices, bind_services
+    from web import extensions
+
+    monkeypatch.setattr(extensions, "browser_availability", lambda: ("unavailable", "install chrome-agent"))
+
+    with bind_services(ApiServices(north_settings=NorthSettings(tmp_path / "settings.json"), north_home=tmp_path)):
+        out = await extensions.get_browser_profiles()
+
+    assert out["engine"] == {"state": "unavailable", "detail": "install chrome-agent"}

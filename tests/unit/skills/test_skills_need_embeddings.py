@@ -57,6 +57,7 @@ async def test_a_model_that_cannot_load_is_reported_unavailable_with_its_reason(
 async def test_the_settings_row_says_the_embedder_is_not_working(
     unloadable: LocalEmbeddingProvider, tmp_path: Path
 ) -> None:
+    from orchestrator.api.settings import get_settings
     from web.api import system_overview
 
     router = ModelDispatcher([unloadable], cooldowns_path=tmp_path / "cooldowns.json")
@@ -66,10 +67,15 @@ async def test_the_settings_row_says_the_embedder_is_not_working(
     )
     with bind_services(services):
         overview = await system_overview()
+        settings = await get_settings()
 
     [local] = [row for row in overview["providers"] if row["id"] == "local"]
     assert local["state"] == "unavailable" and "403 Forbidden" in local["state_detail"]
-    assert overview["embeddings"]["state"] == "unavailable"
+    # The Embeddings row in the Models panel names the model and says why it does not work.
+    embeddings = settings.models.embeddings
+    assert embeddings.model == local_embeddings.DEFAULT_MODEL_ID and embeddings.local
+    assert embeddings.state == "unavailable" and "403 Forbidden" in embeddings.detail
+    assert "embeddings" not in overview
 
 
 async def test_a_skill_is_learned_while_embeddings_do_not_work(tmp_path: Path) -> None:

@@ -30,8 +30,10 @@ from skills.models import SKILL_FILENAME, SkillSource
 from skills.parser import parse_skill_document
 from skills.registry import parse_execution_contract, rejection_reason
 from tools.base import Tool
+from tools.exceptions import ToolNotFoundError
 from tools.models import ToolInput, ToolOutput
 from tools.registry import is_learned_tool
+from tools.universal.browser import browser_availability
 from tools.universal.create_flow import CreateFlowTool
 from tools.universal.create_tool import (
     _candidate_root,
@@ -408,6 +410,23 @@ async def list_tools() -> list[dict[str, Any]]:
             "source": "learned" if row["source"] == "learned" else "built-in",
             "status": row["status"],
             "mutating": bool(active and active.is_mutating),
+        }
+    # A tool this machine cannot run (no Chrome, no screen or camera permission) is not offered to agents,
+    # but it is still listed here, with why. A failed MCP server is named on Settings → MCP servers.
+    for name, why in registry.unavailable().items():
+        if name.startswith("mcp:"):
+            continue
+        try:
+            tool = registry.get(name)
+        except ToolNotFoundError:
+            continue
+        result[name] = {
+            "name": name,
+            "description": why,
+            "source": _tool_source(tool),
+            "status": "unavailable",
+            "mutating": tool.is_mutating,
+            "reading": _tool_reading(tool),
         }
     return [result[name] for name in sorted(result)]
 
@@ -1133,9 +1152,12 @@ class ProfilesUpdate(BaseModel):
 @router.get("/browser/profiles")
 async def get_browser_profiles():
     runtime = current_services().web_runtime
+    # Whether the browser tool can run at all: it needs a binary north cannot install for you.
+    state, detail = await asyncio.to_thread(browser_availability)
     return {
         "profiles": [profile.model_dump() for profile in _settings().browser_profiles],
         "tests": runtime.browser_tests if runtime is not None else {},
+        "engine": {"state": state, "detail": detail},
     }
 
 
