@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import "highlight.js/styles/github-dark.css";
-import { api, post } from "../api";
-import { Link } from "react-router-dom";
-import { MarkdownPane, Modal, PageHeader, timeAgo } from "../components";
-import { Button, CardGrid, Empty, EntityCard, Notice, ResourceView } from "../kit";
-import { useResource } from "../hooks";
+import { useNavigate, useParams } from "react-router-dom";
+import { del, post } from "../api";
+import { askNorth } from "../askNorth";
+import { MarkdownPane, timeAgo } from "../components";
+import { useDialog } from "../dialog";
+import {
+  Button, CardGrid, confirmDelete, DetailPage, Empty, EntityCard, EntityTable, ListPage, Loading, Notice, ResourceView, Tabs,
+  type Column, type MenuItem,
+} from "../kit";
+import { useListFilter, useResource } from "../hooks";
+import { failure, type PageMessage } from "./capabilities";
 import type { Artifact } from "../types";
 
 // The pipeline stages, in the order they run - so a task's artifacts read as the
@@ -132,110 +138,138 @@ export function ArtifactBody({ file }: { file: Artifact }) {
   return <><Empty>This kind of file ({file.media_type}) cannot be shown here.</Empty>{download}</>;
 }
 
-/** Opening a file: a text file's content is fetched; any other file is shown from its own address. */
-function useArtifactViewer() {
-  const [selected, setSelected] = useState<Artifact | null>(null);
-  const [error, setError] = useState("");
-  const [shown, setShown] = useState("");
-  const open = async (file: Artifact) => {
-    setError("");
-    setShown("");
-    if (!needsText(artifactView(file.media_type))) { setSelected(file); return; }
-    try {
-      setSelected({ ...(await api<Artifact>(`/web/api/artifacts/${file.id}`)), owner: file.owner });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-  /** North shows the file in the file manager; it never opens it (CODING_STYLE §5.1). */
-  const showInFileManager = async (file: Artifact) => {
-    try {
-      await post(`/web/api/artifacts/${file.id}/reveal`, {});
-      setShown("ok");
-    } catch (err) {
-      setShown(err instanceof Error ? err.message : String(err));
-    }
-  };
-  const viewer = <Modal
-    open={!!selected}
-    eyebrow={selected?.owner ? `${OWNER_KIND[selected.owner.kind]} · ${selected.owner.name}` : selected?.kind || ""}
-    title={selected?.name || ""}
-    onClose={() => setSelected(null)}
-    actions={selected && <Button onClick={() => void showInFileManager(selected)}>Show in {fileManagerName(thisPlatform())}</Button>}
-  >
-    {shown && <Notice tone={shown === "ok" ? "success" : "error"}>{shown === "ok" ? `Shown in ${fileManagerName(thisPlatform())}.` : shown}</Notice>}
-    {selected && <ArtifactBody file={selected}/>}
-  </Modal>;
-  return { open, error, viewer };
+/** A file's own page. Every page that lists files links here. */
+export const artifactPath = (file: Pick<Artifact, "id">) => `/artifacts/${encodeURIComponent(file.id)}`;
+
+/** One file as a card that opens its page: a task's outputs on the task's page. */
+export function ArtifactCard({ file }: { file: Artifact }) {
+  return <EntityCard icon={stageIcon[file.kind] || "◇"} title={file.name} meta={artifactMeta(file)} to={artifactPath(file)}/>;
 }
 
-/** One file as a card that opens it. Every page that lists files uses this one. */
-export function ArtifactCard({ file, onOpen }: { file: Artifact; onOpen: (file: Artifact) => void }) {
-  return <EntityCard icon={stageIcon[file.kind] || "◇"} title={file.name} meta={artifactMeta(file)} onOpen={() => onOpen(file)}/>;
-}
-
-/** Files as cards, each opening in the viewer: a task's outputs on its own page. */
+/** Files as cards, each opening its own page. */
 export function ArtifactGrid({ files }: { files: Artifact[] }) {
-  const { open, error, viewer } = useArtifactViewer();
-  return <>
-    {error && <Notice tone="error">{error}</Notice>}
-    <CardGrid>{files.map(file => <ArtifactCard key={file.id} file={file} onOpen={open}/>)}</CardGrid>
-    {viewer}
-  </>;
+  return <CardGrid>{files.map(file => <ArtifactCard key={file.id} file={file}/>)}</CardGrid>;
 }
 
-/** Every file grouped under the flow, session or task that made it, newest first. */
+/** Show in Finder, ask North to change it, delete it: the same from a file's row and from its page. */
+function useArtifactActions(say: (message: PageMessage) => void, deleted: () => void) {
+  const dialog = useDialog();
+  const navigate = useNavigate();
+  const manager = fileManagerName(thisPlatform());
+  /** North shows the file in the file manager; it never opens it (CODING_STYLE §5.1). */
+  const reveal = async (file: Artifact) => {
+    try {
+      await post(`/web/api/artifacts/${encodeURIComponent(file.id)}/reveal`, {});
+      say({ tone: "success", text: `Shown in ${manager}.` });
+    } catch (error) {
+      say(failure(error));
+    }
+  };
+  const ask = async (file: Artifact) => {
+    try {
+      navigate(await askNorth(`Change ${file.name}`, `Change the file ${file.name} (${file.kind}): `));
+    } catch (error) {
+      say(failure(error));
+    }
+  };
+  const remove = async (file: Artifact) => {
+    if (!(await confirmDelete(dialog, { noun: "file", name: file.name }))) return;
+    try {
+      await del(`/web/api/artifacts/${encodeURIComponent(file.id)}`);
+      say({ tone: "success", text: `${file.name} deleted.` });
+      deleted();
+    } catch (error) {
+      say(failure(error));
+    }
+  };
+  const menu = (file: Artifact, onPage = false): MenuItem[] => [
+    ...(onPage ? [] : [{ label: `Show in ${manager}`, onSelect: () => void reveal(file) }]),
+    { label: "Ask North to change this", onSelect: () => void ask(file) },
+    { label: "Delete", danger: true, onSelect: () => void remove(file) },
+  ];
+  return { reveal, menu, manager };
+}
+
+// The list pages' one column order: the thing, its facts, when it last changed.
+const ARTIFACT_COLUMNS: Column[] = [
+  { key: "file", label: "File", width: "minmax(0, 2fr)" },
+  { key: "owner", label: "Made by", width: "minmax(0, 1.6fr)" },
+  { key: "size", label: "Size", width: "72px" },
+  { key: "updated", label: "Updated", width: "88px" },
+];
+
+const OWNER_TABS = [
+  { value: "all", label: "All" },
+  { value: "session", label: "Sessions" },
+  { value: "flow", label: "Flows" },
+  { value: "task", label: "Tasks" },
+];
+
+/** Every file north made, newest first, with the flow, session or task that made it. */
 export function ArtifactLibrary() {
   const resource = useResource<Artifact[]>("/web/api/artifacts", 10000);
-  const { open, error, viewer } = useArtifactViewer();
+  const [message, setMessage] = useState<PageMessage | null>(null);
+  const act = useArtifactActions(setMessage, () => void resource.reload());
   const files = resource.data || [];
-  const groups = useMemo(() => {
-    const grouped = new Map<string, Artifact[]>();
-    for (const file of files) grouped.set(file.task || "", [...(grouped.get(file.task || "") || []), file]);
-    return [...grouped]
-      .map(([task, items]) => ({
-        task,
-        owner: items[0].owner,
-        items: [...items].sort(
-          (a, b) => stageOrder.indexOf(a.kind) - stageOrder.indexOf(b.kind) || a.name.localeCompare(b.name),
-        ),
-        updated: Math.max(...items.map((item) => item.updated_at || 0)),
-      }))
-      .sort((a, b) => b.updated - a.updated);
-  }, [files]);
-  return (
-    <>
+  const list = useListFilter(files, file => `${file.name} ${file.kind} ${file.owner?.name || ""}`, file => file.owner?.kind || "");
+  const tabs = OWNER_TABS.map(tab => ({
+    ...tab, count: tab.value === "all" ? files.length : files.filter(file => file.owner?.kind === tab.value).length,
+  }));
+  return <ListPage
+    title="Artifacts"
+    subtitle="Everything North has made."
+    tabs={<Tabs label="Made by" items={tabs} value={list.filter} onChange={list.setFilter}/>}
+    search={{ value: list.query, onChange: list.setQuery, label: "Search files", count: `${list.shown.length} of ${files.length}` }}
+    notices={<>
       {resource.error && resource.data && <Notice tone="error">{resource.error}</Notice>}
-      {error && <Notice tone="error">{error}</Notice>}
-      <ResourceView resource={resource} isEmpty={data => !data.length} empty="No files have been generated yet.">
-        {() => groups.map((group) => (
-          <section className="artifact-run" key={group.task}>
-            <h3>
-              {group.owner && (
-                <>
-                  <span className="artifact-owner-kind">{OWNER_KIND[group.owner.kind]}</span>
-                  <Link to={group.owner.link}>{group.owner.name}</Link>
-                </>
-              )}
-              <small>{timeAgo(group.updated)}</small>
-            </h3>
-            <CardGrid>{group.items.map(file => <ArtifactCard key={file.id} file={file} onOpen={open}/>)}</CardGrid>
-          </section>
-        ))}
-      </ResourceView>
-      {viewer}
-    </>
-  );
+      {message && <Notice tone={message.tone} onDismiss={() => setMessage(null)}>{message.text}</Notice>}
+    </>}
+  >
+    <ResourceView resource={resource}>
+      {() => <EntityTable label="Artifacts" columns={ARTIFACT_COLUMNS} rows={list.shown} rowKey={file => file.id}
+        rowName={file => file.name} to={artifactPath} menu={file => act.menu(file)}
+        empty={list.query || list.filter !== "all" ? "No file matches." : "No files have been generated yet."}
+        cell={(file, key) => {
+          if (key === "file") return <><b>{stageIcon[file.kind] || "◇"} {file.name}</b><small>{file.kind}</small></>;
+          if (key === "owner") return file.owner ? <>{OWNER_KIND[file.owner.kind]} · {file.owner.name}</> : "—";
+          if (key === "size") return file.size ? `${Math.ceil(file.size / 1024)} KB` : "—";
+          return timeAgo(file.updated_at);
+        }}/>}
+    </ResourceView>
+  </ListPage>;
 }
 
 export function Artifacts() {
-  return (
-    <div className="page">
-      <PageHeader
-        title="Artifacts"
-        subtitle="Everything North has made."
-      />
-      <ArtifactLibrary />
-    </div>
-  );
+  return <ArtifactLibrary/>;
+}
+
+/** One file's page: the file as the browser shows it, who made it, and what you can do with it. */
+export function ArtifactPage() {
+  const { id = "" } = useParams();
+  const navigate = useNavigate();
+  const files = useResource<Artifact[]>("/web/api/artifacts", 30000);
+  const listed = files.data?.find(file => file.id === id);
+  // Only a text file needs its content read; any other file is shown from its own address.
+  const needs = listed ? needsText(artifactView(listed.media_type)) : true;
+  const detail = useResource<Artifact>(needs ? `/web/api/artifacts/${encodeURIComponent(id)}` : null);
+  const [message, setMessage] = useState<PageMessage | null>(null);
+  const act = useArtifactActions(setMessage, () => navigate("/artifacts"));
+  const file: Artifact | undefined = detail.data ? { ...listed, ...detail.data } : listed;
+  const owner = listed?.owner;
+  return <DetailPage
+    back={{ to: "/artifacts", label: "Artifacts" }}
+    title={file?.name || "File"}
+    subtitle={file ? artifactMeta(file) : undefined}
+    actions={<>
+      {owner && <Button to={owner.link}>{`${OWNER_KIND[owner.kind]}: ${owner.name}`}</Button>}
+      {file && <Button onClick={() => void act.reveal(file)}>Show in {act.manager}</Button>}
+    </>}
+    menu={file ? act.menu(file, true) : []}
+    notices={<>
+      {message && <Notice tone={message.tone} onDismiss={() => setMessage(null)}>{message.text}</Notice>}
+      {detail.error && <Notice tone="error">{detail.error}</Notice>}
+    </>}
+  >
+    {file ? <ArtifactBody file={file}/> : !detail.error && <Loading/>}
+  </DetailPage>;
 }

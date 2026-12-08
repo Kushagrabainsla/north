@@ -1439,6 +1439,13 @@ async def reveal_artifact(artifact_id: str) -> dict[str, bool]:
     return {"shown": True}
 
 
+@router.delete("/artifacts/{artifact_id}", status_code=204)
+async def delete_artifact(artifact_id: str) -> None:
+    """Delete one file north made. The id is checked as for reading: only a file in the artifact library."""
+    path = _artifact_path(artifact_id)
+    await asyncio.to_thread(path.unlink)
+
+
 def _background() -> list[dict[str, Any]]:
     """What north did while you were away: the last day's flow runs, each with a link to the file it saved."""
     runner = current_services().flow_runner

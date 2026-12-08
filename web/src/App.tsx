@@ -3,7 +3,7 @@ import { Layout } from "./components";
 import { Chat, Sessions } from "./pages/Chat";
 import { Dashboard } from "./pages/Dashboard";
 import { Approvals } from "./pages/Approvals";
-import { Artifacts } from "./pages/Artifacts";
+import { ArtifactPage, Artifacts } from "./pages/Artifacts";
 import { Memory } from "./pages/Memory";
 import { SettingsPage } from "./pages/Settings";
 import { NewSkillPage, SkillPage, Skills } from "./pages/Skills";
@@ -41,6 +41,7 @@ export function App() {
     <Route path="/chat/:conversationId" element={<SessionRedirect/>}/>
     <Route path="/briefings" element={<Navigate to="/artifacts" replace/>}/>
     <Route path="/artifacts" element={<Artifacts/>}/>
+    <Route path="/artifacts/:id" element={<ArtifactPage/>}/>
     <Route path="/schedule" element={<Navigate to="/flows" replace/>}/>
     <Route path="/inbox" element={<Approvals/>}/>
     <Route path="/approvals" element={<ApprovalsRedirect/>}/>

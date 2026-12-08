@@ -80,7 +80,7 @@ export function CommandPalette() {
       setFound([
         ...value(sessions).map(s => ({ kind: "Session", label: s.title || "Untitled session", go: () => { navigate(`/sessions/${s.id}`); close(); } })),
         ...value(flows).map(f => ({ kind: "Flow", label: f.name, hint: f.description, go: () => { navigate(`/flows/${encodeURIComponent(f.name)}`); close(); } })),
-        ...value(files).map(a => ({ kind: "File", label: a.name, go: () => { window.open(`/web/api/artifacts/${encodeURIComponent(a.id)}/file`, "_blank", "noreferrer"); close(); } })),
+        ...value(files).map(a => ({ kind: "File", label: a.name, go: () => { navigate(`/artifacts/${encodeURIComponent(a.id)}`); close(); } })),
         ...value(skills).map(s => ({ kind: "Skill", label: s.name, hint: s.description, go: () => { navigate(`/skills/${encodeURIComponent(s.name)}`); close(); } })),
       ]);
     });

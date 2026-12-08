@@ -59,10 +59,16 @@ describe("onboarding", () => {
 });
 
 describe("artifacts", () => {
-  it("groups every file under the flow, session or task that made it, by name", () => {
+  it("lists every file with the flow, session or task that made it, each row opening the file's page", () => {
     const markup = render(createElement(ArtifactLibrary));
-    const headings = [...markup.matchAll(/<h3>(.*?)<small>/g)].map(match => match[1].replace(/<[^>]+>/g, " ").trim());
-    expect(headings).toEqual(["Session  Trip planning", "Flow  daily-news-briefing"]);
+    expect(markup).toContain("<h1>Artifacts</h1><p>Everything North has made.</p>");
+    expect(markup).toContain("Session · Trip planning");
+    expect(markup).toContain("Flow · daily-news-briefing");
+    expect(markup).toMatch(/<a class="kit-table-open" href="\/artifacts\/b"/);
     expect(markup).not.toContain(">t1<");
+    // Show in Finder, ask North, and a red Delete, in each row's ⋯ menu.
+    const menu = markup.slice(markup.indexOf('aria-label="Actions for 2026-10-12.md"'));
+    expect(menu).toContain("Ask North to change this");
+    expect(menu).toContain('class="kit-menu-item kit-menu-item-danger">Delete<');
   });
 });

@@ -18,8 +18,8 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { post } from "../api";
 import { useResource } from "../hooks";
-import { InferenceCategories, PageHeader, Panel, PromptTelemetry, timeAgo } from "../components";
-import { Button, Empty, EntityTable, ListRow, Loading, Notice, ResourceView, SearchField, Stat, StatGrid, Status, Tabs, Toolbar, type Column, type TabItem } from "../kit";
+import { InferenceCategories, Panel, PromptTelemetry, timeAgo } from "../components";
+import { Button, DetailPage, Empty, EntityTable, ListPage, ListRow, Loading, Notice, ResourceView, Stat, StatGrid, Status, Tabs, type Column, type TabItem } from "../kit";
 import type { AgentRun, Approval, Artifact, Conversation, LedgerEntry, TaskDetail } from "../types";
 import { RoutingAttempts } from "./routing";
 import { EventList } from "../events";
@@ -110,13 +110,12 @@ function TaskActivity({ taskId }: { taskId: string }) {
   // adding a per-task variant of each for a page that already has them cached.
   const artifacts = useResource<Artifact[]>("/web/api/artifacts", 30000);
   const approvals = useResource<Approval[]>("/web/api/approvals", 30000);
-  const back = <Button to="/tasks">← All tasks</Button>;
+  const back = { to: "/tasks", label: "Tasks" };
 
   // The header stays while the task loads or fails, so the way back is always there.
-  if (!detail.data) return <div className="page task-detail">
-    <PageHeader title={taskId} actions={back}/>
+  if (!detail.data) return <DetailPage back={back} title={taskId} className="task-detail">
     {detail.error ? <Notice tone="error">{detail.error}</Notice> : <Loading/>}
-  </div>;
+  </DetailPage>;
 
   const entries = detail.data?.entries || [];
   const runs = detail.data?.runs || [];
@@ -140,11 +139,9 @@ function TaskActivity({ taskId }: { taskId: string }) {
   // heading that claims it is the answer.
   const finished = !["running", "queued", "retrying", "paused", "working", "waiting_for_approval"].includes(status);
 
-  return <div className="page task-detail">
-    <PageHeader title={prompt}
-      subtitle={`${taskId} · ${timeAgo(detail.data?.task?.created_at || entries[0]?.timestamp || "")}`}
-      actions={back}/>
-    {detail.error && <Notice tone="error">{detail.error}</Notice>}
+  return <DetailPage back={back} title={prompt} className="task-detail"
+    subtitle={`${taskId} · ${timeAgo(detail.data?.task?.created_at || entries[0]?.timestamp || "")}`}
+    notices={detail.error && <Notice tone="error">{detail.error}</Notice>}>
 
     <StatGrid>
       <Stat label="Status" value={<Status value={status}/>}/>
@@ -189,7 +186,7 @@ function TaskActivity({ taskId }: { taskId: string }) {
     <Panel title="Models tried" label="In walk order">
       <RoutingAttempts taskId={taskId}/>
     </Panel>
-  </div>;
+  </DetailPage>;
 }
 
 // ── The list ─────────────────────────────────────────────────────────────────
@@ -268,31 +265,27 @@ export function Tasks() {
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); setBusy(""); }
   };
 
-  return <div className="page tasks-ledger-page">
-    <PageHeader title="Tasks"
-      subtitle="What North is doing and has done."
-      actions={<>
-        <Button disabled={Boolean(busy)} busy={busy === "refresh"} busyLabel="Refreshing…" onClick={() => void refresh()}>Refresh</Button>
-        <Button variant="primary" disabled={Boolean(busy)} busy={busy === "create"} busyLabel="Creating…" onClick={() => void createTask()}>+ New task</Button>
-      </>}/>
-    {resource.error && resource.data && <Notice tone="error">{resource.error}</Notice>}
-    {actionError && <Notice tone="error">{actionError}</Notice>}
-
-    {/* Counts are filters: click one to see those tasks. What waits for you is in the Inbox, and
-        usage over time is on System, so neither is repeated here. */}
-    <div className="filter-chips" role="group" aria-label="Show tasks by state">
-      <button type="button" className={tab === "active" ? "on" : ""} onClick={() => showTab(tab === "active" ? "all" : "active")}><b>{active}</b> active</button>
-      <button type="button" className={tab === "queued" ? "on" : ""} onClick={() => showTab(tab === "queued" ? "all" : "queued")}><b>{queued}</b> queued</button>
-      <button type="button" className={tab === "completed" ? "on" : ""} onClick={() => showTab(tab === "completed" ? "all" : "completed")}><b>{completed}</b> completed</button>
-      {approvalsCount > 0 && <Link className="chip-link" to="/inbox">{approvalsCount} wait for you in the Inbox →</Link>}
-    </div>
-
-    {/* Most of the time you want the runs. The raw stream is still here because
-        startup, cron ticks and recovery sweeps have no task to belong to. */}
-    <Toolbar
-      tabs={<Tabs label="Task views" items={TASK_VIEWS} value={tab} onChange={showTab}/>}
-      search={<SearchField label={tab === "everything" ? "Filter events" : "Filter tasks"} value={query} onChange={setQuery}/>}/>
-
+  // The counts sit on the tabs, as on every list page; they were a second row of filter chips.
+  const counts: Partial<Record<TaskView, number>> = { all: tasks.length, active, queued, completed };
+  return <ListPage
+    title="Tasks"
+    subtitle="What North is doing and has done."
+    className="tasks-ledger-page"
+    action={<>
+      <Button disabled={Boolean(busy)} busy={busy === "refresh"} busyLabel="Refreshing…" onClick={() => void refresh()}>Refresh</Button>
+      <Button variant="primary" disabled={Boolean(busy)} busy={busy === "create"} busyLabel="Creating…" onClick={() => void createTask()}>+ New task</Button>
+    </>}
+    // Most of the time you want the runs. The raw stream is still here because
+    // startup, cron ticks and recovery sweeps have no task to belong to.
+    tabs={<Tabs label="Task views" items={TASK_VIEWS.map(item => ({ ...item, count: counts[item.value] }))} value={tab} onChange={showTab}/>}
+    search={{ value: query, onChange: setQuery, label: tab === "everything" ? "Filter events" : "Filter tasks" }}
+    notices={<>
+      {resource.error && resource.data && <Notice tone="error">{resource.error}</Notice>}
+      {actionError && <Notice tone="error">{actionError}</Notice>}
+      {/* What waits for you is in the Inbox, and usage over time is on System, so neither is repeated here. */}
+      {approvalsCount > 0 && <Notice>{approvalsCount} wait for you. <Link to="/inbox">Open the Inbox →</Link></Notice>}
+    </>}
+  >
     <ResourceView resource={resource}>
       {() => tab !== "everything"
         ? <>
@@ -303,7 +296,7 @@ export function Tasks() {
           </>
         : <AllEvents entries={entries}/>}
     </ResourceView>
-  </div>;
+  </ListPage>;
 }
 
 type TaskView = "all" | "active" | "queued" | "completed" | "everything";
@@ -319,9 +312,9 @@ const TASK_VIEWS: TabItem<TaskView>[] = [
 const TASK_COLUMNS: Column[] = [
   { key: "task", label: "Task", width: "minmax(0, 2.4fr)" },
   { key: "agent", label: "Agent" },
-  { key: "updated", label: "Updated", width: "minmax(0, .7fr)" },
   { key: "events", label: "Events", width: "minmax(0, .5fr)" },
-  { key: "state", label: "State", width: "minmax(0, .8fr)" },
+  { key: "updated", label: "Updated", width: "88px" },
+  { key: "state", label: "Status", width: "112px" },
 ];
 
 function taskCell(task: TaskSummary, key: string) {

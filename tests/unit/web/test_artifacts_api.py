@@ -185,3 +185,19 @@ async def test_a_computer_with_no_file_manager_says_so(north_home, monkeypatch) 
     with pytest.raises(HTTPException) as excinfo:
         await web_api.reveal_artifact(_id_for("tasks/task_abc123/research/context.md"))
     assert excinfo.value.status_code == 409
+
+
+async def test_delete_removes_the_file_and_it_leaves_the_list(north_home) -> None:
+    await web_api.delete_artifact(_id_for("tasks/task_abc123/research/context.md"))
+
+    assert not (north_home / "tasks" / "task_abc123" / "research" / "context.md").exists()
+    assert "context.md" not in {row["name"] for row in await web_api.list_artifacts()}
+
+
+@pytest.mark.parametrize("relative", ["tasks/tasks.db", "secret.key", ".env", "../.ssh/id_rsa"])
+async def test_delete_cannot_reach_outside_the_library(north_home, relative: str) -> None:
+    """The id is client-supplied: a state file or a secret is never deleted."""
+    with pytest.raises(HTTPException) as excinfo:
+        await web_api.delete_artifact(_id_for(relative))
+    assert excinfo.value.status_code == 404
+    assert (north_home / "secret.key").exists() and (north_home / "tasks" / "tasks.db").exists()

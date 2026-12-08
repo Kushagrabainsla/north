@@ -177,7 +177,7 @@ describe("one task's page", () => {
     served.data = {};
     const html = page("/tasks/t1");
     expect(html).toContain("<h1>t1</h1>");
-    expect(html).toMatch(/<a [^>]*class="kit-button kit-button-secondary kit-button-md[^"]*" href="\/tasks"[^>]*><span>← All tasks<\/span><\/a>/);
+    expect(html).toContain('<a class="kit-back" href="/tasks" data-discover="true">← Tasks</a>');
     expect(html).toContain("kit-loading");
   });
 });
@@ -196,10 +196,10 @@ describe("an agent run's facts", () => {
 });
 
 describe("what a task produced", () => {
-  it("shows each file as the same card the Artifacts page opens", () => {
+  it("shows each file as a card that opens the file's own page", () => {
     const file = { id: "a1", name: "plan.md", kind: "notes", task: "t1", media_type: "text/markdown", updated_at: 0 } as Artifact;
-    const html = renderToStaticMarkup(createElement(ArtifactGrid, { files: [file] }));
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(ArtifactGrid, { files: [file] })));
     expect(html).toContain('class="kit-card-grid"');
-    expect(html).toMatch(/<button type="button" class="kit-card-head"><span class="kit-card-icon">✎<\/span><b>plan.md<\/b><small>notes<\/small><\/button>/);
+    expect(html).toMatch(/<a class="kit-card-head" href="\/artifacts\/a1"[^>]*><span class="kit-card-icon">✎<\/span><b>plan.md<\/b><small>notes<\/small><\/a>/);
   });
 });
