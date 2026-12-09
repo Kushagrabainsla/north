@@ -187,13 +187,23 @@ class AvailabilityView:
         return None
 
     def retry_after(self, endpoint: Endpoint) -> float | None:
-        """Seconds until this endpoint's cooldown lapses, or None if it is not timed.
+        """Seconds until this endpoint can be called again, or None if no wait will do it.
 
-        An entitlement block or a bad key has no useful countdown - it needs an
-        action, not a wait - so only a real cooldown answers here.
+        A cooldown lapses by itself, and so does a spent free allowance whose reset the
+        provider reported. Without that second case, a walk with every Codex model spent
+        until 00:28 and one small model that refused the request as too large blamed the
+        request, and paused a flow that only had to wait (Dec 8 outreach run). A missing
+        payment or a bad key needs an action, not a wait, so it answers None.
         """
+        waits = []
         remaining = self._cooldowns.remaining((endpoint.provider_model_id, endpoint.provider))
-        return remaining if remaining > 0 else None
+        if remaining > 0:
+            waits.append(remaining)
+        state = self._entitlements.state_of(endpoint)
+        if state is not None and state.state is Entitlement.FREE_SPENT and state.reported and state.until is not None:
+            waits.append(state.until - time.monotonic())
+        waits = [wait for wait in waits if wait > 0]
+        return max(waits) if waits else None
 
     def record_success(self, endpoint: Endpoint, capability: str | None = None) -> None:
         self._entitlements.clear_tier(endpoint.provider, is_free=endpoint.is_free)

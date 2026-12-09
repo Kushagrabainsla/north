@@ -131,6 +131,44 @@ async def test_a_model_that_only_cools_down_may_take_it_so_the_work_waits(tmp_pa
     assert provider.checks == []
 
 
+async def test_a_free_allowance_that_resets_may_take_it_so_the_work_waits(tmp_path) -> None:
+    """Dec 8: every Codex model spent until 00:28, and one small model refused the request as too large.
+
+    North blamed the request and paused the flow. The spent models come back by themselves, so it waits.
+    """
+    provider = Provider({"small": PayloadTooLargeError("small", "acme", status_code=413)})
+    catalog = FactsCatalog(ModelFactsStore(tmp_path / "models.db"))
+    catalog._publish(
+        {model: ModelFacts(model) for model in ("strong", "small")},
+        [Endpoint("strong", "acme", "strong", 0.0, 0.0), Endpoint("small", "acme", "small", 1e-6, 1e-6)],
+    )
+    entitlements = EntitlementLedger()
+    entitlements.free_spent("acme", "free allowance spent", resets_in=3 * 3600)
+    availability = AvailabilityView(CooldownStore(), ProviderHealthTracker(), entitlements)
+    router = ChainRouter(catalog, DecisionLog(tmp_path / "models.db"), availability, {"acme": provider}.get)
+
+    with pytest.raises(AllModelsRateLimitedError) as caught:
+        await _ask(router)
+
+    assert missing_resource(caught.value) == "a model"
+    assert provider.calls == ["small"] and provider.checks == [], "nothing blames the request"
+
+
+def test_a_spent_free_allowance_says_when_it_resets_and_a_billing_block_does_not() -> None:
+    entitlements = EntitlementLedger()
+    availability = AvailabilityView(CooldownStore(), ProviderHealthTracker(), entitlements)
+    free = Endpoint("m", "acme", "m", 0.0, 0.0)
+    paid = Endpoint("m", "acme", "m", 1e-6, 1e-6)
+    entitlements.free_spent("acme", "free allowance spent", resets_in=600)
+    entitlements.needs_billing("acme", "no credit")
+
+    assert 590 < availability.retry_after(free) <= 600
+    assert availability.retry_after(paid) is None, "paying ends it, not waiting"
+
+    entitlements.free_spent("acme", "free allowance spent", resets_in=None)
+    assert availability.retry_after(free) is None, "north's own guess at a reset is not a reported one"
+
+
 async def test_a_bad_request_does_not_hold_back_the_next_one(tmp_path) -> None:
     provider = Provider({"big": REJECTED})
     router = _router(tmp_path, provider, ("big",))
