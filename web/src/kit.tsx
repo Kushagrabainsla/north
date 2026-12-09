@@ -22,6 +22,8 @@ export type ButtonVariant = "primary" | "secondary" | "danger" | "quiet" | "icon
 export interface ButtonProps {
   variant?: ButtonVariant;
   size?: "sm" | "md";
+  /** Fills its row and starts at the left, like a sidebar link. */
+  block?: boolean;
   /** While true the button is disabled and reads `busyLabel`. */
   busy?: boolean;
   busyLabel?: string;
@@ -42,8 +44,8 @@ export interface ButtonProps {
 
 /** The one button. `primary` is a page's main action, `danger` deletes or
  *  removes something, `quiet` is a text-weight action inside a row. */
-export function Button({ variant = "secondary", size = "md", busy = false, busyLabel, icon, to, type = "button", disabled, title, onClick, children, ...aria }: ButtonProps) {
-  const className = cx("kit-button", `kit-button-${variant}`, `kit-button-${size}`);
+export function Button({ variant = "secondary", size = "md", block = false, busy = false, busyLabel, icon, to, type = "button", disabled, title, onClick, children, ...aria }: ButtonProps) {
+  const className = cx("kit-button", `kit-button-${variant}`, `kit-button-${size}`, block && "kit-button-block");
   const content = <>{icon}{children !== undefined && <span>{busy && busyLabel ? busyLabel : children}</span>}</>;
   // A plain link: a button that goes somewhere is not the current page.
   if (to) return <Link className={className} to={to} title={title} {...aria}>{content}</Link>;

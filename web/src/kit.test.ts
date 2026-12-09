@@ -24,6 +24,11 @@ describe("buttons", () => {
     expect(busy).toContain("disabled");
   });
 
+  it("fill their row and start at the left only when asked", () => {
+    expect(html(createElement(Button, { variant: "quiet", block: true }, "Hide north"))).toContain("kit-button-block");
+    expect(html(createElement(Button, { variant: "quiet" }, "Hide north"))).not.toContain("kit-button-block");
+  });
+
   it("become a link when they go somewhere", () => {
     expect(html(createElement(Button, { to: "/skills" }, "Skills"))).toContain('href="/skills"');
   });

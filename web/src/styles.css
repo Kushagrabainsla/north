@@ -822,11 +822,8 @@ audio.artifact-media, video.artifact-sound-only { width: 100%; height: 54px; bac
 .sidebar-collapsed .palette-open { justify-content: center; }
 .sidebar-collapsed .palette-open .nav-label, .sidebar-collapsed .palette-open kbd { display: none; }
 .yolo-warning { display: block; margin: 6px 0; padding: 6px 8px; border-radius: 6px; background: rgba(233, 199, 111, .12); color: var(--amber); font-size: 10px; text-decoration: none; }
-/* The sidebar's two actions look like the search button above them: an icon and its name, and only the icon on the rail. */
-.sidebar-action { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--faint); font-size: 11px; cursor: pointer; }
-.sidebar-action:hover { color: var(--text); border-color: var(--line-strong); }
-.sidebar-collapsed .sidebar-action { justify-content: center; }
-.sidebar-collapsed .sidebar-action .nav-label { display: none; }
+/* The sidebar's two actions are kit buttons (kit.css). On the rail they are icon buttons, centred here. */
+.sidebar-collapsed .sidebar-footer { align-items: center; }
 
 .palette-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; justify-items: center; align-items: start; padding: 12vh 16px 16px; background: rgba(0, 0, 0, .55); }
 .palette { width: min(620px, 100%); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }

@@ -28,6 +28,7 @@
 .kit-button-icon-danger:hover:not(:disabled) { opacity: 1; background: rgba(239, 129, 122, .08); }
 .kit-button-link { min-height: 0; padding: 0; border: 0; background: none; color: var(--faint); font: inherit; letter-spacing: inherit; }
 .kit-button-link:hover:not(:disabled) { border: 0; background: none; color: var(--text); }
+.kit-button-block { width: 100%; justify-content: flex-start; }
 /* Chosen: a picked answer, a day that is on, an open panel. The same look on every variant. */
 .kit-button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 /* The label inside a button takes the button's type, whatever a page's own span rule says. */

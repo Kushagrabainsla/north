@@ -122,14 +122,14 @@ export function Layout() {
         <div className="nav-group nav-system"><span className="nav-group-label">North</span>{systemNav.map(([to, label, Icon]) => <NavigationLink key={to} to={to} label={label} Icon={Icon}/>)}</div>
       </nav>
       {settings.data?.autonomy === "yolo" && <NavLink to="/settings" className="yolo-warning" title="Every approval is yes">⚠ yolo: every approval is yes</NavLink>}
-      {/* Two actions, each with its name; the rail shows only their icons. North's health is on Home and System. */}
+      {/* Two kit buttons, each with its name; the rail shows them as the kit's icon buttons. North's health is on Home and System. */}
       <div className="sidebar-footer">
-        <button type="button" className="sidebar-action" onClick={privacy.cover} aria-label="Hide north" title={`Hide north (${coverShortcutLabel(navigator.platform || "")})`}>
-          <EyeOff size={14}/><span className="nav-label">Hide north</span>
-        </button>
-        <button type="button" className="sidebar-action" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
-          {collapsed ? <ChevronRight size={14}/> : <ChevronLeft size={14}/>}<span className="nav-label">Collapse sidebar</span>
-        </button>
+        <Button variant={collapsed ? "icon" : "quiet"} block={!collapsed} icon={<EyeOff size={14}/>} onClick={privacy.cover} aria-label="Hide north" title={`Hide north (${coverShortcutLabel(navigator.platform || "")})`}>
+          {collapsed ? undefined : "Hide north"}
+        </Button>
+        <Button variant={collapsed ? "icon" : "quiet"} block={!collapsed} icon={collapsed ? <ChevronRight size={14}/> : <ChevronLeft size={14}/>} onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          {collapsed ? undefined : "Collapse sidebar"}
+        </Button>
       </div>
     </aside>
     <main className="workspace"><Outlet /></main>

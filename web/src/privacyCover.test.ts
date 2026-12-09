@@ -60,9 +60,10 @@ describe("the privacy cover", () => {
 describe("the sidebar's foot", () => {
   it("holds the two actions, each with its name, and no health text", () => {
     const foot = layout().split('class="sidebar-footer"')[1].split("</aside>")[0];
-    expect(foot.match(/class="sidebar-action"/g)).toHaveLength(2);
-    expect(foot).toContain('<span class="nav-label">Hide north</span>');
-    expect(foot).toContain('<span class="nav-label">Collapse sidebar</span>');
+    // Kit buttons, not a look of the sidebar's own.
+    expect(foot.match(/class="kit-button kit-button-quiet kit-button-md kit-button-block"/g)).toHaveLength(2);
+    expect(foot).toContain("<span>Hide north</span>");
+    expect(foot).toContain("<span>Collapse sidebar</span>");
     expect(foot).not.toMatch(/operational|core checks|health/i);
   });
 });
