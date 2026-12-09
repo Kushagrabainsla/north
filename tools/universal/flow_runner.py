@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -100,8 +101,12 @@ class FlowRunner:
         workspace: str = "",
         stop_job: Callable[[str], Awaitable[None]] | None = None,
         judge_router=None,
+        agent_runs=None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
+        # The record of each agent run and its events (`AgentRunStore`): it tells whether the
+        # stopped attempts at a step made any tool call. None: north cannot tell, so it assumes they did.
+        self._agent_runs = agent_runs
         # Checks a finished step against its skill's success criteria (`flow_judge`); None checks nothing.
         self._judge_router = judge_router
         # Stops the scheduled job that runs a flow, by its id: a run's task id is its job's id.
@@ -114,6 +119,30 @@ class FlowRunner:
         self._interaction = interaction
         self._workspace = workspace
         self._resuming: set[str] = set()
+
+    async def _earlier_tool_calls(self, run: FlowRun, step_name: str) -> int | None:
+        """How many tool calls this run's earlier attempts at one step made; None if north cannot tell.
+
+        Attempts are the agent runs of the run's task whose prompt is for this step and that
+        started after the run did: two flow runs can share one task id.
+        """
+        if self._agent_runs is None:
+            return None
+        header = _step_header(run.flow_name, step_name)
+        try:
+            since = datetime.fromisoformat(run.created_at) if run.created_at else None
+            attempts = await self._agent_runs.list_for_task(run.task_id or f"flow:{run.run_id}")
+            calls = 0
+            for attempt in attempts:
+                if not attempt.prompt.startswith(header) or (since and attempt.started_at < since):
+                    continue
+                events = await self._agent_runs.list_events(attempt.run_id)
+                calls += sum(1 for event in events if event.get("event") == "tool_called")
+        except (sqlite3.Error, ValueError):
+            # Unknown is treated as "it did something": the step keeps the note, as before.
+            logger.warning("Could not read the earlier attempts of step '%s'", step_name, exc_info=True)
+            return None
+        return calls
 
     def resume_waiting(self, min_wait_seconds: float = WAITING_RETRY_SECONDS) -> list[str]:
         """Start again every run waiting on a resource that has waited long enough; return their ids.
@@ -523,9 +552,16 @@ class FlowRunner:
             return run
 
         outputs = list(run.outputs)
-        # Only the step a paused or waiting run stopped on is told why it runs again.
-        resumed_error = run.error if run.status in STOPPED else ""
+        # Only the step a paused or waiting run stopped on is told why it runs again, and only if its
+        # earlier attempts made a tool call. Told "running again" after attempts that got no model and
+        # did nothing, a model took the work as half done and stopped (Dec 8 outreach run).
         resume_at = run.current_step
+        resumed_error = run.error if run.status in STOPPED else ""
+        earlier_calls: int | None = None
+        if resumed_error and resume_at < len(flow.steps):
+            earlier_calls = await self._earlier_tool_calls(run, flow.steps[resume_at].name)
+            if earlier_calls == 0:
+                resumed_error = ""
         if run.status in STOPPED:
             # Running again, by whichever path: Resume on the page, the card or the
             # retry loop. Left reading "waiting", a schedule's firing replaced it, or
@@ -659,6 +695,7 @@ class FlowRunner:
                                 success_criteria,
                                 output_schema,
                                 resumed_error=resumed_error if index == resume_at and not failed_checks else "",
+                                earlier_calls=earlier_calls,
                                 failed_checks=failed_checks,
                                 no_value=no_value,
                             ),
@@ -870,6 +907,11 @@ def _artifacts_in(answer: Any) -> list[str]:
     return [str(path) for path in named if isinstance(path, str) and path] if isinstance(named, list) else []
 
 
+def _step_header(flow_name: str, step_name: str) -> str:
+    """The start of every prompt for one flow step: the record of agent runs finds a step's attempts by it."""
+    return f"Execute flow '{flow_name}', step '{step_name}'"
+
+
 def _step_prompt(
     flow_name: str,
     step,
@@ -880,6 +922,7 @@ def _step_prompt(
     output_schema: dict[str, Any],
     *,
     resumed_error: str = "",
+    earlier_calls: int | None = None,
     failed_checks: str = "",
     no_value: list[str] | tuple[str, ...] = (),
 ) -> str:
@@ -893,9 +936,14 @@ def _step_prompt(
         else ""
     )
     criteria = "\n".join(f"- {item}" for item in success_criteria)
+    made = (
+        f"Its earlier attempts made {earlier_calls} tool call{'' if earlier_calls == 1 else 's'}. "
+        if earlier_calls
+        else ""
+    )
     resumed = (
         f"This step is running again after it stopped with: {resumed_error}\n"
-        "Check what it already did before acting. Anything that reached someone else or spent money "
+        f"{made}Check what it already did before acting. Anything that reached someone else or spent money "
         "earlier in this run is refused if you try it again, so do not retry those.\n\n"
         if resumed_error
         else ""
@@ -908,7 +956,7 @@ def _step_prompt(
         else ""
     )
     return (
-        f"Execute flow '{flow_name}', step '{step.name}', using {step.skill or 'the inline procedure'}.\n\n"
+        f"{_step_header(flow_name, step.name)}, using {step.skill or 'the inline procedure'}.\n\n"
         f"{resumed}{checked}"
         f"Step instructions:\n{instructions}\n\n"
         f"Resolved inputs:\n{json.dumps(inputs, indent=2, default=str)}\n\n"

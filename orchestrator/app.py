@@ -1051,6 +1051,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         tool_registry=tool_registry,
         stop_job=deps.job_processor.cancel,
         judge_router=deps.cost_tracker,
+        agent_runs=deps.agent_run_store,
     )
     tool_registry.register(
         CreateFlowTool(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -907,6 +908,60 @@ async def test_resuming_runs_only_the_step_that_stopped_and_what_follows(tmp_pat
     resumed = next(p for p in prompts[2:] if "step 'draft'" in p)
     assert "running again after it stopped with: Skill step 'draft' failed" in resumed
     assert "running again" not in next(p for p in prompts if "step 'check'" in p)
+
+
+class _AttemptRecord:
+    """The record of agent runs, as the flow runner reads it: one attempt per prompt, with N tool calls."""
+
+    def __init__(self) -> None:
+        self.attempts: list[tuple[str, int, datetime]] = []
+
+    def add(self, prompt: str, calls: int, started_at: datetime | None = None) -> None:
+        self.attempts.append((prompt, calls, started_at or datetime.now(UTC)))
+
+    async def list_for_task(self, task_id: str):
+        return [
+            SimpleNamespace(run_id=str(index), prompt=prompt, started_at=started_at)
+            for index, (prompt, _calls, started_at) in enumerate(self.attempts)
+        ]
+
+    async def list_events(self, run_id: str):
+        return [{"event": "tool_called", "data": {"tool": "bash"}}] * self.attempts[int(run_id)][1]
+
+
+async def test_a_step_whose_earlier_attempts_did_nothing_is_not_told_it_runs_again(tmp_path):
+    """Told "running again" after attempts that got no model, a model took the work as half done and stopped."""
+    store = FlowRunStore(tmp_path / "runs.db")
+    agent = FlakyAgent(breaks="draft")
+    record = _AttemptRecord()
+    runner = FlowRunner(_flow(tmp_path, _THREE_STEPS), FakeAgents(agent), _skills(tmp_path), store, agent_runs=record)
+    paused = await runner.run("demo")
+    gather, draft = agent.payloads[0].prompt, agent.payloads[1].prompt
+    # Another step's calls, and an attempt from before this run began, are not this step's work.
+    record.add(gather, 5)
+    record.add(draft, 0)
+    record.add(draft, 4, started_at=datetime(2026, 1, 1, tzinfo=UTC))
+
+    await runner.run("demo", run_id=paused.run_id)
+
+    resumed = agent.payloads[2].prompt
+    assert "step 'draft'" in resumed
+    assert "running again" not in resumed
+
+
+async def test_a_step_whose_earlier_attempts_made_tool_calls_is_told_how_many(tmp_path):
+    store = FlowRunStore(tmp_path / "runs.db")
+    agent = FlakyAgent(breaks="draft")
+    record = _AttemptRecord()
+    runner = FlowRunner(_flow(tmp_path, _THREE_STEPS), FakeAgents(agent), _skills(tmp_path), store, agent_runs=record)
+    paused = await runner.run("demo")
+    record.add(agent.payloads[1].prompt, 2)
+
+    await runner.run("demo", run_id=paused.run_id)
+
+    resumed = agent.payloads[2].prompt
+    assert "running again after it stopped with: Skill step 'draft' failed" in resumed
+    assert "Its earlier attempts made 2 tool calls. Check what it already did" in resumed
 
 
 async def test_a_paused_scheduled_run_is_not_reported_as_a_success(tmp_path):
