@@ -43,14 +43,13 @@ a { color: inherit; text-decoration: none; }
 .app-shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); height: 100vh; }
 .app-shell.sidebar-collapsed { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
 .sidebar { border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.sidebar-footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line-soft); }
-.sidebar-toggle { align-self: center; margin: 0; border: 1px solid var(--line); color: var(--accent); cursor: pointer; line-height: 1; padding: 0; display: grid; place-items: center; }
-.brand > div, .new-chat, .health-indicator > div, .sidebar nav a > span:last-child { max-width: 190px; overflow: hidden; white-space: nowrap; transition: opacity .18s ease, max-width .24s ease, transform .24s ease; }
+.sidebar-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line-soft); }
+.brand > div, .new-chat, .sidebar nav a > span:last-child { max-width: 190px; overflow: hidden; white-space: nowrap; transition: opacity .18s ease, max-width .24s ease, transform .24s ease; }
 .sidebar nav a { transition: background-color .18s ease, color .18s ease, gap .24s ease, padding .24s ease; }
-.sidebar-collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }/* `min-width: 0` is what makes `max-width: 0` bite. These are all flex items, and a flex item's default `min-width: auto` resolves to its content width, which beats max-width - so every label kept its full size, the nav link grew to 48px inside a 68px rail, and `overflow: hidden` hid the spill while the icon sat 6px left of centre. Animating max-width still works. */.sidebar-collapsed .brand > div, .sidebar-collapsed .new-chat, .sidebar-collapsed .health-indicator > div, .sidebar-collapsed nav a > span:last-child { min-width: 0; max-width: 0; opacity: 0; transform: translateX(-8px); pointer-events: none; }.sidebar-collapsed .sidebar-footer { justify-content: center; flex-direction: column; }.sidebar-collapsed .health-indicator { min-height: 18px; }.sidebar-collapsed .sidebar-toggle { align-self: center; margin: 0; }/* `.sidebar .sidebar-collapsed` rather than `.sidebar-collapsed nav a`: that selector ties with `.sidebar nav a` on specificity, and the tie is broken by source order, which put the expanded rule last. So the collapsed rail kept the expanded 11px gap and 10px padding, leaving 8px for an 18px icon - the icon was shrunk to fit and pushed off centre. Being more specific means order cannot decide it. */.sidebar-collapsed .sidebar nav a { justify-content: center; gap: 0; padding-left: 8px; padding-right: 8px; }
+.sidebar-collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }/* `min-width: 0` is what makes `max-width: 0` bite. These are all flex items, and a flex item's default `min-width: auto` resolves to its content width, which beats max-width - so every label kept its full size, the nav link grew to 48px inside a 68px rail, and `overflow: hidden` hid the spill while the icon sat 6px left of centre. Animating max-width still works. */.sidebar-collapsed .brand > div, .sidebar-collapsed .new-chat, .sidebar-collapsed nav a > span:last-child { min-width: 0; max-width: 0; opacity: 0; transform: translateX(-8px); pointer-events: none; }/* `.sidebar .sidebar-collapsed` rather than `.sidebar-collapsed nav a`: that selector ties with `.sidebar nav a` on specificity, and the tie is broken by source order, which put the expanded rule last. So the collapsed rail kept the expanded 11px gap and 10px padding, leaving 8px for an 18px icon - the icon was shrunk to fit and pushed off centre. Being more specific means order cannot decide it. */.sidebar-collapsed .sidebar nav a { justify-content: center; gap: 0; padding-left: 8px; padding-right: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-shell, .brand > div, .new-chat, .health-indicator > div, .sidebar nav a, .sidebar nav a > span:last-child { transition: none; }
+  .app-shell, .brand > div, .new-chat, .sidebar nav a, .sidebar nav a > span:last-child { transition: none; }
 }
 .brand { display: flex; align-items: center; }
 .north-symbol { display: grid; place-items: center; background: var(--accent); color: #11170b; font-weight: 800; }
@@ -88,16 +87,11 @@ a { color: inherit; text-decoration: none; }
 .hero-status strong, .briefing-summary b { font-size: 12px; }
 .hero-status p, .briefing-summary p { margin: 4px 0 0; color: var(--muted); font-size: 10px; }
 .online-orb { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ddffb7, var(--accent) 35%, #426c26 70%); box-shadow: 0 0 25px rgba(181,243,109,.24); }
-.online-orb.health-offline, .health-offline .health-dot { background: #ff7777; box-shadow: 0 0 18px rgba(255,119,119,.25); }
-.online-orb.health-checking, .health-checking .health-dot { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); }
-.online-orb.health-starting, .health-starting .health-dot { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); animation: health-pulse 1.4s ease-in-out infinite; }
-.online-orb.health-degraded, .health-degraded .health-dot { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); }
+.online-orb.health-offline { background: #ff7777; box-shadow: 0 0 18px rgba(255,119,119,.25); }
+.online-orb.health-checking { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); }
+.online-orb.health-starting { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); animation: health-pulse 1.4s ease-in-out infinite; }
+.online-orb.health-degraded { background: var(--amber); box-shadow: 0 0 18px rgba(255,201,105,.2); }
 @keyframes health-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
-.health-indicator { display: flex; align-items: center; min-width: 0; }
-.health-indicator b, .health-indicator small { display: block; }
-.health-indicator b { white-space: nowrap; }
-.health-indicator small { white-space: nowrap; }
-.health-dot { flex: 0 0 auto; border-radius: 50%; background: var(--accent); }
 .health-hero { color: var(--text); }
 .health-hero h2 { margin: 0; }
 .list-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line-soft); }
@@ -370,19 +364,6 @@ button:not(:disabled):active { transform: translateY(1px); }
 .nav-group-label svg { display: none; }
 .nav-group a { padding-left: 8px; }
 .sidebar-footer { padding-top: 12px; border-color: var(--line); }
-.sidebar-toggle {
-  width: 30px;
-  height: 30px;
-  border-color: var(--line-strong);
-  border-radius: 7px;
-  background: var(--surface);
-  font-size: 19px;
-}
-.sidebar-toggle:hover { border-color: var(--accent); background: var(--surface-2); }
-.health-indicator { gap: 8px; }
-.health-indicator b { font-size: 9px; }
-.health-indicator small { margin-top: 2px; color: var(--faint); font-size: 8px; }
-.health-dot { width: 6px; height: 6px; box-shadow: none; }
 
 @media (min-width: 821px) {
   .app-shell:not(.sidebar-collapsed) .nav-icon { display: none; }
@@ -841,8 +822,11 @@ audio.artifact-media, video.artifact-sound-only { width: 100%; height: 54px; bac
 .sidebar-collapsed .palette-open { justify-content: center; }
 .sidebar-collapsed .palette-open .nav-label, .sidebar-collapsed .palette-open kbd { display: none; }
 .yolo-warning { display: block; margin: 6px 0; padding: 6px 8px; border-radius: 6px; background: rgba(233, 199, 111, .12); color: var(--amber); font-size: 10px; text-decoration: none; }
-.health-link { color: inherit; text-decoration: none; min-width: 0; }
-.health-link:hover b { color: var(--accent); }
+/* The sidebar's two actions look like the search button above them: an icon and its name, and only the icon on the rail. */
+.sidebar-action { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--faint); font-size: 11px; cursor: pointer; }
+.sidebar-action:hover { color: var(--text); border-color: var(--line-strong); }
+.sidebar-collapsed .sidebar-action { justify-content: center; }
+.sidebar-collapsed .sidebar-action .nav-label { display: none; }
 
 .palette-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; justify-items: center; align-items: start; padding: 12vh 16px 16px; background: rgba(0, 0, 0, .55); }
 .palette { width: min(620px, 100%); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }

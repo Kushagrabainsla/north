@@ -54,3 +54,15 @@ describe("the privacy cover", () => {
     expect(open).not.toContain('class="privacy-cover"');
   });
 });
+
+// The sidebar's foot held a health dot and two lines ("North is operational", "All core checks passed")
+// beside two icon buttons. Health is on Home and System; the foot now holds the two actions, named.
+describe("the sidebar's foot", () => {
+  it("holds the two actions, each with its name, and no health text", () => {
+    const foot = layout().split('class="sidebar-footer"')[1].split("</aside>")[0];
+    expect(foot.match(/class="sidebar-action"/g)).toHaveLength(2);
+    expect(foot).toContain('<span class="nav-label">Hide north</span>');
+    expect(foot).toContain('<span class="nav-label">Collapse sidebar</span>');
+    expect(foot).not.toMatch(/operational|core checks|health/i);
+  });
+});

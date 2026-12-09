@@ -8,7 +8,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { AgentRun, Conversation, InferenceCategory, Notice as NoticeEntry } from "./types";
-import { LayoutDashboard, MessagesSquare, CheckSquare, FileText, Inbox, Brain, Sparkles, GitBranch, Wrench, LayoutTemplate, Cpu, Settings, Search, EyeOff, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, MessagesSquare, CheckSquare, FileText, Inbox, Brain, Sparkles, GitBranch, Wrench, LayoutTemplate, Cpu, Settings, Search, EyeOff, ChevronLeft, ChevronRight, type LucideIcon } from "lucide-react";
 import { useInbox } from "./inbox";
 import { CommandPalette } from "./palette";
 import { coverShortcutLabel, PrivacyCover, usePrivacyCover } from "./privacyCover";
@@ -122,7 +122,15 @@ export function Layout() {
         <div className="nav-group nav-system"><span className="nav-group-label">North</span>{systemNav.map(([to, label, Icon]) => <NavigationLink key={to} to={to} label={label} Icon={Icon}/>)}</div>
       </nav>
       {settings.data?.autonomy === "yolo" && <NavLink to="/settings" className="yolo-warning" title="Every approval is yes">⚠ yolo: every approval is yes</NavLink>}
-      <div className="sidebar-footer"><NavLink to="/system" className="health-link"><HealthIndicator/></NavLink><button className="sidebar-toggle" onClick={privacy.cover} aria-label="Hide north" title={`Hide north (${coverShortcutLabel(navigator.platform || "")})`}><EyeOff size={13}/></button><button className="sidebar-toggle" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? "›" : "‹"}</button></div>
+      {/* Two actions, each with its name; the rail shows only their icons. North's health is on Home and System. */}
+      <div className="sidebar-footer">
+        <button type="button" className="sidebar-action" onClick={privacy.cover} aria-label="Hide north" title={`Hide north (${coverShortcutLabel(navigator.platform || "")})`}>
+          <EyeOff size={14}/><span className="nav-label">Hide north</span>
+        </button>
+        <button type="button" className="sidebar-action" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          {collapsed ? <ChevronRight size={14}/> : <ChevronLeft size={14}/>}<span className="nav-label">Collapse sidebar</span>
+        </button>
+      </div>
     </aside>
     <main className="workspace"><Outlet /></main>
     <CommandPalette/>
@@ -214,12 +222,12 @@ const HEALTH_TEXT: Record<string, { label: string; detail: string }> = {
   checking: { label: "Checking North", detail: "Waiting for readiness check" },
 };
 
-export function HealthIndicator({ variant = "compact" }: { variant?: "compact" | "panel" | "hero" }) {
+/** North's health, as the System page shows it. The sidebar's copy of it is gone: it repeated Home and System. */
+export function HealthIndicator() {
   const health = useHealth();
   const { label, detail } = HEALTH_TEXT[health.state] ?? HEALTH_TEXT.checking;
   const checkTitle = health.data?.checks ? Object.entries(health.data.checks).map(([name, check]) => `${name}: ${check.status}${check.detail ? ` (${check.detail})` : ""}`).join("\n") : detail;
-  if (variant === "hero") return <><span className={`online-orb health-${health.state}`} title={checkTitle}/><div><h2>{label}</h2><p>Live readiness check · core services</p></div></>;
-  return <div className={`health-indicator health-${health.state}`} title={checkTitle} aria-label={`${label}. ${detail}`}><span className="health-dot"/><div><b>{label}</b><small>{detail}</small></div></div>;
+  return <><span className={`online-orb health-${health.state}`} title={checkTitle}/><div><h2>{label}</h2><p>Live readiness check · core services</p></div></>;
 }
 
 /**

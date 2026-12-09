@@ -154,7 +154,7 @@ export function SystemPage() {
         subtitle="Health, cost and what north runs on."
       />
       <div className="system-hero">
-        <HealthIndicator variant="hero" />
+        <HealthIndicator />
       </div>
       <div className="period-row">
         <SectionHeader title="Usage" description="Every task with activity, yours and north's own, and what the models cost." />
