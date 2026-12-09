@@ -18,7 +18,7 @@ from config.browser_profiles import BrowserProfile, SetupProgress, discover_brow
 from flows.exceptions import FlowNotFoundError, FlowParseError
 from flows.models import FLOW_FILENAME, Flow, FlowSource, flow_fingerprint
 from flows.registry import parse_flow_document
-from flows.store import FlowRun
+from flows.store import FlowRun, dashboard_task_id
 from flows.validation import schedulable_flow_error, validate_flow_capabilities
 from inference.registry import PROVIDER_DEFINITIONS
 from jobs.models import JobStatus, late_note
@@ -861,7 +861,7 @@ async def start_flow_run(name: str, body: FlowRunRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=problem)
 
     run_id = generate_id()
-    task_id = f"flow_{run_id[:12]}"
+    task_id = dashboard_task_id(run_id)
     trigger = "test" if test_mode else "manual"
     # Created before returning so the run is on the page the moment it starts.
     store.create(

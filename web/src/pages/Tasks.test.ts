@@ -124,6 +124,19 @@ describe("a task whose work was blocked", () => {
   });
 });
 
+describe("a task that was paused and started again", () => {
+  it("is running, not paused, until it ends", () => {
+    const rows = [
+      { id: "e3", timestamp: "2026-12-09T10:05:00Z", source: "flow", task_id: "t1", action: "task_resumed" },
+      { id: "e2", timestamp: "2026-12-09T10:01:00Z", source: "flow", task_id: "t1", action: "task_paused" },
+      { id: "e1", timestamp: "2026-12-09T10:00:00Z", source: "flow", task_id: "t1", action: "task_received", input: "daily-news-briefing: scheduled flow run" },
+    ] as LedgerEntry[];
+
+    expect(taskStatus(rows)).toBe("running");
+    expect(summarise(rows)[0].prompt).toBe("daily-news-briefing: scheduled flow run");
+  });
+});
+
 describe("the task list", () => {
   it("keeps its header while the ledger loads", () => {
     served.data = {};

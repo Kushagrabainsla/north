@@ -179,6 +179,11 @@ class FlowRegistry:
             raise FlowNotFoundError(f"No flow registered with name: {name}")
         return self._flows[name]
 
+    def is_builtin(self, name: str) -> bool:
+        """Whether *name* is one of north's own flows (its housekeeping), not one of yours."""
+        flow = self._flows.get(name)
+        return flow is not None and flow.source is FlowSource.BUILTIN
+
     def all(self) -> list[Flow]:
         return list(self._flows.values())
 

@@ -38,6 +38,8 @@ const TASK_ACTION_STATUS: Record<string, string> = {
   task_queued: "queued",
   task_retrying: "retrying",
   task_paused: "paused",
+  // A paused task that started again read "paused" until it ended.
+  task_resumed: "running",
 };
 
 export const taskStatus = (rows: LedgerEntry[]) => {

@@ -78,6 +78,7 @@ from orchestrator.coding_workspaces import GitWorkspaces
 from orchestrator.constants import WATCHDOG_POLL_INTERVAL_SECONDS
 from orchestrator.exceptions import TaskCapacityError
 from orchestrator.failure_handler import FailureHandler
+from orchestrator.flow_tasks import FlowTaskRecord
 from orchestrator.idle_update import IdleUpdate
 from orchestrator.north_star import NorthStarChecker
 from orchestrator.orchestrator import Orchestrator
@@ -121,7 +122,7 @@ from tools.universal.use_flow import UseFlowTool
 from tools.universal.use_skill import UseSkillTool
 from utils.logging import LOG_TO_HOME_ENV, configure_structured_logging
 from utils.runtime_resources import builtin_skills_dir, web_dist_dir
-from utils.tasks import drain
+from utils.tasks import drain, spawn
 from utils.time import format_local, localnow, utcnow
 from utils.version import NORTH_VERSION
 from web.api import configure as configure_web
@@ -872,6 +873,12 @@ def _card_waits(store: ApprovalStore, card_id: str) -> bool:
     return card is not None and card.status == "pending"
 
 
+async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore) -> None:
+    """Write the task rows that flow runs on record lack, and say how many."""
+    if written := await record.fill_missing(store):
+        logger.info("Wrote %d missing task row(s) for flow runs on record", written)
+
+
 async def _close_runs_cut_off(store: AgentRunStore, *, before: datetime.datetime) -> int:
     """Close the in-process agent runs a stop cut off; the task they belonged to resumes in a new run.
 
@@ -1021,7 +1028,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         workspace_root=None,
         readings=ToolReadings(settings.north_home / "tools.db", deps.cost_tracker),
     )
-    flow_store = FlowRunStore(settings.north_home / "flow_runs.db")
+    # Each run that is a task of its own gets its name and its ending on the Tasks page.
+    flow_tasks = FlowTaskRecord(deps.ledger, flow_registry.is_builtin)
+    flow_store = FlowRunStore(settings.north_home / "flow_runs.db", on_change=flow_tasks.changed)
     if cut_off := flow_store.pause_interrupted():
         logger.info("Paused %d flow run(s) cut off by the last shutdown; they can be resumed", cut_off)
 
@@ -1108,6 +1117,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     context_injector = _build_context_injector(deps)
     _step("closing agent runs the last stop cut off")
     await _close_runs_cut_off(deps.agent_run_store, before=started_at)
+    # Runs on record from before their rows were written, or whose write was lost, get them now.
+    spawn(_fill_flow_tasks(flow_tasks, flow_store), name="flow_task_fill")
 
     if settings.autonomous_background_tasks_active:
         if getattr(deps, "coding_recorder", None) is not None:

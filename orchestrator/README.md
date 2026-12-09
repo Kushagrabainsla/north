@@ -20,6 +20,7 @@ The package also keeps tasks alive across restarts, streams live events, and con
 | `failure_handler.py`, `model_scarcity.py` | `FailureHandler`, `classify_error`, `AgentFailure` | Agent retries, cooldowns, and the kind of a final failure. |
 | `result_audit.py`, `verification.py` | `ResultAuditor`, `verify_claims`, `evidence_sufficiency_violations` | Compares what an answer claims with the tools that succeeded. Gives the agent one repair pass, then marks what stays unproven. |
 | `journal.py` | `TaskJournal` | Writes a task event to the ledger and to the live stream together. |
+| `flow_tasks.py` | `FlowTaskRecord` | Writes the name and lifecycle rows of a flow run that is a task of its own (a schedule's run, a run from the Flows page), from `FlowRunStore`'s change listener. At startup, `fill_missing` writes the rows older runs lack. The rows have source `flow`, so task notes and learning do not start for them. |
 | `stream.py` | `EventStreamManager` | In-process publish/subscribe of task events for the SSE routes, with a replay buffer. |
 | `idempotency.py` | `IdempotencyCache`, `idempotency_key` | Joins duplicate submissions (for example a webhook sent twice) into one task. |
 | `plan_store.py` | `PlanStore`, `PlanStep` | In-memory checklist for each task, used by the `update_plan` tool. |

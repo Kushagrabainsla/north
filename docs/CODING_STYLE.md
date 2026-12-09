@@ -287,6 +287,7 @@ class LedgerSource(str, Enum):
     APPROVAL = "approval"
     WEBHOOK = "webhook"
     CLARIFICATION = "clarification"
+    FLOW = "flow"
 
 class LedgerStatus(str, Enum):
     COMPLETED = "completed"

@@ -24,6 +24,7 @@ def test_ledger_source_enum_matches_spec() -> None:
         "approval",
         "clarification",
         "webhook",
+        "flow",
     }
     assert {s.value for s in LedgerSource} == expected
 

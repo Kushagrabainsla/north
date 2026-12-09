@@ -35,6 +35,7 @@ export interface LedgerEntry {
   model_used?: string;
   tokens_in?: number;
   tokens_out?: number;
+  cached_tokens?: number;
   cost_usd?: number;
   status?: string;
   duration_ms?: number;

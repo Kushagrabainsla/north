@@ -17,10 +17,9 @@ from agents.models import AgentPayload
 from approval import ApprovalDecision
 from approval.continuation import CardOutcome
 from approval.interaction import UserInteraction
-from flows.exceptions import FlowNotFoundError
-from flows.models import FlowSource, flow_fingerprint
+from flows.models import flow_fingerprint
 from flows.registry import FlowRegistry
-from flows.store import FlowRun, FlowRunStore
+from flows.store import FlowRun, FlowRunStore, task_of
 from flows.validation import (
     schema_errors,
     step_tools,
@@ -131,7 +130,7 @@ class FlowRunner:
         header = _step_header(run.flow_name, step_name)
         try:
             since = datetime.fromisoformat(run.created_at) if run.created_at else None
-            attempts = await self._agent_runs.list_for_task(run.task_id or f"flow:{run.run_id}")
+            attempts = await self._agent_runs.list_for_task(task_of(run))
             calls = 0
             for attempt in attempts:
                 if not attempt.prompt.startswith(header) or (since and attempt.started_at < since):
@@ -487,10 +486,7 @@ class FlowRunner:
             self._interaction.clear_notice(_could_not_start(flow_name))
 
     def _is_norths_own(self, flow_name: str) -> bool:
-        try:
-            return self._flows.get(flow_name).source is FlowSource.BUILTIN
-        except FlowNotFoundError:
-            return False
+        return self._flows.is_builtin(flow_name)
 
     async def _execute(
         self,
@@ -672,7 +668,7 @@ class FlowRunner:
                         error=f"Approval was not granted for step '{step.name}'.",
                     )
 
-            step_task_id = run.task_id or f"flow:{run.run_id}"
+            step_task_id = task_of(run)
             # A folder chosen for the flow, else the run's own (CODING_STYLE §16.1.1); never the
             # folder north was started in, where scheduled steps used to write.
             folder = self._workspace or ensure_handoff_dir(step_task_id)

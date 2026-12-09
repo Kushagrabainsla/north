@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# Told each time a run starts or changes status: the run after the change, and its status before ("" for a new run).
+RunChanged = Callable[["FlowRun", str], None]
 
 
 @dataclass(frozen=True)
@@ -30,14 +34,37 @@ class FlowRun:
     trigger: str = ""
 
 
+def dashboard_task_id(run_id: str) -> str:
+    """The task id of a run started on the Flows page."""
+    return f"flow_{run_id[:12]}"
+
+
+def task_of(run: FlowRun) -> str:
+    """The task id a run's steps work under: its own, or ``flow:<run id>`` when it was given none."""
+    return run.task_id or f"flow:{run.run_id}"
+
+
+def owns_its_task(run: FlowRun) -> bool:
+    """Whether *run* is a task of its own, not a step of a task that started it.
+
+    A schedule's run is its job's task, and a run from the Flows page gets a task id of its own.
+    A run an agent starts inside a task works under that task's id, which the task already names.
+    """
+    return run.trigger == "schedule" or not run.task_id or run.task_id == dashboard_task_id(run.run_id)
+
+
 class FlowRunStore:
     """SQLite-backed flow checkpoints.
 
     The store contains only structured step outputs and never executes code.
     Callers decide which values are safe for their flow to persist.
+
+    *on_change* is told each time a run starts or its status changes, whichever
+    path changed it: a step, a stop, a resume, a discard or a restart.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, on_change: RunChanged | None = None) -> None:
+        self._on_change = on_change
         self._path = path
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self._path) as connection:
@@ -117,7 +144,12 @@ class FlowRunStore:
                     trigger,
                 ),
             )
+        self._changed(run, "")
         return run
+
+    def _changed(self, run: FlowRun, before: str) -> None:
+        if self._on_change is not None and run.status != before:
+            self._on_change(run, before)
 
     def get(self, run_id: str) -> FlowRun | None:
         with sqlite3.connect(self._path) as connection:
@@ -216,11 +248,17 @@ class FlowRunStore:
         be resumed there rather than read as failed or as in progress forever.
         """
         with sqlite3.connect(self._path) as connection:
-            cursor = connection.execute(
-                "UPDATE flow_runs SET status = 'paused', error = ?, updated_at = ? WHERE status = 'running'",
-                ("North stopped during this step. Resume to run it again.", _now()),
+            connection.row_factory = sqlite3.Row
+            running = [_from_row(row) for row in connection.execute("SELECT * FROM flow_runs WHERE status = 'running'")]
+        for run in running:
+            self.update(
+                run.run_id,
+                status="paused",
+                current_step=run.current_step,
+                outputs=run.outputs,
+                error="North stopped during this step. Resume to run it again.",
             )
-            return cursor.rowcount
+        return len(running)
 
     def latest_for_task(self, task_id: str) -> FlowRun | None:
         """The latest run started for *task_id*, the id a card about the run carries."""
@@ -258,6 +296,7 @@ class FlowRunStore:
         error: str = "",
     ) -> FlowRun:
         now = _now()
+        earlier = self.get(run_id)
         with sqlite3.connect(self._path) as connection:
             connection.execute(
                 "UPDATE flow_runs SET status = ?, current_step = ?, outputs_json = ?, error = ?, updated_at = ? "
@@ -265,8 +304,9 @@ class FlowRunStore:
                 (status, current_step, json.dumps(outputs), error, now, run_id),
             )
         run = self.get(run_id)
-        if run is None:
+        if run is None or earlier is None:
             raise KeyError(f"Unknown flow run: {run_id}")
+        self._changed(run, earlier.status)
         return run
 
 
