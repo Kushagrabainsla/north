@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from inference.exceptions import ModelDegenerateError, RequestRejectedError
 from inference.facts.merge import ScorePrior
@@ -79,9 +79,28 @@ class Candidate:
 
 
 def context_of(facts: ModelFacts, endpoints: Sequence[Endpoint]) -> int | None:
-    """The largest context window anyone claims for this model, or None if unknown."""
+    """The most tokens this model can be sent through *endpoints*, or None if unknown.
+
+    That is the largest context window anyone claims for the model, unless every
+    endpoint has a limit of its own: then no endpoint accepts more than the largest
+    limit, whatever the model supports.
+    """
     windows = [w for w in (facts.value("context_window"), *(e.context_window for e in endpoints)) if w]
-    return max(windows) if windows else None
+    window = max(windows) if windows else None
+    limits = [e.context_limit for e in endpoints if e.context_limit]
+    if not endpoints or len(limits) < len(endpoints):
+        return window
+    return min(max(limits), window) if window else max(limits)
+
+
+def within_limits(candidate: Candidate, min_context: int) -> Candidate | None:
+    """*candidate* without the endpoints whose own limit is below *min_context*, or None if none is left."""
+    if not min_context:
+        return candidate
+    kept = tuple(e for e in candidate.endpoints if not e.context_limit or e.context_limit >= min_context)
+    if len(kept) == len(candidate.endpoints):
+        return candidate
+    return replace(candidate, endpoints=kept) if kept else None
 
 
 def meets(facts: ModelFacts, endpoints: Sequence[Endpoint], requirements: Requirements) -> str | None:
@@ -450,9 +469,10 @@ def narrow(chain: Sequence[Candidate], requirements: Requirements) -> list[Candi
         requirements.capabilities or requirements.min_context or requirements.max_payload_chars or requirements.exclude
     ):
         return list(chain)
-    return [
-        candidate
+    qualified = (
+        within_limits(candidate, requirements.min_context)
         for candidate in chain
         if candidate.canonical_id not in requirements.exclude
         and meets(candidate.facts, candidate.endpoints, requirements) is None
-    ]
+    )
+    return [candidate for candidate in qualified if candidate is not None]

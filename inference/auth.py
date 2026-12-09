@@ -59,8 +59,10 @@ class ApiKeyCredentialProvider:
     prefix: str = "Bearer "
 
     async def get_auth(self) -> AuthContext:
+        # No key, no header: "Bearer " alone is an illegal header value, and a server
+        # on this computer needs no key at all.
         return AuthContext(
-            headers={self.header_name: f"{self.prefix}{self.api_key}"},
+            headers={self.header_name: f"{self.prefix}{self.api_key}"} if self.api_key else {},
             source="api_key",
         )
 

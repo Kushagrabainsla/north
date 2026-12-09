@@ -2,8 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
-  agentStatus, providerFailing, providersSummary, providerStateLabel, providerStateTone, savedKeyMessage, savedKeyTone, secretDetail,
-  secretProblem, secretRemoval, Secrets, secretsSummary, telegramSummary,
+  agentStatus, providerFailing, providersSummary, providerStateLabel, providerStateTone, savedAddressMessage, savedKeyMessage, savedKeyTone, secretDetail,
+  secretProblem, secretRemoval, Secrets, secretsSummary, telegramSummary, usesAddress,
 } from "./connections";
 import { DialogProvider } from "./dialog";
 
@@ -116,6 +116,19 @@ describe("connection states have the colour of what they mean", () => {
     const secret = { name: "openweather", note: "", updated_at: "", used_by: ["get_forecast"] };
     expect(secretRemoval(secret)).toBe("get_forecast can no longer use it until you add it again.");
     expect(secretRemoval({ ...secret, used_by: [] })).toMatch(/No tool uses it/);
+  });
+});
+
+describe("a model server on this computer is reached by its address", () => {
+  it("asks for an address, not a key, only for a local server", () => {
+    expect(usesAddress({ auth_kind: "server_url" })).toBe(true);
+    expect(usesAddress({ auth_kind: "api_key" })).toBe(false);
+  });
+
+  it("says what asking the server found", () => {
+    expect(savedAddressMessage({ state: "ready" })).toBe("Address saved. The server answered and its models are listed.");
+    expect(savedAddressMessage({ state: "failing", state_detail: "Connection refused" }))
+      .toBe("Address saved, but the server did not answer: Connection refused");
   });
 });
 

@@ -96,10 +96,41 @@ To get more models, connect more providers:
 5. Reload the **Settings** page. The new models are in each dropdown, in the group of their provider.
 
 north keeps a key on this computer and checks it with the provider.
-These providers supply models: **Groq**, **Gemini**, **Anthropic**, **OpenCode Zen**, **Mistral**, **OpenAI Codex** and **OpenRouter**.
+These providers supply models: **Groq**, **Gemini**, **Anthropic**, **OpenCode Zen**, **Mistral**, **OpenAI Codex**, **OpenRouter** and **Local models**.
 **Local embeddings** needs no key, but it supplies no models for the dropdowns.
 
 To list the models north can reach, run `north models`.
+
+## Use models on this computer
+
+**Local models** uses a model server that runs on this computer: llama.cpp's `llama-server`, Ollama or LM Studio.
+A call to a local model costs nothing, and the prompt does not leave this computer.
+
+1. Start the model server with a model. For example, run `llama-server -m model.gguf -c 32768`.
+2. In **Settings**, under **Connections**, click **AI providers**.
+3. On the **Local models** row, click **Add address**.
+4. Type the address of the server, for example `http://localhost:8080`, then click **Save address**.
+5. Reload the **Settings** page. The models of the server are in each dropdown, in the **local_models** group.
+
+These are the usual addresses:
+
+| Server | Address |
+| --- | --- |
+| `llama-server` | `http://localhost:8080` |
+| Ollama | `http://localhost:11434` |
+| LM Studio | `http://localhost:1234` |
+
+north accepts only an address on this computer.
+
+The context of the server limits the prompt. north reads that context from the server and does not send a longer prompt to it.
+If a prompt is longer, north uses a different model, or it makes the history of the task shorter.
+Start the server with a large context, for example 32768 tokens. north's prompts are often longer than 16,000 tokens.
+
+For Ollama, north counts a model that is not loaded as 4,096 tokens, because that is the default of Ollama on most laptops.
+To give Ollama more context, start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
+
+A local model uses much of the memory of a laptop, and it is slower than a hosted model.
+north sends one call at a time to the server.
 
 ## See which model ran a task
 

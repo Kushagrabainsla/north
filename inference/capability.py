@@ -191,6 +191,11 @@ class ModelInfo:
     # for price-ranked pools, but routing must not present a guess as a fact: the
     # facts layer records an unknown price instead, and ranks the model by prior.
     price_known: bool = True
+    # The most tokens this endpoint accepts, when the server sets it below what the
+    # model supports. A local server loads a model with the context it was started
+    # with: Qwen3.5-9B supports 262K, but a llama-server started with 32K rejects more.
+    # The model's facts are joined across providers, so they cannot say this.
+    context_limit: int | None = None
 
     @property
     def is_free(self) -> bool:

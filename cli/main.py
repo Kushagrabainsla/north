@@ -132,6 +132,9 @@ def _prompt_provider_keys(env_file: Path, providers: list[_Provider]) -> bool:
                 continue
             any_saved = True
             continue
+        if p["auth_kind"] == "server_url":
+            any_saved = _prompt_server_address(env_file, p) or any_saved
+            continue
         typer.echo(f"\n  {p['name']}  -  get a key at {p['url']}")
         api_key = typer.prompt(f"  Enter your {p['name']} API key").strip()
         if not api_key:
@@ -141,6 +144,25 @@ def _prompt_provider_keys(env_file: Path, providers: list[_Provider]) -> bool:
         typer.secho(f"  ✓ {p['name']} key saved.", fg=typer.colors.GREEN)
         any_saved = True
     return any_saved
+
+
+def _prompt_server_address(env_file: Path, provider: _Provider) -> bool:
+    """Ask for the address of a model server on this computer. Returns True if one was saved."""
+    from inference.providers.local_models import LocalServerAddressError, server_root
+
+    typer.echo(f"\n  {provider['name']}  -  {provider['description']}")
+    address = typer.prompt("  Enter the server address, e.g. http://localhost:8080", default="").strip()
+    if not address:
+        typer.secho(f"  Skipping {provider['name']} (no address entered).", fg=typer.colors.YELLOW)
+        return False
+    try:
+        root = server_root(address)
+    except LocalServerAddressError as exc:
+        typer.secho(f"  {exc}", fg=typer.colors.RED, err=True)
+        return False
+    _save_provider_key(env_file, provider["env_key"], root)
+    typer.secho(f"  ✓ {provider['name']} address saved.", fg=typer.colors.GREEN)
+    return True
 
 
 def _render_provider_menu() -> None:

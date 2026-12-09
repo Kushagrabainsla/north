@@ -14,7 +14,7 @@ router in `routing/` selects the model from facts that `facts/` downloads from c
 | `factory.py`, `runtime.py` | `build_router`, `build_inference_router_from_settings`, `rebuild_runtime_router` | Make a `ModelDispatcher` from the provider registry and the live settings. |
 | `registry.py` | `PROVIDER_DEFINITIONS`, `ProviderDefinition`, `AuthKind`, `get_provider_definition` | The one list of provider integrations: id, auth kind, key name, setup URL, fallback order and factory. |
 | `provider.py` | `Provider` (Protocol) | The contract for one provider. Each method gets an explicit `model_id`. |
-| `providers/` | `OpenAICompatibleProvider`, `GroqRouter`, `GeminiRouter`, `OpenRouterRouter`, `OpenCodeZenRouter`, `MistralRouter`, `AnthropicProvider`, `OpenAICodexProvider`, `LocalEmbeddingProvider`, `OnnxTextEncoder` | One file per provider. Most subclass `OpenAICompatibleProvider` (`openai_compat.py`). `anthropic_provider.py` uses the `anthropic` SDK. `openai_codex.py` uses the Responses protocol. `local_embeddings.py` runs `BAAI/bge-small-en-v1.5` on the device through `onnx_encoder.py`. |
+| `providers/` | `OpenAICompatibleProvider`, `GroqRouter`, `GeminiRouter`, `OpenRouterRouter`, `OpenCodeZenRouter`, `MistralRouter`, `AnthropicProvider`, `OpenAICodexProvider`, `LocalModelsProvider`, `LocalEmbeddingProvider`, `OnnxTextEncoder` | One file per provider. Most subclass `OpenAICompatibleProvider` (`openai_compat.py`). `anthropic_provider.py` uses the `anthropic` SDK. `openai_codex.py` uses the Responses protocol. `local_models.py` calls a model server on this computer (llama-server, Ollama or LM Studio) and reads each model's loaded context and tool support from that server. `local_embeddings.py` runs `BAAI/bge-small-en-v1.5` on the device through `onnx_encoder.py`. |
 | `routing/` | `ChainRouter`, `build_chain`, `ChainWalk`, `PartProfile`, `profile_for`, `kind_of`, `AvailabilityView`, `EntitlementLedger` | Selects the model for one part of a task. `parts.py` maps a `component` label to a profile. `chain.py` puts every model that qualifies in one list, best first, and walks it. `availability.py` tells if an endpoint can be called now, and why not. `router.py` runs the walk and records the decision. |
 | `facts/` | `FactsCatalog`, `CatalogSnapshot`, `ModelFactsStore`, `ModelFacts`, `Endpoint`, `Rank`, `canonical`, `merge_all` | Downloads model facts (OpenRouter, LiteLLM and the provider catalogs, in `sources/`). Joins them on a canonical model id, merges them by rank and keeps them in `models.db`. Routing reads only the in-memory `CatalogSnapshot`. |
 | `decisions.py` | `DecisionLog`, `RoutingDecision` | One row per model selection: the part, its requirements, each skipped model with its reason, the winner and the result. |
@@ -61,6 +61,11 @@ router in `routing/` selects the model from facts that `facts/` downloads from c
   sends work to a model that the caller did not choose.
 - Price and limits come only from the `Endpoint` of the provider that serves the call. Facts can
   cross providers. Terms cannot.
+- A server that loads a model with less context than the model supports declares it as
+  `ModelInfo.context_limit`. The limit binds only that endpoint: `narrow` drops the endpoint for a
+  longer prompt, and `get_context_window` returns it, so compaction fits the prompt to it.
+- `local_models` sends prompts only to a loopback address (`server_root`), and runs one call at a
+  time.
 - A wider failure scope needs more evidence. `Scope.PROVIDER_DOWN` comes only from failures on
   different models (`OutageCorroboration`).
 - A provider that marks what to cache ends the cached part before the last `uncached_tail` messages

@@ -231,6 +231,7 @@ class ModelDispatcher(InferenceRouter):
         self._generation: int = 0
         self._context_windows: dict[str, int] = {}
         self._context_windows_normalised: dict[str, int] = {}
+        self._context_limits: dict[str, int] = {}
         # Provider catalogues are fetched over the network after construction, so
         # until the first refresh_catalog() returns an empty registry means "not
         # loaded yet" rather than "no models available".
@@ -413,9 +414,14 @@ class ModelDispatcher(InferenceRouter):
         self._generation += 1
         self._context_windows = {}
         self._context_windows_normalised = {}
+        self._context_limits = {}
         # Keyed off info.model_id, not the registry key: every other read path uses
         # .values(), so the value is the authoritative identity here.
         for info, _provider in self._registry.values():
+            if info.context_limit:
+                # The smallest, when two servers name a model alike: compacting early is safe.
+                known = self._context_limits.get(info.model_id)
+                self._context_limits[info.model_id] = min(known, info.context_limit) if known else info.context_limit
             if info.context_window <= 0:
                 continue
             self._context_windows.setdefault(info.model_id, info.context_window)
@@ -680,6 +686,10 @@ class ModelDispatcher(InferenceRouter):
             return _DEFAULT_CONTEXT_WINDOW
 
         window = self._facts_context_window(model_id)
+        # A server's own limit binds whatever the model supports (ModelInfo.context_limit).
+        limit = self._context_limits.get(model_id)
+        if limit:
+            return min(limit, window) if window else limit
         if window:
             return window
 

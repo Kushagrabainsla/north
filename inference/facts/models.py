@@ -176,6 +176,10 @@ class Endpoint:
     entitlement: Entitlement = Entitlement.UNKNOWN
     uptime: float | None = None
     context_window: int | None = None
+    # The most tokens this endpoint accepts, whatever the model supports. Unlike
+    # context_window, a claim about the model, it binds this endpoint alone. See
+    # ModelInfo.context_limit.
+    context_limit: int | None = None
     # Price per token for prompt tokens served from the provider's cache. None
     # means no cache discount is published - which does NOT mean the endpoint
     # never caches: free models publish no cache price and were still measured

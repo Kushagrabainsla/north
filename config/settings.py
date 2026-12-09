@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # Set NORTH_OPENCODE_ZEN_API_KEY in environment or .env.
     opencode_zen_api_key: str = ""
 
+    # The address of a model server on this computer (llama-server, Ollama or LM Studio).
+    # Set NORTH_LOCAL_MODELS_URL, e.g. http://localhost:8080. Empty = not used.
+    local_models_url: str = ""
+
     # Paths - NORTH_HOME env var is the canonical override (used in Docker). Read
     # when Settings is created, not when this module is imported.
     north_home: Path = Field(default_factory=_north_home_from_environment)

@@ -47,6 +47,7 @@ def endpoints_from_models(models: dict[str, ModelInfo]) -> list[Endpoint]:
                 price_out=price,
                 max_payload_chars=info.max_payload_chars,
                 context_window=info.context_window or None,
+                context_limit=info.context_limit,
             )
         )
     return rows

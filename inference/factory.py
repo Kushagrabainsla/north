@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,7 +10,9 @@ from config.strategy import NorthSettings
 from inference.base import InferenceRouter
 from inference.dispatcher import ModelDispatcher
 from inference.provider import Provider
-from inference.registry import PROVIDER_DEFINITIONS, AuthKind
+from inference.registry import PROVIDER_DEFINITIONS, AuthKind, ProviderDefinition
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from tools.confidence import ConfidenceTracker
@@ -40,12 +43,12 @@ def build_router(
         "opencode_zen_api_key": opencode_zen_api_key,
     }
     for definition in sorted(PROVIDER_DEFINITIONS, key=lambda item: item.fallback_order):
-        if definition.auth_kind is AuthKind.API_KEY:
+        if definition.auth_kind in (AuthKind.API_KEY, AuthKind.SERVER_URL):
             credential = credentials.get(definition.settings_field or "", "")
             if not credential and provider_settings is not None:
                 credential = definition.resolve_credential(provider_settings)
             if credential:
-                providers.append(definition.build(credential))
+                _add_built(providers, definition, credential)
         elif definition.is_configured(provider_settings):
             providers.append(definition.build())
 
@@ -56,3 +59,11 @@ def build_router(
         cooldowns_path,
         models_db_path=models_db_path,
     )
+
+
+def _add_built(providers: list[Provider], definition: ProviderDefinition, credential: str) -> None:
+    """Build the provider, or say why not: one bad saved value must not stop every other provider."""
+    try:
+        providers.append(definition.build(credential))
+    except ValueError as e:
+        logger.error("%s is not used: %s", definition.display_name, e)

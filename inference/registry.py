@@ -15,6 +15,7 @@ from inference.providers.anthropic_provider import AnthropicProvider
 from inference.providers.gemini import GeminiRouter
 from inference.providers.groq import GroqRouter
 from inference.providers.local_embeddings import LocalEmbeddingProvider
+from inference.providers.local_models import LocalModelsProvider
 from inference.providers.mistral import MistralRouter
 from inference.providers.openai_codex import OpenAICodexProvider
 from inference.providers.opencode_zen import OpenCodeZenRouter
@@ -26,6 +27,12 @@ class AuthKind(StrEnum):
     OAUTH_PKCE = "oauth_pkce"
     # Runs in this process. Nothing to authenticate, so it is always configured.
     LOCAL = "local"
+    # A server on this computer: the user gives its address, not a key.
+    SERVER_URL = "server_url"
+
+
+# Kinds whose credential is one value the user saves under the definition's env_key.
+_SAVED_VALUE_KINDS = frozenset({AuthKind.API_KEY, AuthKind.SERVER_URL})
 
 
 @dataclass(frozen=True)
@@ -48,7 +55,7 @@ class ProviderDefinition:
     def is_configured(self, settings: object | None = None) -> bool:
         if self.auth_kind is AuthKind.LOCAL:
             return True
-        if self.auth_kind is AuthKind.API_KEY:
+        if self.auth_kind in _SAVED_VALUE_KINDS:
             return bool(self.resolve_credential(settings))
         if self.id == "openai_codex":
             return CodexCredentialProvider().status().configured
@@ -60,7 +67,7 @@ class ProviderDefinition:
         Reading the registry's ``env_key`` directly lets future providers work
         without adding another named argument to ``build_router``.
         """
-        if self.auth_kind is not AuthKind.API_KEY or not self.env_key:
+        if self.auth_kind not in _SAVED_VALUE_KINDS or not self.env_key:
             return ""
         if self.settings_field and settings is not None:
             value = getattr(settings, self.settings_field, "")
@@ -159,6 +166,16 @@ PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
         auth_kind=AuthKind.OAUTH_PKCE,
         fallback_order=40,
         factory=lambda _: OpenAICodexProvider(CodexCredentialProvider()),
+    ),
+    ProviderDefinition(
+        id="local_models",
+        display_name="Local models",
+        description="Models on a server on this computer: llama.cpp, Ollama or LM Studio",
+        auth_kind=AuthKind.SERVER_URL,
+        settings_field="local_models_url",
+        env_key="NORTH_LOCAL_MODELS_URL",
+        fallback_order=90,
+        factory=LocalModelsProvider,
     ),
     ProviderDefinition(
         id="openrouter",

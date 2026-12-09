@@ -110,6 +110,11 @@ _CONFIG_KEYS = {
         for definition in PROVIDER_DEFINITIONS
         if definition.auth_kind.value == "api_key" and definition.settings_field
     },
+    **{
+        f"{definition.id}.url": (definition.settings_field, str)
+        for definition in PROVIDER_DEFINITIONS
+        if definition.auth_kind.value == "server_url" and definition.settings_field
+    },
     # Telegram integration
     "telegram.bot_token": ("telegram_bot_token", str),
     "telegram.allowed_chat_ids": ("telegram_allowed_chat_ids", str),

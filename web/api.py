@@ -30,6 +30,7 @@ from config.security import (
     verify_api_access,
 )
 from inference.codex_auth import CodexCredentialProvider
+from inference.providers.local_models import LocalServerAddressError, server_root
 from inference.registry import PROVIDER_DEFINITIONS, AuthKind, ProviderDefinition
 from ledger.base import LedgerFilters
 from ledger.models import INFERENCE_CALL, LedgerSource
@@ -818,11 +819,7 @@ async def system_overview() -> dict[str, Any]:
                 "state_detail": state_detail,
                 "env_key": definition.env_key,
                 "setup_url": definition.setup_url,
-                "credential_hint": (
-                    credential[:4] + "…" + credential[-4:]
-                    if len(credential) > 8
-                    else ("configured" if credential else "")
-                ),
+                "credential_hint": _credential_hint(definition, credential),
             }
         )
     home = current_services().require("north_home")
@@ -1045,6 +1042,15 @@ def _provider_definition(provider_id: str) -> ProviderDefinition:
 _PROVIDER_CHECK_SECONDS = 20.0
 
 
+def _credential_hint(definition: ProviderDefinition, credential: str) -> str:
+    """How Settings shows a saved value: a server's address in full, a key only by its ends."""
+    if definition.auth_kind is AuthKind.SERVER_URL:
+        return credential
+    if len(credential) > 8:
+        return credential[:4] + "…" + credential[-4:]
+    return "configured" if credential else ""
+
+
 def _provider_state(provider_id: str, router_: Any = None) -> tuple[str, str]:
     """What *router_* (default: the live one) found when it last tried *provider_id*; "configured" if it cannot say."""
     router_ = router_ if router_ is not None else current_services().inference_router
@@ -1190,16 +1196,22 @@ async def update_provider(provider_id: str, body: ProviderCredentialUpdate, requ
     definition = _provider_definition(provider_id)
     if not definition.env_key:
         raise HTTPException(status_code=400, detail="This provider uses browser authentication; use the CLI login flow")
+    value = body.api_key.strip()
+    if definition.auth_kind is AuthKind.SERVER_URL:
+        try:
+            value = server_root(value)
+        except LocalServerAddressError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
     home = current_services().require("north_home")
-    await asyncio.to_thread(write_env_key, home, definition.env_key, body.api_key.strip())
-    os.environ[definition.env_key] = body.api_key.strip()
+    await asyncio.to_thread(write_env_key, home, definition.env_key, value)
+    os.environ[definition.env_key] = value
     refreshed = await _refresh_inference_runtime(request.app)
     # What trying the key found: a key Gemini rejected was answered "saved and runtime refreshed", "Ready".
     state, detail = _provider_state(definition.id, refreshed) if refreshed is not None else ("checking", "")
     return {
         "id": definition.id,
         "configured": True,
-        "credential_hint": body.api_key[:4] + "…" + body.api_key[-4:],
+        "credential_hint": _credential_hint(definition, value),
         "state": state,
         "state_detail": detail,
     }

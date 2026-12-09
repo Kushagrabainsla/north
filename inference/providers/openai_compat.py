@@ -61,9 +61,11 @@ async def _aiter_with_chunk_timeout(aiter, timeout: float):
             raise InferenceError(f"SSE stream stalled for {timeout:.0f}s - model stopped generating") from exc
 
 
-async def _aiter_sse_chunks(response: httpx.Response) -> AsyncIterator[dict]:
+async def _aiter_sse_chunks(
+    response: httpx.Response, stall_seconds: float = SSE_CHUNK_TIMEOUT_SECONDS
+) -> AsyncIterator[dict]:
     """Yield each JSON chunk of an OpenAI-style SSE stream, skipping unparsable lines."""
-    async for raw_line in _aiter_with_chunk_timeout(response.aiter_lines(), SSE_CHUNK_TIMEOUT_SECONDS):
+    async for raw_line in _aiter_with_chunk_timeout(response.aiter_lines(), stall_seconds):
         if not raw_line.startswith("data: "):
             continue
         data = raw_line[6:]
@@ -339,6 +341,11 @@ class OpenAICompatibleProvider:
 
     Handles all HTTP mechanics. Subclasses supply provider-specific details:
     name, base_url, api_key, and optional overrides for embed/transcribe.
+
+    *wait_seconds* is the longest silence accepted from the server: for a reply,
+    and between two chunks of a stream. A hosted provider answers in seconds, so
+    a long silence means it stalled. A server on this computer can be silent for
+    minutes while it loads a model or reads a long prompt.
     """
 
     def __init__(
@@ -348,12 +355,14 @@ class OpenAICompatibleProvider:
         api_key: str = "",
         *,
         credentials: CredentialProvider | None = None,
+        wait_seconds: float | None = None,
     ) -> None:
         self.name = name
         self._credentials = credentials or ApiKeyCredentialProvider(name, api_key)
+        self._stream_stall_seconds = wait_seconds or SSE_CHUNK_TIMEOUT_SECONDS
         self._client = httpx.AsyncClient(
             base_url=base_url,
-            timeout=httpx.Timeout(timeout=DEFAULT_TIMEOUT_SECONDS, connect=5.0),
+            timeout=httpx.Timeout(timeout=wait_seconds or DEFAULT_TIMEOUT_SECONDS, connect=5.0),
             event_hooks={"request": [self._authenticate_request]},
         )
 
@@ -791,7 +800,7 @@ class OpenAICompatibleProvider:
         try:
             async with self._client.stream("POST", "/chat/completions", json=body) as resp:
                 await self._raise_for_stream_status(resp, model_id)
-                async for chunk in _aiter_sse_chunks(resp):
+                async for chunk in _aiter_sse_chunks(resp, self._stream_stall_seconds):
                     await stream.add(chunk)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.NetworkError) as e:
             raise ProviderUnavailableError(f"Connection to {self.name} failed: {e}") from e

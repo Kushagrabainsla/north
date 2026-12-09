@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from config.runtime import set_runtime
 from inference.capability import ModelCapability, ModelInfo
@@ -139,3 +139,34 @@ async def test_a_key_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert (tmp_path / ".env").read_text() == "NORTH_GROQ_API_KEY=gsk_real\n"
     assert "NORTH_GEMINI_API_KEY" not in os.environ
     assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
+
+
+async def test_a_local_server_address_is_saved_in_full_and_only_for_this_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refreshed(app: FastAPI) -> None:
+        return None
+
+    monkeypatch.setattr(web_api, "_refresh_inference_runtime", refreshed)
+    monkeypatch.delenv("NORTH_LOCAL_MODELS_URL", raising=False)
+    app = FastAPI()
+    attach(app, ApiServices(north_home=tmp_path))
+    try:
+        with bind_services(services_of(app)):
+            with pytest.raises(HTTPException) as refused:
+                await web_api.update_provider(
+                    "local_models",
+                    web_api.ProviderCredentialUpdate(api_key="http://192.168.1.20:8080"),
+                    SimpleNamespace(app=app),
+                )
+            saved = await web_api.update_provider(
+                "local_models",
+                web_api.ProviderCredentialUpdate(api_key="http://localhost:11434/v1"),
+                SimpleNamespace(app=app),
+            )
+    finally:
+        os.environ.pop("NORTH_LOCAL_MODELS_URL", None)
+
+    assert refused.value.status_code == 400  # prompts never leave this computer as "local"
+    assert saved["credential_hint"] == "http://localhost:11434"  # an address is not a secret
+    assert (tmp_path / ".env").read_text() == "NORTH_LOCAL_MODELS_URL=http://localhost:11434\n"

@@ -39,6 +39,18 @@ export function savedKeyMessage(saved: { state?: string; state_detail?: string }
   return "Key saved. North is still checking it with the provider.";
 }
 
+/** What saving a local server's address found by asking that server for its models. */
+export function savedAddressMessage(saved: { state?: string; state_detail?: string }): string {
+  if (saved.state === "ready") return "Address saved. The server answered and its models are listed.";
+  if (saved.state === "failing") return `Address saved, but the server did not answer: ${saved.state_detail || "no reason given"}`;
+  return "Address saved. North is still asking the server for its models.";
+}
+
+/** A provider that runs on this computer is reached by its address, not by a key. */
+export function usesAddress(provider: any): boolean {
+  return provider?.auth_kind === "server_url";
+}
+
 /** A rejected key is a failure, shown as one: it was shown in the success colour. */
 export function savedKeyTone(saved: { state?: string }): NoticeTone {
   if (saved.state === "ready") return "success";
@@ -94,13 +106,14 @@ export function ProviderConnections() {
     .sort()
     .join(",");
 
-  const saveProvider = async (id: string) => {
+  const saveProvider = async (provider: any) => {
+    const id = provider.id;
     setSaving(true);
     try {
       const saved = await post<{ state?: string; state_detail?: string }>(`/web/api/providers/${id}`, { api_key: keys[id] });
       setKeys((current) => ({ ...current, [id]: "" }));
       setEditing("");
-      setSaid({ tone: savedKeyTone(saved), text: savedKeyMessage(saved) });
+      setSaid({ tone: savedKeyTone(saved), text: usesAddress(provider) ? savedAddressMessage(saved) : savedKeyMessage(saved) });
       await overview.reload();
     } catch (error) {
       setSaid({ tone: "error", text: errorText(error) });
@@ -111,14 +124,15 @@ export function ProviderConnections() {
 
   // A wrong key could be replaced but not removed, short of editing .env by hand.
   const removeProvider = async (provider: any) => {
+    const noun = usesAddress(provider) ? "address" : "key";
     const yes = await confirmDelete(dialog, {
-      noun: "key", name: provider.name, verb: "Remove",
-      consequence: `North stops using ${provider.name} until you add a key again.`,
+      noun, name: provider.name, verb: "Remove",
+      consequence: `North stops using ${provider.name} until you add ${usesAddress(provider) ? "an address" : "a key"} again.`,
     });
     if (!yes) return;
     try {
       await del(`/web/api/providers/${provider.id}`);
-      setSaid({ tone: "success", text: "Key removed." });
+      setSaid({ tone: "success", text: usesAddress(provider) ? "Address removed." : "Key removed." });
       await overview.reload();
     } catch (error) {
       setSaid({ tone: "error", text: errorText(error) });
@@ -244,7 +258,9 @@ export function ProviderConnections() {
             actions={<>
               {provider.env_key && <>
                 <Button size="sm" aria-pressed={editing === provider.id} onClick={() => setEditing(editing === provider.id ? "" : provider.id)}>
-                  {provider.configured ? "Replace key" : "Add key"}
+                  {usesAddress(provider)
+                    ? (provider.configured ? "Change address" : "Add address")
+                    : (provider.configured ? "Replace key" : "Add key")}
                 </Button>
                 {provider.configured && <Button size="sm" variant="danger" onClick={() => void removeProvider(provider)}>Remove</Button>}
               </>}
@@ -259,12 +275,25 @@ export function ProviderConnections() {
             {failing && <Notice tone="error">{providerStateLabel(provider, configured)}</Notice>}
             {auth?.authorization_url && <a href={auth.authorization_url} target="_blank" rel="noreferrer">Continue login</a>}
             {auth?.detail && <Notice tone={auth.state === "error" ? "error" : "info"}>{auth.detail}</Notice>}
-            {editing === provider.id && <EntityForm
+            {editing === provider.id && usesAddress(provider) && <EntityForm
+              title={`${provider.configured ? "Change" : "Add"} the ${provider.name} server address`}
+              description={`Start llama-server, Ollama or LM Studio first. North keeps the address as ${provider.env_key}, sends prompts only to this computer, and lists the models the server has.`}
+              submitLabel="Save address" busy={saving} busyLabel="Checking…"
+              canSubmit={Boolean(keys[provider.id])}
+              onSubmit={() => saveProvider(provider)}
+              onCancel={() => { setEditing(""); setKeys((current) => ({ ...current, [provider.id]: "" })); }}
+            >
+              <Field label="Server address" wide>
+                <input type="url" autoComplete="off" placeholder="http://localhost:8080" value={keys[provider.id] || ""}
+                  onChange={(event) => setKeys((current) => ({ ...current, [provider.id]: event.target.value }))}/>
+              </Field>
+            </EntityForm>}
+            {editing === provider.id && !usesAddress(provider) && <EntityForm
               title={`${provider.configured ? "Replace" : "Add"} the ${provider.name} key`}
               description={`North keeps it on this computer as ${provider.env_key} and checks it with the provider.`}
               submitLabel="Save key" busy={saving} busyLabel="Checking…"
               canSubmit={Boolean(keys[provider.id])}
-              onSubmit={() => saveProvider(provider.id)}
+              onSubmit={() => saveProvider(provider)}
               onCancel={() => { setEditing(""); setKeys((current) => ({ ...current, [provider.id]: "" })); }}
             >
               <Field label="API key" wide>
