@@ -5,8 +5,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { callPurpose, callTitle, callUsage, EventRow, stepDetail, TaskTimeline, timelineBlocks } from "./events";
-import type { AgentRun, LedgerEntry } from "./types";
+import { callPurpose, callTitle, callUsage, EventRow, fallbackWords, promptBreakdown, runLabel, stepDetail, TaskTimeline, timelineBlocks, walkMattered, withRouting } from "./events";
+import type { AgentRun, LedgerEntry, RoutingDecision } from "./types";
 
 const entry = { id: "e1", action: "tool_called", source: "agent", agent: "north", status: "failed", task_id: "t1",
   timestamp: new Date().toISOString(), output: "not found", input: "", model_used: "glm", duration_ms: 1500 } as unknown as LedgerEntry;
@@ -134,5 +134,72 @@ describe("a task's timeline", () => {
   it("opens a long text in full on a click, as a step's failed checks", () => {
     const failed = { ...entry, action: "step_checks_failed", status: "failed", output: "brief failed 2 checks, so it runs again:\n- a\n- b" } as LedgerEntry;
     expect(renderToStaticMarkup(createElement(MemoryRouter, null, createElement(EventRow, { entry: failed })))).toContain('class="kit-row-open"');
+  });
+});
+
+// "Models tried" listed one walk per model call: 22 for a briefing, each "answered by gpt-6-luna".
+describe("model routing on the timeline", () => {
+  const call = (id: string, at: string, model = "gpt-6-luna") =>
+    ({ id, action: "inference_call", source: "inference_router", output: "north", model_used: model, timestamp: at }) as LedgerEntry;
+  const walk = (id: string, at: string, over: Partial<RoutingDecision> = {}) =>
+    ({ id, part: "north", requirements: null, considered: 3, skipped: [], endpoints: 3, attempted: 1, chosen_model: "gpt-6-luna",
+      chosen_provider: "openai_codex", outcome: "success", created_at: at, ...over }) as RoutingDecision;
+
+  it("shows nothing for a walk that went straight to its model", () => {
+    const rows = withRouting([call("c1", "2026-12-08T15:00:02.004Z")], [walk("w1", "2026-12-08T15:00:02.004Z")]);
+    expect(rows[0].routing).toBeUndefined();
+  });
+
+  it("puts a walk where a model failed first on the call it served, and says so", () => {
+    const fell = walk("w1", "2026-12-08T15:00:28.033Z", { attempted: 2, chosen_model: "glm-5.1" });
+    const rows = withRouting([call("c1", "2026-12-08T15:00:02Z"), call("c2", "2026-12-08T15:00:28.034Z", "glm-5.1")], [fell]);
+    expect(rows.find(row => row.id === "c2")?.routing?.id).toBe("w1");
+    expect(rows.find(row => row.id === "c1")?.routing).toBeUndefined();
+    expect(fallbackWords(fell)).toBe("1 model failed first; glm-5.1 answered");
+  });
+
+  it("makes a walk no model answered a failed step of its own, in time order", () => {
+    const rows = withRouting([call("c1", "2026-12-08T15:00:30Z")], [walk("w1", "2026-12-08T15:00:10Z", { chosen_model: null, outcome: "exhausted" })]);
+    expect(rows.map(row => row.id)).toEqual(["w1", "c1"]);
+    expect(walkMattered(rows[0].routing!)).toBe(true);
+    const page = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TaskTimeline, { entries: [call("c1", "2026-12-08T15:00:30Z")], runs: [],
+      decisions: [walk("w1", "2026-12-08T15:00:10Z", { chosen_model: null })] })));
+    expect(page).toContain("No model could answer");
+  });
+});
+
+describe("an agent run's panel", () => {
+  const run = { run_id: "r1", agent: "north", status: "completed", attempt: 0, duration_ms: 73700, models_used: ["gpt-6-luna"], tokens_in: 0,
+    tokens_out: 0, cost_usd: 0, skills: [{ name: "research-paper-briefing", version: "1" }],
+    prompt_profiles: [{ turn: 12, estimated_input_tokens: 0, actual_input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0,
+      sections: { system_instructions: 6180, memory: 1813, empty: 0 } }],
+    cache_summary: { telemetry: "reported", turns: 12, warm_turns: 11, cold_turns: 1, unknown_turns: 0, input_tokens: 0, cached_tokens: 0,
+      uncached_input_tokens: 0, cache_write_tokens: 0, input_cache_ratio: 0.85 } } as unknown as AgentRun;
+
+  it("names its skill, model, calls, time and cache share, as the old Agent runs panel did", () => {
+    expect(runLabel(run, 13, false)).toBe("research-paper-briefing · gpt-6-luna · 13 model calls · 74s · 85% cached");
+  });
+
+  it("keeps the prompt's parts behind About", () => {
+    expect(promptBreakdown(run)).toBe("Latest prompt: system instructions 6,180 · memory 1,813 tokens. 11 warm turns, 1 cold.");
+  });
+
+  it("says your answer to a card in words", () => {
+    const answered = { id: "q1", action: "approval_responded: approved", source: "approval", timestamp: "2026-12-08T15:00:00Z",
+      input: "question: Send the invitation?", output: "chosen_option=approved" } as LedgerEntry;
+    const page = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TaskTimeline, { entries: [answered], runs: [] })));
+    expect(page).toContain("You answered: approved");
+    expect(page).toContain("Send the invitation?");
+  });
+});
+
+describe("walks no model answered, back to back", () => {
+  it("are one row with how many tries, not one row each", () => {
+    const failed = (id: string, at: string) => ({ id, part: "north", requirements: null, considered: 36, skipped: [], endpoints: 36,
+      attempted: 1, chosen_model: null, outcome: "exhausted", created_at: at }) as RoutingDecision;
+    const rows = withRouting([], [failed("w1", "2026-12-09T08:26:00Z"), failed("w2", "2026-12-09T08:27:00Z"), failed("w3", "2026-12-09T08:28:00Z")]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].tries).toBe(3);
+    expect(rows[0].until).toBe("2026-12-09T08:28:00Z");
   });
 });

@@ -140,10 +140,10 @@ north sends one call at a time to the server.
 
 | Part | What it shows |
 | --- | --- |
-| **Cost** | The total cost of the task. |
-| **Agent runs** | For each run: the models, the providers, the tokens and the cost. |
-| **Model calls** | The calls, the tokens and the cost, separated by purpose. |
-| **Models tried** | For each part of the task: the model that answered, and the endpoints north called or skipped, with the reason. |
+| **Model calls** and **Cost** (top of the page) | The number of calls, the tokens, how much came from the cache, the calls of each kind, and the total cost. |
+| **Agent run** panels (Timeline) | For each run: its model, its calls, its time and its cache share. **About** opens the prompt, part by part. Click a step to see its model and tokens. |
+| A step with an amber note | A model failed first, and another model answered. Click the step to see each provider and endpoint that north called or skipped, with the reason. |
+| **No model could answer** | No model could serve the call. Click it to see why each endpoint was skipped. |
 
 The task ID is under the task title. You can also use it in the terminal:
 

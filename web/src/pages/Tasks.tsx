@@ -18,10 +18,9 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { post } from "../api";
 import { useResource } from "../hooks";
-import { InferenceCategories, Panel, PromptTelemetry, timeAgo } from "../components";
+import { formatClock, Panel, timeAgo } from "../components";
 import { Button, DetailPage, Empty, EntityTable, ListPage, ListRow, Loading, Notice, ResourceView, SectionHeader, Stack, Stat, StatGrid, Status, Tabs, type Column, type TabItem } from "../kit";
-import type { AgentRun, Approval, Artifact, Conversation, LedgerEntry, TaskDetail } from "../types";
-import { RoutingAttempts } from "./routing";
+import type { Approval, Artifact, Conversation, InferenceCategory, LedgerEntry, RoutingDecision, TaskDetail } from "../types";
 import { EventList, TaskTimeline } from "../events";
 import { ArtifactGrid } from "./Artifacts";
 import { turnStatus } from "./Chat";
@@ -84,26 +83,39 @@ export function summarise(entries: LedgerEntry[]): TaskSummary[] {
 
 // ── Everything one task did ──────────────────────────────────────────────────
 
-/** What one agent run used, as the facts under its name. */
-export function runFacts(run: AgentRun): string {
-  return [
-    run.models_used.join(", ") || "no model recorded",
-    run.providers_used?.length ? run.providers_used.join(", ") : "",
-    run.duration_ms ? `${(run.duration_ms / 1000).toFixed(1)}s` : "",
-    `${(run.tokens_in + run.tokens_out).toLocaleString()} tokens`,
-    run.cost_usd ? `$${run.cost_usd.toFixed(4)}` : "",
-    run.skills?.length ? `skills: ${run.skills.map(s => s.name).join(", ")}` : "",
-  ].filter(Boolean).join(" · ");
+// The task page was seven panels, and some said the same thing twice: an "Agent runs" panel beside
+// the runs in the timeline, a "Model calls" count beside the calls, 22 routing walks that each said
+// "answered by gpt-6-luna" (Dec 2026). Now it is three blocks: the figures, once; the result; and
+// the timeline, which holds everything else where it happened.
+
+/** "2m 3s", "49s", "1h 4m". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function RunRow({ run }: { run: AgentRun }) {
-  return <ListRow
-    title={<>{run.agent}{run.attempt > 1 && ` · attempt ${run.attempt}`}</>}
-    description={runFacts(run)}
-    meta={run.prompt_profiles?.length ? [<PromptTelemetry key="telemetry" run={run}/>] : undefined}
-    status={<Status value={run.status}/>}>
-    {run.error && <Notice tone="error">{run.error}</Notice>}
-  </ListRow>;
+/** When a task's rows start and end, and how long that is. */
+export function taskSpan(entries: LedgerEntry[]): { start: string; end: string; ms: number } | null {
+  const times = entries.map(entry => Date.parse(entry.timestamp)).filter(Number.isFinite);
+  if (!times.length) return null;
+  const start = Math.min(...times);
+  const end = Math.max(...times);
+  return { start: new Date(start).toISOString(), end: new Date(end).toISOString(), ms: end - start };
+}
+
+/** The model calls of a task in one line: "540k tokens · 84% from the cache · 20 agent, 2 memory". */
+export function callSummary(categories: InferenceCategory[]): { calls: number; detail: string } {
+  const calls = categories.reduce((total, item) => total + item.calls, 0);
+  const tokensIn = categories.reduce((total, item) => total + item.tokens_in, 0);
+  const tokens = categories.reduce((total, item) => total + item.tokens_in + item.tokens_out, 0);
+  const cached = categories.reduce((total, item) => total + item.cached_tokens, 0);
+  const size = tokens >= 1000 ? `${Math.round(tokens / 1000).toLocaleString()}k tokens` : `${tokens} tokens`;
+  const share = tokensIn && cached ? `${Math.round((cached / tokensIn) * 100)}% from the cache` : "";
+  const kinds = categories.length > 1 ? categories.map(item => `${item.calls} ${item.category}`).join(", ") : "";
+  return { calls, detail: [calls ? size : "", share, kinds].filter(Boolean).join(" · ") };
 }
 
 function TaskActivity({ taskId }: { taskId: string }) {
@@ -112,6 +124,8 @@ function TaskActivity({ taskId }: { taskId: string }) {
   // adding a per-task variant of each for a page that already has them cached.
   const artifacts = useResource<Artifact[]>("/web/api/artifacts", 30000);
   const approvals = useResource<Approval[]>("/web/api/approvals", 30000);
+  // The task's routing walks: the timeline shows the ones where a model failed first or none answered.
+  const decisions = useResource<RoutingDecision[]>(`/web/api/routing/decisions?task_id=${encodeURIComponent(taskId)}&limit=1000`, 30000);
   const back = { to: "/tasks", label: "Tasks" };
 
   // The header stays while the task loads or fails, so the way back is always there.
@@ -140,55 +154,43 @@ function TaskActivity({ taskId }: { taskId: string }) {
   // happened to log - a skill list, a classification - presented under a
   // heading that claims it is the answer.
   const finished = !["running", "queued", "retrying", "paused", "working", "waiting_for_approval"].includes(status);
+  const waiting = asked.filter(card => card.status === "pending");
+  const reruns = entries.filter(entry => entry.action === "step_checks_failed").length;
+  const span = taskSpan(entries);
+  const calls = callSummary(inferenceCategories);
+  const unpriced = inferenceCategories.reduce((total, item) => total + item.unpriced_calls, 0);
 
   return <DetailPage back={back} title={prompt} className="task-detail"
     subtitle={`${taskId} · ${timeAgo(detail.data?.task?.created_at || entries[0]?.timestamp || "")}`}
-    notices={detail.error && <Notice tone="error">{detail.error}</Notice>}>
+    notices={<>
+      {detail.error && <Notice tone="error">{detail.error}</Notice>}
+      {/* A card that waits for you is the one thing on this page you must act on, so it is first. */}
+      {waiting.map(card => <Notice key={card.id} tone="warning">
+        Waiting for your answer: <b>{card.title}</b> · <Link to={`/inbox?focus=${encodeURIComponent(card.id)}`}>Answer in the Inbox →</Link>
+      </Notice>)}
+    </>}>
 
     <StatGrid>
-      <Stat label="Status" value={<Status value={status}/>}/>
-      <Stat label="Agent runs" value={runs.length}/>
-      <Stat label="Events" value={entries.length}/>
-      <Stat label="Cost" value={`$${spend.toFixed(4)}`}/>
+      <Stat label="Status" value={<Status value={status}/>}
+        detail={[`${runs.length} agent run${runs.length === 1 ? "" : "s"}`, reruns ? `${reruns} step check${reruns === 1 ? "" : "s"} failed` : ""].filter(Boolean).join(" · ")}/>
+      <Stat label="Time" value={span ? formatDuration(span.ms) : "–"} detail={span ? `${formatClock(span.start)} – ${formatClock(span.end)}` : undefined}/>
+      <Stat label="Model calls" value={calls.calls} detail={calls.detail || undefined}/>
+      <Stat label="Cost" value={`$${spend.toFixed(4)}`} detail={unpriced ? `+ ${unpriced} call${unpriced === 1 ? "" : "s"} with no known price` : undefined}/>
     </StatGrid>
 
-    {finished && detail.data?.output && <Panel title="Result">
-      <p className="task-output">{detail.data.output}</p>
+    {finished && (detail.data?.output || mine.length > 0) && <Panel title="Result">
+      {detail.data?.output && <p className="task-output">{detail.data.output}</p>}
+      {mine.length > 0 && <ArtifactGrid files={mine}/>}
     </Panel>}
 
-    {!!runs.length && <Panel title="Agent runs" label={`${runs.length} in this task`}>
-      {runs.map(run => <RunRow key={run.run_id} run={run}/>)}
-    </Panel>}
-
-    {!!inferenceCategories.length && <Panel title="Model calls" label="Separated by purpose">
-      <InferenceCategories categories={inferenceCategories}/>
-    </Panel>}
-
-    {!!asked.length && <Panel title="What it stopped to ask" label={`${asked.length}`}>
-      {asked.map(card => <ListRow key={card.id} title={card.title} description={card.message} status={<Status value={card.status}/>}/>)}
-    </Panel>}
-
-    {!!mine.length && <Panel title="What it produced" label={`${mine.length} file${mine.length > 1 ? "s" : ""}`}>
-      <ArtifactGrid files={mine}/>
-    </Panel>}
-
-    {/* The whole reason the pages were merged: this is the Activity stream, already scoped to the
-        task, with each agent run in its own panel and each model call titled by what it did. */}
+    {/* Everything the task did, where it happened: each agent run a panel of steps, its prompt behind
+        "About"; your answers; and a routing walk only where a model failed first or none answered. */}
     <Stack gap="md">
       <SectionHeader title="Timeline"/>
       {entries.length
-        ? <TaskTimeline entries={entries} runs={runs}/>
+        ? <TaskTimeline entries={entries} runs={runs} decisions={decisions.data || []}/>
         : <Empty>Nothing was recorded for this task.</Empty>}
     </Stack>
-
-    {/* Shown, not hidden behind a button. Which models a task tried is part of
-        what it did, and the page exists to answer that in one place - putting it
-        behind a click recreated the trip to another view the merge removed. It
-        is one more request when a task is opened, next to the three already
-        made, which is not a reason to make someone ask twice. */}
-    <Panel title="Models tried" label="In walk order">
-      <RoutingAttempts taskId={taskId}/>
-    </Panel>
   </DetailPage>;
 }
 

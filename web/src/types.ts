@@ -42,6 +42,11 @@ export interface LedgerEntry {
   error_type?: string;
   /** A model call of the agent's own turn, on a task's page: the tools it called, or its answer. */
   decided?: CallDecision;
+  /** On a task's page: the routing walk of this call, when a model failed first or none answered. */
+  routing?: RoutingDecision;
+  /** A row for walks no model answered: how many back-to-back walks it stands for, and when the last was. */
+  tries?: number;
+  until?: string;
 }
 
 /** One tool a model call asked for: what it acted on, its input, and the start of its result. */

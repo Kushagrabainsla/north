@@ -1,6 +1,5 @@
 import { useMemo } from "react";
-import { useResource } from "../hooks";
-import { EntityTable, ListRow, ResourceView, Status } from "../kit";
+import { EntityTable, KeyValues } from "../kit";
 import type { RoutingDecision, RoutingSkip } from "../types";
 
 // One provider's part in a routing walk: what north called and what came back,
@@ -75,48 +74,24 @@ const COLUMNS = [
   { key: "detail", label: "What came back" },
 ];
 
-export function DecisionCard({ decision }: { decision: RoutingDecision }) {
-  const lines = useMemo(
-    () => endpointLines(rollUp(decision.skipped || [])),
-    [decision.skipped],
-  );
-  // The stored skip list is capped, so the honest total comes from the row's own
-  // counters rather than from counting what happens to have been kept.
-  const shown = (decision.skipped || []).length;
-  const hidden = Math.max(0, decision.endpoints - shown);
-  return (
-    <ListRow
-      title={decision.part}
-      description={decision.chosen_model ? `answered by ${decision.chosen_model} · ${decision.chosen_provider}` : undefined}
-      status={decision.chosen_model ? <Status value="answered" /> : <Status label="no model answered" tone="bad" />}
-      meta={[
-        `${decision.considered} models · ${decision.endpoints} endpoints · ${decision.attempted} called`,
-        hidden > 0 && `…and ${hidden} more endpoints not listed`,
-      ]}
-    >
-      {lines.length > 0 && <EntityTable
-        label={`Endpoints for ${decision.part}`}
-        columns={COLUMNS}
-        rows={lines}
-        rowKey={(line) => line.key}
-        cell={(line, key) => {
-          const text = line[key as keyof EndpointLine];
-          return <span title={text}>{text}</span>;
-        }}
-      />}
-    </ListRow>
-  );
-}
-
-export function RoutingAttempts({ taskId }: { taskId: string }) {
-  const resource = useResource<RoutingDecision[]>(
-    `/web/api/routing/decisions?task_id=${encodeURIComponent(taskId)}`,
-  );
-  return (
-    <ResourceView resource={resource} isEmpty={(decisions) => !decisions.length} empty="No routing record for this task.">
-      {(decisions) => <div>{decisions.map((d) => (
-        <DecisionCard decision={d} key={d.id} />
-      ))}</div>}
-    </ResourceView>
-  );
+/** One routing walk as a table: each provider's endpoints, how many were called or skipped, and why.
+ *  The task page opens it under the step the walk served, when a model failed first or none answered. */
+export function RoutingTable({ decision }: { decision: RoutingDecision }) {
+  const lines = useMemo(() => endpointLines(rollUp(decision.skipped || [])), [decision.skipped]);
+  // The stored skip list is capped, so the honest total comes from the row's own counters.
+  const hidden = Math.max(0, decision.endpoints - (decision.skipped || []).length);
+  return <KeyValues items={[
+    ["Models", `${decision.considered} models · ${decision.endpoints} endpoints · ${decision.attempted} called${hidden ? ` · ${hidden} more not listed` : ""}`],
+    ["Answered by", decision.chosen_model ? `${decision.chosen_model} · ${decision.chosen_provider}` : "no model"],
+    ["Endpoints", lines.length ? <EntityTable
+      label={`Endpoints for ${decision.part}`}
+      columns={COLUMNS}
+      rows={lines}
+      rowKey={(line) => line.key}
+      cell={(line, key) => {
+        const text = line[key as keyof EndpointLine];
+        return <span title={text}>{text}</span>;
+      }}
+    /> : undefined],
+  ]}/>;
 }

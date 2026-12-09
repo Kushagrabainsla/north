@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { turnStatus } from "./Chat";
-import { ledgerPath, runFacts, summarise, TASK_PAGE, taskStatus, Tasks } from "./Tasks";
+import { callSummary, formatDuration, ledgerPath, summarise, TASK_PAGE, taskSpan, taskStatus, Tasks } from "./Tasks";
 import { ArtifactGrid } from "./Artifacts";
 import type { AgentRun, Artifact, LedgerEntry } from "../types";
 
@@ -195,16 +195,22 @@ describe("one task's page", () => {
   });
 });
 
-describe("an agent run's facts", () => {
-  const run = (over: Partial<AgentRun>) => ({
-    run_id: "r1", agent: "general", status: "completed", attempt: 1, models_used: [], tokens_in: 10, tokens_out: 5,
-    cost_usd: 0, skills: [], ...over,
-  }) as AgentRun;
+// The page said the same figures in three panels; now each is said once, at the top.
+describe("a task's figures", () => {
+  it("says how long it took", () => {
+    expect(formatDuration(49_000)).toBe("49s");
+    expect(formatDuration(123_000)).toBe("2m 3s");
+    expect(formatDuration(3_840_000)).toBe("1h 4m");
+    const span = taskSpan([{ timestamp: "2026-12-08T15:02:03Z" }, { timestamp: "2026-12-08T15:00:00Z" }] as LedgerEntry[]);
+    expect(span?.ms).toBe(123_000);
+  });
 
-  it("joins what is known and leaves out what is not", () => {
-    expect(runFacts(run({}))).toBe("no model recorded · 15 tokens");
-    expect(runFacts(run({ models_used: ["gpt-5"], providers_used: ["codex"], duration_ms: 1500, cost_usd: 0.01 })))
-      .toBe("gpt-5 · codex · 1.5s · 15 tokens · $0.0100");
+  it("puts every model call in one line: tokens, the cache share and each kind", () => {
+    const category = (name: string, calls: number, tokensIn: number, cached: number) =>
+      ({ category: name, calls, tokens_in: tokensIn, tokens_out: 0, cached_tokens: cached, cost_usd: 0, unpriced_calls: 0, components: [], models: [] });
+    expect(callSummary([category("agent", 20, 500_000, 420_000), category("memory", 2, 40_000, 0)]))
+      .toEqual({ calls: 22, detail: "540k tokens · 78% from the cache · 20 agent, 2 memory" });
+    expect(callSummary([])).toEqual({ calls: 0, detail: "" });
   });
 });
 

@@ -252,6 +252,8 @@ button.kit-card-head:hover b, a.kit-card-head:hover b { color: var(--accent); }
 .kit-panel-head .kit-panel-label { color: var(--faint); font: 400 11px var(--mono); letter-spacing: 0; text-transform: none; }
 /* A button in the header sits beside the title without making the header taller. */
 .kit-panel-actions { display: flex; align-items: center; gap: 8px; margin: -8px 0 -8px auto; }
+/* A link in a panel's header ("About") is the size of the label beside the title, not the page's text. */
+.kit-panel-actions .kit-button-link { font: 500 11px var(--mono); }
 .kit-panel-body { min-width: 0; min-height: 0; padding: 12px 16px 16px; }
 /* The one gap between the blocks of a panel; the rows of a list stay together, divided by their lines. */
 .kit-panel-body > * + * { margin-top: 12px; }
