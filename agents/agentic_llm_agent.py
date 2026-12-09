@@ -114,6 +114,19 @@ _NORTH_NOTE = "[north's own check, not a message from the user. Never attribute 
 _RATE_LIMIT_WAITS = 3
 _MAX_RATE_LIMIT_WAIT_SECONDS = 120.0
 _RATE_LIMIT_GRACE_SECONDS = 1.0
+# Every tool call may say what it does, in a few words: the task page's timeline shows them as the
+# call's title. A model call's row said "the agent's next step" and nothing more. Claude Code's
+# shell tool asks for the same kind of note. The field is optional: a call without it is titled by
+# fixed wording per tool (`web.model_calls`).
+PURPOSE = "purpose"
+_PURPOSE_CHARS = 120
+_PURPOSE_FIELD = {
+    "type": "string",
+    "description": (
+        "What this call does, in a few plain words for the person who reads the log "
+        "(for example: Read last week's briefings). The tool does not see it."
+    ),
+}
 # How a message you sent mid-task reaches the model (CODING_STYLE §15.4).
 _MESSAGE_WHILE_WORKING = "The user sent this while you were working on the task. Take it into account from here on:"
 
@@ -130,7 +143,22 @@ def _tool_schemas(tool_map: dict[str, Tool], *, allow_questions: bool = True) ->
     """
     asking = (REQUEST_APPROVAL_SCHEMA, ASK_USER_SCHEMA, REQUEST_SECRET_SCHEMA) if allow_questions else ()
     internal = [FIND_TOOLS_SCHEMA, *asking]
-    return [tool_map[name].schema() for name in sorted(tool_map)] + internal
+    return [_with_purpose(schema) for schema in [tool_map[name].schema() for name in sorted(tool_map)] + internal]
+
+
+def _with_purpose(schema: dict) -> dict:
+    """*schema* with the optional ``purpose`` input every call may carry (a copy: the tool's own is not changed)."""
+    function = dict(schema.get("function") or {})
+    parameters = dict(function.get("parameters") or {"type": "object"})
+    parameters["properties"] = {**(parameters.get("properties") or {}), PURPOSE: _PURPOSE_FIELD}
+    function["parameters"] = parameters
+    return {**schema, "function": function}
+
+
+def _take_purpose(call: ToolCall) -> None:
+    """Move a call's ``purpose`` out of what the tool gets: the task page shows it; the tool never sees it."""
+    purpose = call.params.pop(PURPOSE, None)
+    call.purpose = " ".join(str(purpose or "").split())[:_PURPOSE_CHARS]
 
 
 # What a run has done, as far as checking its answer goes. Cost and tokens are not carried: a stopped run's
@@ -301,7 +329,11 @@ class AgenticLLMAgent(LLMAgent):
                         "type": "function",
                         "function": {
                             "name": item[0].name,
-                            "arguments": json.dumps(item[0].params),
+                            # The purpose goes back with the call: a history of calls without one teaches
+                            # the model to leave it out.
+                            "arguments": json.dumps(
+                                {**item[0].params, PURPOSE: item[0].purpose} if item[0].purpose else item[0].params
+                            ),
                         },
                     }
                     for item in results
@@ -363,7 +395,9 @@ class AgenticLLMAgent(LLMAgent):
         if self._deps.stream_manager and payload.task_id:
             for call in calls:
                 await self._deps.stream_manager.emit(
-                    payload.task_id, "tool_called", {"tool": call.name, "params": call.params}
+                    payload.task_id,
+                    "tool_called",
+                    {"tool": call.name, "params": call.params, **({PURPOSE: call.purpose} if call.purpose else {})},
                 )
 
         results = await self._execute_calls_ordered(calls, payload, tool_map)
@@ -664,6 +698,7 @@ class AgenticLLMAgent(LLMAgent):
                 )
 
             for call in response.calls:
+                _take_purpose(call)
                 tally.note_call(call.name)
             evidence = await self._handle_tool_calls_response(
                 response.calls, payload, tool_map, messages, tally.repeats

@@ -33,6 +33,13 @@ export function formatDateTime(value: string | number | Date) {
   }).format(date);
 }
 
+/** A time of day with seconds ("7:00:35 AM"), in north's time zone: a timeline's steps are seconds apart. */
+export function formatClock(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "–";
+  return new Intl.DateTimeFormat(undefined, { timeZone: displayTimezone, timeStyle: "medium" }).format(date);
+}
+
 /** A calendar day ("2026-08-14") as text. A day is not an instant: formatting it
  * through a time zone would show Aug 13 west of UTC, so it is read as UTC. */
 export function formatDay(day: string) {

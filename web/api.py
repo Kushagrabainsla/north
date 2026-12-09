@@ -58,6 +58,7 @@ from . import secrets_panel as _secrets
 from . import updates as _updates
 from . import views as _views
 from .conversations import ConversationStore, Turn
+from .model_calls import ACTION_INPUTS, decisions
 
 # Compatibility exports for callers that historically imported skill routes
 # and their request model from web.api.
@@ -470,8 +471,6 @@ _ACTIONS_SHOWN = 4
 _ACTION_CHARS = 120
 # The loop's own controls say nothing about what north did in a turn.
 _UNSHOWN_TOOLS = frozenset({"update_plan", "use_skill", "find_tools", "ask_user", "request_approval", "request_secret"})
-# The input that says what a call acted on, in the order looked for.
-_ACTION_INPUTS = ("path", "url", "command", "query", "what", "fact", "action", "mode")
 
 
 async def _turn_actions(task_id: str | None) -> list[str]:
@@ -487,7 +486,7 @@ async def _turn_actions(task_id: str | None) -> list[str]:
             if event.get("event") != "tool_called" or not tool or tool in _UNSHOWN_TOOLS:
                 continue
             params = data.get("params") or {}
-            target = next((str(params[key]) for key in _ACTION_INPUTS if params.get(key)), "")
+            target = next((str(params[key]) for key in ACTION_INPUTS if params.get(key)), "")
             line = f"{tool} {redact(target)}".strip()[:_ACTION_CHARS]
             if line not in shown:
                 shown.append(line)
@@ -513,6 +512,11 @@ async def _task_detail(task_id: str | None) -> dict[str, Any] | None:
         run.run_id: [event["data"] for event in events if event["event"] == "prompt_profile"]
         for run, events in zip(runs, run_events, strict=True)
     }
+    decided = decisions(
+        entries,
+        {run.run_id: events for run, events in zip(runs, run_events, strict=True)},
+        {run.run_id: run.output or "" for run in runs},
+    )
     provider_by_model: dict[str, str] = {}
     if current_services().inference_router is not None:
         for pool in current_services().inference_router.models_by_capability().values():
@@ -527,7 +531,11 @@ async def _task_detail(task_id: str | None) -> dict[str, Any] | None:
         "task": task.model_dump(mode="json") if task else {"task_id": task_id, "status": "unknown"},
         "output": output,
         "outcome_status": outcome_status,
-        "entries": [_entry_payload(entry) for entry in entries],
+        # A model call of the agent's own turn carries what it decided: the tools it called, or its answer.
+        "entries": [
+            {**_entry_payload(entry), **({"decided": decided[entry.id]} if entry.id in decided else {})}
+            for entry in entries
+        ],
         "inference_categories": _inference_categories(entries),
         "runs": [
             {

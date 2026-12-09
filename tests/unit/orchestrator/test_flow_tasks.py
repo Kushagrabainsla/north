@@ -158,3 +158,64 @@ async def test_a_task_with_two_runs_ends_as_its_latest_run_did(tmp_path: Path) -
     assert await record.fill_missing(old) == 2
     assert await record.fill_missing(old) == 0
     assert [row.action for row in await _rows(ledger, "job8")] == ["task_received", "task_completed"]
+
+
+async def test_a_step_that_runs_again_says_why_under_the_run_that_failed(setup) -> None:
+    """The task page showed a second agent run doing the same work, and nothing said why."""
+    ledger, record, store = setup
+    run = store.create(run_id="r11", flow_name="daily-research-briefing", task_id="job11", trigger="schedule")
+
+    await record.step_rerun(run, "compile", ["2611.41761 was already in an earlier briefing"], "agent-run-1")
+
+    row = (await _rows(ledger, "job11"))[-1]
+    assert row.action == "step_checks_failed"
+    assert row.run_id == "agent-run-1"
+    assert row.source == LedgerSource.FLOW
+    assert row.output == "compile failed 1 check, so it runs again:\n- 2611.41761 was already in an earlier briefing"
+
+
+async def test_norths_housekeeping_that_runs_a_step_again_gets_no_row(setup) -> None:
+    ledger, record, store = setup
+    run = store.create(run_id="r12", flow_name="episode-memory", task_id="job12", trigger="schedule")
+
+    await record.step_rerun(run, "notes", ["no notes"], "agent-run-2")
+
+    assert await _rows(ledger, "job12") == []
+
+
+async def test_a_step_that_ran_again_before_this_record_existed_gets_its_row_once(tmp_path: Path) -> None:
+    """13 old runs reran a step; the second run's prompt says what failed, so the row is written from it."""
+    from types import SimpleNamespace
+
+    from orchestrator.agent_runs import AgentRunStore
+
+    ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
+    old = FlowRunStore(tmp_path / "flow_runs.db")
+    run = old.create(run_id="r13", flow_name="daily-research-briefing", task_id="job13", trigger="schedule")
+    old.update(run.run_id, status="completed", current_step=1, outputs=[])
+    agent_runs = AgentRunStore(tmp_path / "tasks.db")
+    header = "Execute flow 'daily-research-briefing', step 'compile', using research-paper-briefing.\n\n"
+    retry = (
+        "Your last attempt at this step failed these checks:\n- 2612.06276 was already in an earlier briefing\n"
+        "- if the work is done, do not redo it: end with only the JSON object the output names\n"
+        "Fix exactly these problems."
+    )
+    for run_id, prompt in (("agent-1", header + "Step instructions:"), ("agent-2", header + retry)):
+        payload = SimpleNamespace(
+            run_id=run_id,
+            task_id="job13",
+            parent_run_id=None,
+            attempt=0,
+            prompt=prompt,
+            workspace="",
+            delegation_depth=0,
+        )
+        await agent_runs.start(payload, "north")
+        await asyncio.sleep(0.001)  # runs are listed by when they started
+    record = FlowTaskRecord(ledger, lambda _name: False)
+
+    assert await record.fill_missing(old, agent_runs) == 3
+    assert await record.fill_missing(old, agent_runs) == 0
+    rerun = next(row for row in await _rows(ledger, "job13") if row.action == "step_checks_failed")
+    assert rerun.run_id == "agent-1"
+    assert rerun.output == "compile failed 1 check, so it runs again:\n- 2612.06276 was already in an earlier briefing"

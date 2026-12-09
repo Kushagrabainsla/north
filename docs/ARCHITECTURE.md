@@ -219,7 +219,8 @@ inference_router    inference cost and model usage logging per API call
 approval            user approved, rejected, or answered a question card
 clarification       the user's answer to an ask_user question (learnable)
 webhook             task triggered by an external service via POST /orchestrator/webhooks/{source}
-flow                a flow run that is a task of its own: its name and how it ended
+flow                a flow run that is a task of its own: its name and how it ended, and
+                    a step that failed its checks and runs again
                     (orchestrator/flow_tasks.py); task notes and learning ignore it
 ```
 

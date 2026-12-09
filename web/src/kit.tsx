@@ -219,6 +219,34 @@ export function Stack({ gap = "md", children }: { gap?: "sm" | "md" | "lg"; chil
   return <div className={cx("kit-stack", `kit-stack-${gap}`)}>{children}</div>;
 }
 
+/** One step of a timeline: when, what it did in words, a line of detail under it, and figures at the
+ *  right. With `onOpen` a click opens `children` under it. `quiet` is an event between steps, such as a
+ *  task's start: one muted line. */
+export function StepRow({ time, title, detail, aside, quiet = false, onOpen, children }: {
+  time: string;
+  title: ReactNode;
+  detail?: ReactNode;
+  aside?: ReactNode;
+  quiet?: boolean;
+  onOpen?: () => void;
+  children?: ReactNode;
+}) {
+  const content = <>
+    <span className="kit-step-time">{time}</span>
+    <span className="kit-step-main"><b>{title}</b>{detail && <small>{detail}</small>}</span>
+    {aside && <span className="kit-step-aside">{aside}</span>}
+  </>;
+  return <div className={cx("kit-step", quiet && "kit-step-quiet")}>
+    {onOpen ? <button type="button" className="kit-step-line" onClick={onOpen}>{content}</button> : <div className="kit-step-line">{content}</div>}
+    {children && <div className="kit-step-body">{children}</div>}
+  </div>;
+}
+
+/** Text a program wrote, as it wrote it: a tool's input, a result. It scrolls when long. */
+export function CodeBlock({ children }: { children: string }) {
+  return <pre className="kit-code">{children}</pre>;
+}
+
 /** Facts about one thing as label and value: a run's details, a read-only card field. */
 export function KeyValues({ items }: { items: [string, ReactNode][] }) {
   return <dl className="kit-key-values">{items.filter(([, value]) => value !== undefined && value !== null && value !== "").map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>;

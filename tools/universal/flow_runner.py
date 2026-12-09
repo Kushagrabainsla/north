@@ -50,6 +50,9 @@ DISCARD_OPTION = "Discard"
 REPLACED_REASON = "Replaced by a newer run while it waited"
 DISCARDED_REASON = "Discarded while paused"
 
+# A step's result failed its checks and it runs once more: the run, the step, what failed, the failed agent run.
+StepRerun = Callable[[FlowRun, str, list[str], str], Awaitable[None]]
+
 
 def step_approval_title(flow_name: str) -> str:
     """The title of the card that asks before a flow's step runs.
@@ -101,8 +104,11 @@ class FlowRunner:
         stop_job: Callable[[str], Awaitable[None]] | None = None,
         judge_router=None,
         agent_runs=None,
+        on_rerun: StepRerun | None = None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
+        # Told when a step's result fails its checks and the step runs once more (`FlowTaskRecord.step_rerun`).
+        self._on_rerun = on_rerun
         # The record of each agent run and its events (`AgentRunStore`): it tells whether the
         # stopped attempts at a step made any tool call. None: north cannot tell, so it assumes they did.
         self._agent_runs = agent_runs
@@ -118,6 +124,15 @@ class FlowRunner:
         self._interaction = interaction
         self._workspace = workspace
         self._resuming: set[str] = set()
+
+    async def _rerun(self, run: FlowRun, step_name: str, problems: list[str], result) -> None:
+        """Say that *step_name* runs once more because of *problems*. A failed record does not stop the run."""
+        if self._on_rerun is None:
+            return
+        try:
+            await self._on_rerun(run, step_name, list(problems), str(getattr(result, "run_id", "") or ""))
+        except Exception:
+            logger.warning("Could not record that step %r of %s runs again", step_name, run.flow_name, exc_info=True)
 
     async def _earlier_tool_calls(self, run: FlowRun, step_name: str) -> int | None:
         """How many tool calls this run's earlier attempts at one step made; None if north cannot tell.
@@ -743,6 +758,12 @@ class FlowRunner:
                         [f"- your final answer did not give the step's output: {error}" for error in output_errors]
                         + ["- if the work is done, do not redo it: end with only the JSON object the output names"]
                     )
+                    await self._rerun(
+                        run,
+                        step.name,
+                        [f"its final answer did not give the step's output: {error}" for error in output_errors],
+                        result,
+                    )
                     continue
                 if output_errors:
                     return self._store.update(
@@ -795,6 +816,7 @@ class FlowRunner:
                         error=f"Skill step '{step.name}' failed its checks: " + "; ".join(problems),
                     )
                 failed_checks = "\n".join(f"- {problem}" for problem in problems)
+                await self._rerun(run, step.name, problems, result)
 
             data = {
                 "output": result.output,

@@ -168,6 +168,8 @@ class ToolCall(BaseModel):
     name: str
     call_id: str
     params: dict[str, Any] = Field(default_factory=dict)
+    # What the call does, in the model's words: taken out of ``params`` before the tool runs.
+    purpose: str = ""
 
 
 class ToolCallResponse(BaseModel):

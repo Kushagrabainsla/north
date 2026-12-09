@@ -12,14 +12,20 @@ for runs from before, and for any change a write missed.
 
 The rows have their own source (``LedgerSource.FLOW``): task notes and learning
 react to endings with source SYSTEM, and a flow run's end starts none of them.
+
+A step whose result fails its checks runs once more, as a second agent run in the
+same task. ``step_rerun`` writes one row that says so, under the run that failed:
+without it the second run looked like the same work done twice.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from flows.store import FlowRun, FlowRunStore, owns_its_task, task_of
 from ledger.base import LedgerFilters, LedgerWriter
@@ -27,10 +33,21 @@ from ledger.models import LedgerEntry, LedgerSource, LedgerStatus
 from utils.ids import generate_id
 from utils.tasks import spawn
 
+if TYPE_CHECKING:
+    from orchestrator.agent_runs import AgentRun, AgentRunStore
+
 logger = logging.getLogger(__name__)
 
 STARTED = "task_received"
 RESUMED = "task_resumed"
+# Not a lifecycle row: the task goes on, with the step's second run.
+STEP_RERUN = "step_checks_failed"
+# How the flow runner's prompt for a step's second run starts its list of failed checks (`flow_runner._step_prompt`).
+RERUN_MARKER = "Your last attempt at this step failed these checks:"
+# The start of every step prompt (`flow_runner._step_header`): the flow and the step.
+_STEP_HEADER = re.compile(r"Execute flow '[^']*', step '([^']*)'")
+# A line of that list that tells the agent what to do, and names no failed check.
+_ADVICE = "- if the work is done"
 
 # A run's status, as the lifecycle row the Tasks page reads. "rejected" is a task that failed,
 # not one you cancelled: memory still learns from a run you said no in.
@@ -90,6 +107,16 @@ class FlowTaskRecord:
                     lambda entry=entry: spawn(self._ledger.write(entry), name="flow_task_record")
                 )
 
+    async def step_rerun(self, run: FlowRun, step: str, problems: list[str], agent_run_id: str) -> None:
+        """``FlowRunner``'s listener: *step*'s result failed *problems*, and the step runs once more.
+
+        The row carries the failed agent run's id, so the task page shows it at the end of that run.
+        An upkeep run that has not stopped has no task rows, so it gets none of this either.
+        """
+        if self._is_upkeep(run) and task_of(run) not in self._noted:
+            return
+        await self._ledger.write(_rerun_row(task_of(run), step, problems, agent_run_id))
+
     def _upkeep_rows(self, run: FlowRun, before: str) -> list[LedgerEntry | None]:
         """Nothing until the run stops; then its start and its stop, and every change after."""
         task = task_of(run)
@@ -101,12 +128,13 @@ class FlowTaskRecord:
         self._noted.add(task)
         return [_started(run, at=_parse(run.created_at)), _lifecycle(run)]
 
-    async def fill_missing(self, store: FlowRunStore) -> int:
+    async def fill_missing(self, store: FlowRunStore, agent_runs: AgentRunStore | None = None) -> int:
         """Write the start and end rows that runs on record lack; return how many rows were written.
 
         Runs from before this recorder existed have none, and a write that failed leaves a gap.
         Idempotent: a run whose rows are there gets nothing. An upkeep run that finished and left
-        no trace in the ledger gets none, as it would have when it ran.
+        no trace in the ledger gets none, as it would have when it ran. With *agent_runs*, a step
+        that ran again before ``step_rerun`` existed gets its row too, read from the second run's prompt.
         """
         written = 0
         for run in _latest_per_task(await asyncio.to_thread(store.list_runs, None, None)):
@@ -116,6 +144,8 @@ class FlowTaskRecord:
             if self._is_upkeep(run) and run.status == "completed" and not rows:
                 continue
             missing = _missing_rows(run, rows)
+            if agent_runs is not None:
+                missing += _missing_reruns(task_of(run), rows, await agent_runs.list_for_task(task_of(run)))
             for entry in missing:
                 await self._ledger.write(entry)
             written += len(missing)
@@ -144,6 +174,58 @@ def _missing_rows(run: FlowRun, rows: list[LedgerEntry]) -> list[LedgerEntry]:
     if ending is not None and ending.action != RESUMED and latest != ending.action:
         missing.append(ending)
     return missing
+
+
+def _missing_reruns(task: str, rows: list[LedgerEntry], runs: list[AgentRun]) -> list[LedgerEntry]:
+    """The rerun rows *task* lacks: one per agent run whose prompt says the step's last attempt failed its checks.
+
+    The row goes under the attempt before it, the run that failed. *runs* come oldest first.
+    """
+    noted = {row.run_id for row in rows if row.action == STEP_RERUN}
+    missing: list[LedgerEntry] = []
+    for index, run in enumerate(runs):
+        header = _STEP_HEADER.match(run.prompt or "")
+        if header is None or RERUN_MARKER not in run.prompt:
+            continue
+        failed = next((earlier for earlier in reversed(runs[:index]) if earlier.prompt.startswith(header[0])), None)
+        if failed is None or failed.run_id in noted:
+            continue
+        problems = _problems(run.prompt.split(RERUN_MARKER, 1)[1])
+        if problems:
+            missing.append(
+                _rerun_row(task, header[1], problems, failed.run_id, at=failed.completed_at or run.started_at)
+            )
+    return missing
+
+
+def _problems(text: str) -> list[str]:
+    """The failed checks a rerun's prompt lists: its "- " lines up to the first other line, without advice."""
+    problems: list[str] = []
+    for line in text.lstrip("\n").splitlines():
+        if not line.startswith("- "):
+            break
+        if not line.startswith(_ADVICE):
+            problems.append(line[2:])
+    return problems
+
+
+def _rerun_row(task: str, step: str, problems: list[str], agent_run_id: str, at: datetime | None = None) -> LedgerEntry:
+    checks = "check" if len(problems) == 1 else "checks"
+    fields = {
+        "source": LedgerSource.FLOW,
+        "task_id": task,
+        "run_id": agent_run_id or None,
+        "agent": "flow",
+        "action": STEP_RERUN,
+        "status": LedgerStatus.FAILED,
+        "input": step,
+        "output": "\n".join(
+            [f"{step} failed {len(problems)} {checks}, so it runs again:"] + [f"- {p}" for p in problems]
+        ),
+    }
+    if at is None:
+        return LedgerEntry.new(**fields)
+    return LedgerEntry(id=generate_id(), timestamp=at if at.tzinfo else at.replace(tzinfo=UTC), **fields)
 
 
 def _started(run: FlowRun, at: datetime | None = None) -> LedgerEntry:

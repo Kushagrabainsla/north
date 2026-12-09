@@ -19,10 +19,10 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { post } from "../api";
 import { useResource } from "../hooks";
 import { InferenceCategories, Panel, PromptTelemetry, timeAgo } from "../components";
-import { Button, DetailPage, Empty, EntityTable, ListPage, ListRow, Loading, Notice, ResourceView, Stat, StatGrid, Status, Tabs, type Column, type TabItem } from "../kit";
+import { Button, DetailPage, Empty, EntityTable, ListPage, ListRow, Loading, Notice, ResourceView, SectionHeader, Stack, Stat, StatGrid, Status, Tabs, type Column, type TabItem } from "../kit";
 import type { AgentRun, Approval, Artifact, Conversation, LedgerEntry, TaskDetail } from "../types";
 import { RoutingAttempts } from "./routing";
-import { EventList } from "../events";
+import { EventList, TaskTimeline } from "../events";
 import { ArtifactGrid } from "./Artifacts";
 import { turnStatus } from "./Chat";
 
@@ -172,13 +172,14 @@ function TaskActivity({ taskId }: { taskId: string }) {
       <ArtifactGrid files={mine}/>
     </Panel>}
 
-    {/* The whole reason the pages were merged: this is the Activity stream,
-        already scoped to the run you are looking at. */}
-    <Panel title="Timeline" label={`${entries.length} events`}>
+    {/* The whole reason the pages were merged: this is the Activity stream, already scoped to the
+        task, with each agent run in its own panel and each model call titled by what it did. */}
+    <Stack gap="md">
+      <SectionHeader title="Timeline"/>
       {entries.length
-        ? <EventList entries={entries}/>
+        ? <TaskTimeline entries={entries} runs={runs}/>
         : <Empty>Nothing was recorded for this task.</Empty>}
-    </Panel>
+    </Stack>
 
     {/* Shown, not hidden behind a button. Which models a task tried is part of
         what it did, and the page exists to answer that in one place - putting it

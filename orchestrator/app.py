@@ -873,9 +873,9 @@ def _card_waits(store: ApprovalStore, card_id: str) -> bool:
     return card is not None and card.status == "pending"
 
 
-async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore) -> None:
+async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore, agent_runs: AgentRunStore | None) -> None:
     """Write the task rows that flow runs on record lack, and say how many."""
-    if written := await record.fill_missing(store):
+    if written := await record.fill_missing(store, agent_runs):
         logger.info("Wrote %d missing task row(s) for flow runs on record", written)
 
 
@@ -1061,6 +1061,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         stop_job=deps.job_processor.cancel,
         judge_router=deps.cost_tracker,
         agent_runs=deps.agent_run_store,
+        on_rerun=flow_tasks.step_rerun,
     )
     tool_registry.register(
         CreateFlowTool(
@@ -1118,7 +1119,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _step("closing agent runs the last stop cut off")
     await _close_runs_cut_off(deps.agent_run_store, before=started_at)
     # Runs on record from before their rows were written, or whose write was lost, get them now.
-    spawn(_fill_flow_tasks(flow_tasks, flow_store), name="flow_task_fill")
+    spawn(_fill_flow_tasks(flow_tasks, flow_store, deps.agent_run_store), name="flow_task_fill")
 
     if settings.autonomous_background_tasks_active:
         if getattr(deps, "coding_recorder", None) is not None:

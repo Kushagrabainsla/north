@@ -40,6 +40,24 @@ export interface LedgerEntry {
   status?: string;
   duration_ms?: number;
   error_type?: string;
+  /** A model call of the agent's own turn, on a task's page: the tools it called, or its answer. */
+  decided?: CallDecision;
+}
+
+/** One tool a model call asked for: what it acted on, its input, and the start of its result. */
+export interface CallStep {
+  tool: string;
+  /** What the call did in words: the model's purpose, or fixed wording for its tool. */
+  title: string;
+  target: string;
+  input: string;
+  ok?: boolean;
+  result?: string;
+}
+
+export interface CallDecision {
+  steps?: CallStep[];
+  answer?: string;
 }
 
 export interface AgentRun {

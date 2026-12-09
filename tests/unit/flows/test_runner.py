@@ -1524,6 +1524,40 @@ async def test_a_step_that_fails_its_checks_is_told_what_failed_and_fixes_it(tmp
     assert f"- the file at {tmp_path / '2026-10-17.md'} was not saved, or is empty" in agent.payloads[1].prompt
 
 
+async def test_a_step_that_runs_again_says_why_so_the_task_page_can_show_it(tmp_path):
+    """The second run of a step looked like the same work done twice: nothing said its checks had failed."""
+    told: list[tuple[str, str, list[str]]] = []
+
+    async def on_rerun(run, step, problems, agent_run_id):
+        told.append((run.flow_name, step, problems))
+
+    runner = FlowRunner(
+        _flow(tmp_path, _ONE_STEP),
+        FakeAgents(SavingAgent(tmp_path / "2026-10-17.md", saves_on=2)),
+        _checked_skill(_skills(tmp_path)),
+        FlowRunStore(tmp_path / "r.db"),
+        on_rerun=on_rerun,
+    )
+
+    assert (await runner.run("demo")).status == "completed"
+    assert told == [("demo", "brief", [f"the file at {tmp_path / '2026-10-17.md'} was not saved, or is empty"])]
+
+
+async def test_a_record_that_fails_does_not_stop_the_step(tmp_path):
+    async def on_rerun(run, step, problems, agent_run_id):
+        raise RuntimeError("ledger is gone")
+
+    runner = FlowRunner(
+        _flow(tmp_path, _ONE_STEP),
+        FakeAgents(SavingAgent(tmp_path / "2026-10-17.md", saves_on=2)),
+        _checked_skill(_skills(tmp_path)),
+        FlowRunStore(tmp_path / "r.db"),
+        on_rerun=on_rerun,
+    )
+
+    assert (await runner.run("demo")).status == "completed"
+
+
 async def test_a_step_that_fails_its_checks_twice_stops_with_the_reason(tmp_path):
     agent = SavingAgent(tmp_path / "2026-10-17.md", saves_on=None)
     runner = FlowRunner(

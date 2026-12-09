@@ -17,13 +17,14 @@ This package is the north dashboard. It has two halves: FastAPI routes in `web/*
 | `conversations.py` | `ConversationStore`, `Conversation`, `Turn` | Durable sessions and their turns, in SQLite, shared by every interface. |
 | `browser_keys.py` | `remember_browser`, `known_browser`, `BROWSER_KEY_COOKIE` | Remembers the browsers that signed in, as hashed keys. |
 | `artifacts.py` | `artifact_media_type` and other pure functions | The path rules for which files the Files page may show. |
+| `model_calls.py` | `decisions`, `action_target`, `fixed_wording` | What each of the agent's model calls decided, for a task's timeline: the tools it called (title, input, start of result) or its answer, joined from the agent run's events. A call's title is the `purpose` the model gave, or fixed wording for its tool. |
 
 ## Main parts: the front end
 
 | Path | What it does |
 |---|---|
 | `src/main.tsx`, `src/App.tsx` | Start a browser session (`bootstrapSession`), set the display time zone, and define the routes (`HashRouter`). |
-| `src/kit.tsx`, `src/kit.css` | The UI kit: `Button`, `ActionBar`, `Tabs`, `Toolbar`, `EntityTable`, `ListRow`, `CardGrid`, `EntityCard`, `EntityForm`, `Field`, `Notice`, `Status`, `Badge`, `ResourceView`, `confirmDelete` and more. |
+| `src/kit.tsx`, `src/kit.css` | The UI kit: `Button`, `ActionBar`, `Tabs`, `Toolbar`, `EntityTable`, `ListRow`, `CardGrid`, `EntityCard`, `EntityForm`, `Field`, `Notice`, `Status`, `Badge`, `StepRow` (a timeline's step), `CodeBlock`, `ResourceView`, `confirmDelete` and more. |
 | `src/components.tsx` | The app shell (`Layout`, the sidebar), time formatting (`formatDateTime`, `timeAgo`), `Markdown`, `Modal`, and shared panels. It re-exports some kit parts. |
 | `src/views.tsx` | Draws a view that north made (A2UI v0.9 messages) with kit parts. |
 | `src/api.ts`, `src/hooks.ts` | `fetch` helpers with the CSRF header, and `useResource` for polled data. |

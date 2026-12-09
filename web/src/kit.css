@@ -83,7 +83,7 @@
 .kit-eyebrow { color: var(--faint); font: 500 11px var(--mono); }
 
 /* ── Status and badges ── */
-.kit-status, .kit-badge { display: inline-flex; align-items: center; gap: 6px; font: 500 11px var(--mono); white-space: nowrap; }
+.kit-status, .kit-badge { display: inline-flex; align-items: center; gap: 6px; font: 500 11px var(--mono); white-space: nowrap; text-transform: none; letter-spacing: normal; }
 .kit-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .kit-tone-neutral { color: var(--faint); }
 .kit-tone-good { color: var(--muted); }
@@ -120,6 +120,23 @@
 .kit-key-values > div { display: contents; }
 .kit-key-values dt { color: var(--faint); font: 600 9px/1.9 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
 .kit-key-values dd { margin: 0; color: var(--text); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+/* A timeline's steps: time, what it did, a detail line, figures at the right. */
+.kit-step { border-bottom: 1px solid var(--line); }
+.kit-step:last-child { border-bottom: 0; }
+.kit-step-line { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 12px; align-items: start; width: 100%; padding: 10px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+button.kit-step-line { cursor: pointer; }
+button.kit-step-line:hover b { color: var(--accent); }
+.kit-step-time { padding-top: 2px; color: var(--faint); font: 10px var(--mono); white-space: nowrap; }
+.kit-step-main { min-width: 0; }
+.kit-step-main b { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.kit-step-main small { display: block; margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.kit-step-aside { padding-top: 2px; color: var(--faint); font-size: 10px; white-space: nowrap; }
+.kit-step-body { padding: 0 0 12px 88px; }
+.kit-step-quiet { border-bottom: 0; }
+.kit-step-quiet .kit-step-line { padding: 5px 0; }
+.kit-step-quiet .kit-step-main b { color: var(--muted); font-size: 11px; font-weight: 400; }
+/* Text a program wrote, as it wrote it: a tool's input, a result. */
+.kit-code { max-height: clamp(160px, 30vh, 420px); margin: 0; overflow: auto; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--muted); font: 10px/1.6 var(--mono); white-space: pre-wrap; word-break: break-word; }
 
 /* ── Figures ── */
 .kit-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 1px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--line-strong); }
