@@ -112,6 +112,18 @@ def test_browser_and_self_extension_guidance_reaches_north():
         assert _REGISTRY.get(name).available_to("general"), name
 
 
+def test_authoring_guides_say_how_a_batch_gets_approval():
+    """`request_approval` needs every exact call, so a skill that sent a batch with it could not ask.
+
+    The outreach skill said "get approval for the batch with request_approval": the tool refused the
+    card, and the run on 2026-12-08 sent nothing. A batch is approved with one ask_user call.
+    """
+    for name in ("authoring-a-north-skill", "authoring-a-north-flow"):
+        body = _REGISTRY.get(name).body
+        assert "batch" in body and "`ask_user`" in body, name
+        assert "`request_approval` is only for" in body, name
+
+
 def test_browser_skill_has_an_enforced_flow_contract():
     skill = _REGISTRY.get("browser-research-and-extraction")
 

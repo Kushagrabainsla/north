@@ -1243,7 +1243,9 @@ class AgenticLLMAgent(LLMAgent):
         if not isinstance(calls, list) or not calls or not all(isinstance(call, dict) for call in calls):
             return _failed_json(
                 "Name in `calls` each tool call this approval is for, as you will make it. A single call needs no "
-                "request_approval: make it, and north asks if your mode requires it. For a question, use ask_user."
+                "request_approval: make it, and north asks if your mode requires it. For a question, or for a "
+                "batch or a choice whose calls you cannot name yet, call ask_user once with the whole batch in "
+                "the question."
             )
         named = []
         for call in calls:

@@ -176,5 +176,7 @@ async def test_an_approval_must_name_its_calls_and_only_calls_that_can_run() -> 
     unfit = await _call(agent, "request_approval", {"calls": [{"tool": "delete", "params": {"path": "x"}}]})
 
     assert "Name in `calls`" in unnamed["error"] and "not one of your tools" in unknown["error"]
+    # A batch without exact calls is sent to ask_user, not to a card that leaves the work behind.
+    assert "call ask_user once with the whole batch" in unnamed["error"]
     assert unfit["approved"] is False and "missing 'target'" in unfit["why"]
     assert store.all() == []  # nothing was asked

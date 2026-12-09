@@ -29,7 +29,7 @@ domains: [general, engineering]
 ## Only for a skill that a flow will run: `execution`
 A flow step runs a skill through its execution contract, on north, and every field is required:
 - `tools`: the exact tools it may use, and no more.
-- `approval`: `never` (it changes nothing), `on_mutation` (ask before each change), or `before_step` (ask once before the step runs). In `instructions`, write "get approval for X", never "ask the user": the user's approval mode decides who answers, and its answer is the user's.
+- `approval`: `never` (it changes nothing), `on_mutation` (ask before each change), or `before_step` (ask once before the step runs). In `instructions`, write "get approval for X", never "ask the user": the user's approval mode decides who answers, and its answer is the user's. For a batch or a choice, say how: "get approval for the batch with one `ask_user` call that shows the whole batch, with the options Send all, Send only some, Send none". `request_approval` is only for calls the model can name exactly before it makes them, and a batch of site actions is not.
 - `inputs` and `outputs`: JSON object schemas with `type`, `properties` and `required`; the final answer must match `outputs`.
 - `success_criteria`: checkable statements, not hopes, that the step's output can show: "`sent` is the number of requests sent, and each one is in the log", not "outreach went well". A judge reads them against the output after each run, and a run that does not meet them needs the user's attention.
 
