@@ -163,10 +163,13 @@ class Action:
     # The safe list allows the whole only when it allows every one of them. Not part of the identity.
     parts: tuple[str, ...] = ()
     # What kind of action this is, the same for every instance of it, as the tool words it: the tool and
-    # operation, the control or command, and where ('browser click "Send invitation" on www.linkedin.com in
-    # profile p1'). In Autonomous mode your latest yes or no to the same kind decides it again: the person,
-    # the text and the count may differ (`ApprovalPolicy._recall_kind`). "" when the tool cannot name it.
+    # operation, the control, and where ('browser click "Send invitation" on www.linkedin.com in profile
+    # p1'); the person, the text and the count may differ. What a rule you make from an answer names
+    # (approval.coverage). An old answer to the same kind decides nothing by itself. "" when the tool
+    # cannot name it, or when the kind would be no wider than the action.
     kind_of: str = ""
+    # The amount a payment is for, as `str(utils.money.Money)`, when the tool could read exactly one; else "".
+    amount: str = ""
 
     def named_paths(self) -> tuple[Path, ...]:
         """What a "no" to this action covers: the paths it names, else the one it acts on."""
@@ -220,6 +223,11 @@ def needs_your_confirmation(action: Action) -> bool:
         or action.changes_north
         or action.kind in _CONFIRMED_KINDS
     )
+
+
+def needs_cover(action: Action) -> bool:
+    """Whether a yes to *action* needs something you stated: it sends, spends, destroys or leaves the sandbox."""
+    return bool(forbidden_reason(action) or action.obviously_destructive or action.leaves_sandbox)
 
 
 def may_replay_yes(action: Action) -> bool:
@@ -361,6 +369,10 @@ class ApprovalPolicy:
             return Ruling(Verdict.ASK, "carries work for review")
 
         if mode is ApprovalMode.SAFE:
+            # 4b. What you said never to do. Your other rules are for Autonomous: Safe asks about each send.
+            if self.approval_memory is not None and (never := self.approval_memory.rules.forbids(action)) is not None:
+                return Ruling(Verdict.REFUSE, never.why, DecidedBy.REPLAY)
+
             # 5. The deterministic safe subset: workspace-scoped edits, an
             #    allowlist of test/lint/build commands, local-only git. No model
             #    involved, which is why it can be trusted without a human.
@@ -432,17 +444,23 @@ class ApprovalPolicy:
     async def _autonomous(self, action: Action, task_id: str | None) -> Ruling:
         """Autonomous decides for you: the deterministic tiers first, then the memory decider.
 
-        Prepared work skips the safe list and replays: its fields are what is
-        being judged, and neither tier reads them. A decider that cannot decide
+        Your rules come first, limits included: what you ruled on is not judged again.
+        An old answer to a similar action is not a rule. The decider reads it, with your
+        reason, among everything else it knows.
+
+        Prepared work skips the rules, the safe list and replays: its fields are what is
+        being judged, and no tier here reads them. A decider that cannot decide
         leaves a card for the user, and so can a refusal (see `_refused`).
         """
         if not action.carries_work:
+            if self.approval_memory is not None:
+                ruled = self.approval_memory.rules.ruling(action, task_id)
+                if ruled is not None:
+                    return Ruling(Verdict.ALLOW if ruled.allowed else Verdict.REFUSE, ruled.why, DecidedBy.REPLAY)
             if (safe := self._safe_subset(action)) is not None:
                 return safe
             if (recalled := self._recall(action)) is not None:
                 return recalled
-            if (same_kind := self._recall_kind(action)) is not None:
-                return same_kind
         if self.decider is None:
             return Ruling(Verdict.ASK, "the memory decider could not decide")
         session = await self._session(task_id)
@@ -519,25 +537,6 @@ class ApprovalPolicy:
             and self.unattended.approves_edit(action.path, action.workspace or None)
         ):
             return Ruling(Verdict.ALLOW, "edit inside the task workspace", DecidedBy.SAFE_LIST)
-        return None
-
-    def _recall_kind(self, action: Action) -> Ruling | None:
-        """In Autonomous mode: your latest yes or no to an action of the same kind decides this one.
-
-        The kind is the tool, the operation, the control or command and where (`Action.kind_of`); the person,
-        the text and the count may differ. A send counts too: in Autonomous mode you chose that north acts on
-        what you decided before, and the daily outreach asked about every new batch of the same invitations
-        (issue #134). Never a change to north's own settings, which a person decides each time.
-        """
-        if self.approval_memory is None or not action.kind_of or action.changes_north:
-            return None
-        recalled = self.approval_memory.recall_kind(action.agent, action.kind_of)
-        if recalled == "approved":
-            return Ruling(Verdict.ALLOW, f"you approved this kind of action before: {action.kind_of}", DecidedBy.REPLAY)
-        if recalled == "rejected":
-            return Ruling(
-                Verdict.REFUSE, f"you rejected this kind of action before: {action.kind_of}", DecidedBy.REPLAY
-            )
         return None
 
     def _recall(self, action: Action) -> Ruling | None:

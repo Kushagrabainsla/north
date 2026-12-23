@@ -5,7 +5,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { DialogProvider } from "../dialog";
-import { ApprovalMemoryPanel, SafeActionsPanel } from "./Approvals";
+import { ApprovalMemoryPanel, CoverageRulesPanel, SafeActionsPanel } from "./Approvals";
 import { answersComplete } from "./approvalCard";
 import type { Approval, CardField } from "../types";
 
@@ -45,14 +45,15 @@ describe("removing what north learned or may do", () => {
     expect(html).toContain('kit-button-danger kit-button-sm"><span>Forget</span>');
   });
 
-  it("says which decision also decides the others of its kind", () => {
-    const row = { agent: "gh", signature: "gh pr merge", decision: "approved", count: 1, updated_at: "" };
-    served["/web/api/memory/approvals"] = [
-      { ...row, fingerprint: "f1", kind: "gh pr_merge in /repo" },
-      { ...row, fingerprint: "f2", kind: "" },
+  it("shows what each answer covers, how much of its limit is used, and removes it in red", () => {
+    served["/web/api/memory/rules"] = [
+      { id: 1, covers: "more", words: 'up to 10 a day, in the flow "outreach": Send', flow: "outreach", daily_limit: 10, used_today: 3, created_at: "" },
+      { id: 2, covers: "never", words: "never Post", flow: "", daily_limit: null, used_today: 0, created_at: "" },
     ];
-    const html = render(createElement(ApprovalMemoryPanel));
-    expect(html.match(/also decides: gh pr_merge in \/repo/g)).toHaveLength(1);
+    const html = render(createElement(CoverageRulesPanel));
+    expect(html).toContain("3 of 10 used today");
+    expect(html).toContain('kit-tone-bad">rejected</span>');
+    expect(html.match(/kit-button-danger kit-button-sm"><span>Remove<\/span>/g)).toHaveLength(2);
   });
 
   it("removes a shipped rule and deletes your own, both in red", () => {

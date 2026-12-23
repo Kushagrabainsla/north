@@ -16,6 +16,7 @@ This package is **Protected** in `docs/MODULES.md`. Do not change it without exp
 | `store.py` | `ApprovalStore` | The card registry, in SQLite. `resolve()`, `overrule()`, `wait_for_decision()`, `pending()`. At startup, a blocking card that is still pending becomes `TASK_ENDED`. |
 | `models.py` | `Card`, `CardField`, `CardType`, `ApprovalDecision`, `DecidedBy`, `MemoryRef`, `action_fingerprint` | Card data and enums. `DecidedBy` names who decided each card. |
 | `approval_memory.py`, `decisions.py` | `ApprovalMemory`, `ensure_decisions_table` | Your approve, reject and answer decisions, one row each in the `decisions` table. `recall()` replays only your own decisions for the exact action. |
+| `coverage.py` | `CoverageRules`, `question`, `answer` | What your yes or no covers beyond the one action: north asks once for each kind, and your answer is a rule with a daily limit, an amount for a payment, and the flow it holds in. Code checks it before any model. |
 | `standing_rules.py` | `offer`, `digest`, `offer_morning_digest` | Makes your answer to one card a rule for one kind of action, in all of north. |
 | `unattended.py` | `UnattendedPolicy`, `forbidden_reason` | The safe-action subset (test, lint and build commands, device toggles, messages to you, edits in the workspace, and browser field fills, which ship turned off). The two hard rules are in code here: a send to another person and a spend are never auto-approved. What is a send or a spend is what the tool stated on the action. |
 | `unattended_rules.py` | `UnattendedRuleStore`, `UnattendedRule` | The safe-action list as rows you edit on the web UI. Shipped rules are seeded as rows. |
@@ -54,7 +55,7 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 
 - `approvals.db`: the cards (`approval_cards`).
 - `notices.db`: the notices.
-- `approval_memory.db`: your decisions (`decisions`), the safe-action list (`unattended_rules`), completed sends and spends (`completed_effects`) and refused paths (`rejected_paths`).
+- `approval_memory.db`: your decisions (`decisions`), what your answers cover (`coverage_rules`, `coverage_use`), the safe-action list (`unattended_rules`), completed sends and spends (`completed_effects`) and refused paths (`rejected_paths`).
 
 ## Rules
 
@@ -65,6 +66,6 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 - Every ruling names its rule, and every decided card names who decided it (`DecidedBy`).
 - A card never expires. Park the waiting task instead (CODING_STYLE §13.5).
 - Keep the two hard rules in `unattended.py`, not in the rule table. A row can be turned off; code cannot.
-- A yes never replays for a send, a spend or a change to north (`may_replay_yes`).
+- A yes never replays for a send, a spend or a change to north (`may_replay_yes`). More of the same kind runs only under a rule the user made (`coverage.py`).
 - A tool with no approval layer gets `Approvals.unbound()`. It refuses every action that would ask, so a missing gate is never an open gate.
 - Text from an agent, a repository or a tool is untrusted. It never authorizes an action in autonomous mode.

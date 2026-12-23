@@ -363,8 +363,6 @@ export interface ApprovalDecision {
   decision: string;
   count: number;
   updated_at: string;
-  /** Set on the row that also decides every other action of its kind in autonomous mode. */
-  kind?: string;
 }
 
 // What north replays instead of asking, once autonomy is turned up. Shown so it
@@ -383,9 +381,7 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
       noun: "decision",
       name: row.signature,
       verb: "Forget",
-      consequence: row.kind
-        ? `It stops deciding this action, and every other one like it: ${row.kind}.`
-        : "It stops deciding this action the next time it comes up.",
+      consequence: "North will ask you again the next time this action comes up.",
     });
     if (!ok) return;
     setBusy(row.fingerprint);
@@ -407,8 +403,9 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
       {error && <Notice tone="error" onDismiss={() => setError("")}>{error}</Notice>}
       <Note>
         Every time you approve or reject an action, north records it against a
-        fingerprint of that action and replays your decision when a matching one
-        comes up. Safe and autonomous modes replay these before anything else.
+        fingerprint of that action and replays your decision when that exact action
+        comes up again, in safe and autonomous modes. What an answer covers beyond
+        it is a rule, listed above.
       </Note>
       <ResourceView
         resource={resource}
@@ -425,7 +422,6 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
                   row.agent,
                   row.count > 1 && `${row.count}×`,
                   timeAgo(row.updated_at),
-                  row.kind && `in autonomous mode, also decides: ${row.kind}`,
                 ]}
                 status={<Status value={row.decision} />}
                 actions={
@@ -442,6 +438,74 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
               />
           ))
         }
+      </ResourceView>
+    </Panel>
+  );
+}
+
+export interface CoverageRule {
+  id: number;
+  covers: "more" | "once" | "never";
+  words: string;
+  flow: string;
+  daily_limit: number | null;
+  used_today: number;
+  created_at: string;
+}
+const COVERS_STATUS = { more: "approved", once: "asks each time", never: "rejected" } as const;
+
+/** What you said your yes or no covers. Code checks these before any model is asked. */
+export function CoverageRulesPanel() {
+  const dialog = useDialog();
+  const resource = useResource<CoverageRule[]>("/web/api/memory/rules", 10000);
+  const [busy, setBusy] = useState(0);
+  const [error, setError] = useState("");
+  const remove = async (rule: CoverageRule) => {
+    const ok = await confirmDelete(dialog, {
+      noun: "rule",
+      name: rule.words,
+      verb: "Remove",
+      consequence: "North asks you about this kind of action again, and what your answer covers.",
+    });
+    if (!ok) return;
+    setBusy(rule.id);
+    setError("");
+    try {
+      await del(`/web/api/memory/rules/${rule.id}`);
+      await resource.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(0);
+    }
+  };
+  return (
+    <Panel title="What your answers cover" label={`${(resource.data || []).length} rules`}>
+      {error && <Notice tone="error" onDismiss={() => setError("")}>{error}</Notice>}
+      <Note>
+        After you answer a card that sends, spends or leaves the sandbox, north asks once what
+        your answer covers. A yes applies in autonomous mode, up to its limit. A never
+        applies in safe mode too.
+      </Note>
+      <ResourceView resource={resource} isEmpty={(data) => !data.length} empty="No rules yet. Each answer covers only the action you gave it to.">
+        {(data) => data.map((rule) => (
+          <ListRow
+            key={rule.id}
+            title={rule.words}
+            meta={[
+              rule.covers === "more" && (rule.daily_limit === null
+                ? `used ${rule.used_today}× today`
+                : `${rule.used_today} of ${rule.daily_limit} used today`),
+              timeAgo(rule.created_at),
+            ]}
+            status={<Status value={COVERS_STATUS[rule.covers]} />}
+            actions={
+              <Button variant="danger" size="sm" busy={busy === rule.id} busyLabel="Removing…" onClick={() => void remove(rule)}>
+                Remove
+              </Button>
+            }
+          />
+        ))}
       </ResourceView>
     </Panel>
   );

@@ -5,7 +5,7 @@ import { ActionBar, Badge, Button, confirmDelete, EntityForm, Field, ListRow, Lo
 import { UI_PREFERENCE_KEYS, usePersistentState, useResource } from "../hooks";
 import { useDialog } from "../dialog";
 import { Link, useSearchParams } from "react-router-dom";
-import { ApprovalMemoryPanel, SafeActionsPanel } from "./Approvals";
+import { ApprovalMemoryPanel, CoverageRulesPanel, SafeActionsPanel } from "./Approvals";
 
 // Your profile (user.md) is not listed: North rebuilds it from your facts, so
 // facts are edited on their own tab.
@@ -349,7 +349,7 @@ export function Memory() {
       )}
 
       {tab === "episodes" && <EpisodesPanel />}
-      {tab === "decisions" && <ApprovalMemoryPanel find={find} />}
+      {tab === "decisions" && <><CoverageRulesPanel /><ApprovalMemoryPanel find={find} /></>}
       {tab === "rules" && <SafeActionsPanel />}
       {onDocuments && (
         <Note>

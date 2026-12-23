@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from tools.universal.browser_deep import DEEP_JS
+from utils.money import read_amount, without_amounts
 
 if TYPE_CHECKING:
     from approval.approvals import Request
@@ -254,8 +255,12 @@ def _request(action: str, params: dict[str, Any], page: _Page, element: _Element
             details=message,
             # The same control's words on the same site is the same kind; a uid alone names no kind.
             kind_of=(
-                f"browser {headline} on {urlparse(page.url).netloc}" if element and element.text and page.url else ""
+                f"browser {without_amounts(headline)} on {urlparse(page.url).netloc}"
+                if element and element.text and page.url
+                else ""
             ),
+            # Only what the button itself says it charges: another figure on the page may be anything.
+            amount=str(read_amount(element.text) or "") if spends and element else "",
         ),
         title=f"Browser - {headline}",
         message=message,

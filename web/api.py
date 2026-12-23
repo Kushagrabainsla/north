@@ -901,6 +901,21 @@ async def forget_memory_approval(fingerprint: str) -> None:
         raise HTTPException(status_code=404, detail="No learned decision with that fingerprint")
 
 
+@router.get("/memory/rules")
+async def memory_rules() -> list[dict[str, Any]]:
+    """The rules your answers made: what north may do without asking, up to which limit, and what it never does."""
+    memory = current_services().approval_memory
+    return [] if memory is None else await asyncio.to_thread(memory.rules.all)
+
+
+@router.delete("/memory/rules/{rule_id}", status_code=204)
+async def remove_memory_rule(rule_id: int) -> None:
+    """Withdraw one rule, so north asks about that kind of action again."""
+    memory = current_services().require("approval_memory")
+    if not await asyncio.to_thread(memory.rules.remove, rule_id):
+        raise HTTPException(status_code=404, detail="No rule with that id")
+
+
 class UnattendedRuleCreate(BaseModel):
     kind: str = Field(max_length=40)
     pattern: str = Field(min_length=1, max_length=200)

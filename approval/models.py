@@ -105,6 +105,8 @@ class MemoryRef(BaseModel):
     text: str = ""
     # Where it lives, when it has an address: a past decision's fingerprint.
     ref: str = ""
+    # What a past decision was (`ApprovalDecision`), for the rule on what may cover an action. Not stored or shown.
+    decision: str = Field(default="", exclude=True)
 
 
 class PriorDecision(BaseModel):
@@ -201,8 +203,14 @@ class Card(BaseModel):
     action_label: str = ""
     # What a standing rule made from this card's answer would name (`Action.rule_scope`); "" when none can.
     rule_scope: str = ""
-    # What kind of action this card is about (`Action.kind_of`): your answer decides the same kind again.
+    # What kind of action this card is about (`Action.kind_of`), when a rule can be made from your answer: an
+    # action that sends, spends or leaves the sandbox. The next two say which, and the amount when it was read.
     kind_of: str = ""
+    reaches_third_party: bool = False
+    spends_money: bool = False
+    amount: str = ""
+    # The card this one asks about: "What should this cover?" is about the card you just answered.
+    about: str = ""
     # Which of `options` mean no. Declared when the card is made: read from the
     # words, "Discard" and "Don't send" were recorded as approvals.
     rejecting: list[str] = Field(default_factory=list)
@@ -250,6 +258,10 @@ class Card(BaseModel):
         rejecting: Sequence[str] | None = None,
         rule_scope: str = "",
         kind_of: str = "",
+        reaches_third_party: bool = False,
+        spends_money: bool = False,
+        amount: str = "",
+        about: str = "",
     ) -> Card:
         """Build a card with a fresh id and the defaults every caller wants.
 
@@ -277,6 +289,10 @@ class Card(BaseModel):
             action_key=action_key,
             rule_scope=rule_scope,
             kind_of=kind_of,
+            reaches_third_party=reaches_third_party,
+            spends_money=spends_money,
+            amount=amount,
+            about=about,
         )
 
     @property

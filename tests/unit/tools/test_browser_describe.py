@@ -252,3 +252,17 @@ async def test_an_upload_names_the_file_and_counts_as_sending_it() -> None:
     assert request.action.reaches_third_party
     assert "Upload a file to" in request.title
     assert "/Users/me/Resume.pdf" in request.message
+
+
+@pytest.mark.parametrize(
+    ("words", "amount", "kind"),
+    [("Pay $20.00", "$ 20.00", 'Click "Pay <amount>"'), ("Pay now", "", 'Click "Pay now"')],
+)
+async def test_a_payment_states_the_amount_its_button_names(words: str, amount: str, kind: str) -> None:
+    """A rule compares it with your limit. The page may show other figures; only the button's counts."""
+    page = _Page("https://shop.test/checkout", target={"role": "button", "text": words, "inForm": True})
+
+    request = await _describe({"action": "click", "selector": "button"}, page)
+
+    assert request.action.spends_money and request.action.amount == amount
+    assert request.action.kind_of == f"browser {kind} on shop.test"

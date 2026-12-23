@@ -31,7 +31,8 @@ An action that leaves the sandbox (a push, a host it was not given), sends
 something to a person, spends money or destroys is the same: it is approved only
 when the reply cites something you stated - a message in this session, a fact, a
 past decision, your rules or your profile. Citing nothing is a guess, so the card
-waits.
+waits. Your yes to another payment, or to another action of a kind you can make a rule
+for, is read and is not cover: it covered that one (`approval/coverage.py`).
 
 Every ruling is made without thinking first. Thinking made a ruling 2.6x slower and
 changed no decision on 21 plain actions. On a daily batch of the same kind you had
@@ -46,6 +47,7 @@ request (issue #82, item 1).
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -53,7 +55,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from approval.models import ApprovalDecision, Card, DecidedBy, MemoryKind, MemoryRef
-from approval.policy import Action, Answer
+from approval.policy import Action, Answer, needs_cover
 from approval.session import NO_SESSION, Session
 from inference.exceptions import missing_resource
 from inference.models import CompletionRequest
@@ -110,6 +112,11 @@ _NEEDS_COVER_RULE = (
     'action, and cite it in "used". If nothing covers it, do not guess: reply with the decision "abstain" and '
     "one line saying what is missing, and the user will be asked."
 )
+# Your yes covered the action you gave it to (approval.coverage). A yes to a payment of 20 let 5000 through.
+_ONE_YES_RULE = (
+    ' An item that says "you approved" covered only that one action: it shows what the user likes, and never '
+    "covers this request."
+)
 _DECIDE_RULE = (
     "This request sends nothing, spends nothing, destroys nothing and stays in the sandbox. Decide it: approve "
     "or reject. You cannot leave it to the user: when nothing above bears on it, decide as a careful person "
@@ -141,14 +148,11 @@ class _Subject:
     options: tuple[str, ...]
     task_id: str = ""
     leaves_sandbox: bool = False
-    # Sends to a person, spends money or destroys: a yes needs something you stated, as one out of the sandbox does.
-    cannot_undo: bool = False
+    # A yes to this must cite something you stated: it cannot be undone, or it leaves the sandbox.
+    needs_cover: bool = False
+    # An earlier yes to another action does not count as that: it is a payment, or one you can make a rule for.
+    past_yes_is_no_cover: bool = False
     session: Session = NO_SESSION
-
-    @property
-    def needs_cover(self) -> bool:
-        """A yes to this must cite something you stated: it cannot be undone, or it leaves the sandbox."""
-        return self.leaves_sandbox or self.cannot_undo
 
 
 class MemoryDecider:
@@ -172,8 +176,8 @@ class MemoryDecider:
             facts=_action_facts(action),
             content=_action_content(action),
             options=("approve", "reject"),
-            leaves_sandbox=action.leaves_sandbox,
-            cannot_undo=action.reaches_third_party or action.spends_money or action.obviously_destructive,
+            needs_cover=needs_cover(action),
+            past_yes_is_no_cover=needs_cover(action) and bool(action.spends_money or action.kind_of),
             session=session,
         )
         return await self._decide(subject)
@@ -298,7 +302,10 @@ class MemoryDecider:
         refs: dict[str, MemoryRef] = {}
         for row in rows:
             text = _decision_text(row)
-            refs.setdefault(text, MemoryRef(kind=MemoryKind.PAST_DECISION, text=text, ref=str(row["fingerprint"])))
+            ref = MemoryRef(
+                kind=MemoryKind.PAST_DECISION, text=text, ref=str(row["fingerprint"]), decision=str(row["decision"])
+            )
+            refs.setdefault(text, ref)
         return list(refs.values())
 
 
@@ -307,7 +314,16 @@ def _decision_text(row: dict[str, object]) -> str:
     text = _clip(str(row["text"]))
     if row["decision"] == ApprovalDecision.ANSWERED:
         return f"you were asked {text!r} and you answered {str(row['chosen_option'])!r}{_when_and_where(row)}"
-    return f"you {row['decision']} {text!r} ({row['count']}x){_when_and_where(row)}"
+    return f"you {row['decision']} {text!r} ({row['count']}x){_when_and_where(row)}{_why(row)}"
+
+
+def _why(row: dict[str, object]) -> str:
+    """Why you decided it, and what you changed first: a bare "no" does not say what was wrong."""
+    reason = str(row.get("reason") or "").strip()
+    with contextlib.suppress(ValueError):
+        if edited := json.loads(str(row.get("edited_fields") or "[]")):
+            return f", after you changed {', '.join(edited)}" + (f", because {reason!r}" if reason else "")
+    return f", because {reason!r}" if reason else ""
 
 
 def _when_and_where(row: dict[str, object]) -> str:
@@ -413,7 +429,9 @@ def _cover_rule(subject: _Subject) -> str:
     """The rule for leaving *subject* to the user: only an action that must cite the user may be left."""
     if subject.kind == "question":
         return _ANSWER_RULE
-    return _DECIDE_RULE if _must_decide(subject) else _NEEDS_COVER_RULE
+    if _must_decide(subject):
+        return _DECIDE_RULE
+    return _NEEDS_COVER_RULE + (_ONE_YES_RULE if subject.past_yes_is_no_cover else "")
 
 
 def _decisions(subject: _Subject) -> str:
@@ -435,7 +453,10 @@ def _is_a_guess(answer: Answer, subject: _Subject) -> bool:
     """An approval for an action that sends, spends or leaves the sandbox, with nothing the user stated behind it."""
     if not subject.needs_cover or answer.decision != ApprovalDecision.APPROVED:
         return False
-    return not any(ref.kind in _COVERING_KINDS for ref in answer.memory_used)
+    return not any(
+        ref.kind in _COVERING_KINDS and not (subject.past_yes_is_no_cover and ref.decision == ApprovalDecision.APPROVED)
+        for ref in answer.memory_used
+    )
 
 
 def _cited(raw: Any) -> list[str]:

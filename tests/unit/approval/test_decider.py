@@ -469,3 +469,53 @@ async def test_prepared_work_may_still_be_left_to_you() -> None:
     batch = Action(agent="north", kind=ActionKind.OTHER, summary="Approve this batch", carries_work=True)
 
     assert await decider.rule(batch) is None
+
+
+def _pr_merge(number: int) -> Action:
+    kind = "gh pr_merge in /repo"
+    return Action(
+        agent="gh",
+        kind=ActionKind.GITHUB,
+        summary=f"merge {number}",
+        args=str(number),
+        leaves_sandbox=True,
+        kind_of=kind,
+    )
+
+
+@pytest.mark.parametrize(
+    "action",
+    [_pr_merge(2), Action(agent="gh", kind=ActionKind.MCP, summary="buy", spends_money=True)],
+    ids=["a kind you can make a rule for", "a payment"],
+)
+async def test_your_yes_to_another_action_is_read_and_is_no_cover(tmp_path: Path, action: Action) -> None:
+    """It covered the one action you gave it to (issue #174)."""
+    past = ApprovalMemory(tmp_path / "m.db")
+    past.record("gh", _pr_merge(1).describe(), "approved")
+    reply = {"decision": "approve", "reason": "you approved one before", "used": ["D1"]}
+    decider, model = _decider(reply, facts=(), approval_memory=past)
+
+    assert await decider.rule(action) is None
+
+    assert "you approved" in model.requests[0].prompt and "covered only that one action" in model.requests[0].prompt
+
+
+async def test_it_reads_why_you_said_no_and_what_you_changed(tmp_path: Path) -> None:
+    past = ApprovalMemory(tmp_path / "m.db")
+    card = Card.new(type=CardType.APPROVAL, agent="gh", title="Merge", message="merge 1")
+    past.record("gh", "merge 1", "rejected", card=card, reason="tests were red", edited_fields=["title"])
+    decider, model = _decider({"decision": "reject", "reason": "r"}, approval_memory=past)
+
+    await decider.rule(_pr_merge(2))
+
+    assert "after you changed title, because 'tests were red'" in model.requests[0].prompt
+
+
+async def test_a_removed_rule_leaves_no_answer_behind(tmp_path: Path) -> None:
+    """Answers to "make this a rule?" were kept as answers too, and the decider could still cite them."""
+    past = ApprovalMemory(tmp_path / "m.db")
+    offer = Card.new(type=CardType.QUESTION, agent="gh", title="Make this a rule?", message="m", source="standing_rule")
+    past.record("gh", "", ApprovalDecision.ANSWERED, card=offer, chosen_option="Yes, always allow it")
+
+    assert past.answers(5) == []
+    assert await past.matching("rule", "gh", approvals=5, answers=5) == []

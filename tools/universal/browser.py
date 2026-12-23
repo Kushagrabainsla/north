@@ -1606,6 +1606,7 @@ class BrowserTool(Tool):
                                 self._prefix({**resolved, "connect": endpoint}, profile.browser_name),
                                 _run_chrome_agent,
                             )
+                        kind = request.action.kind_of
                         return replace(
                             request,
                             title=f"Browser: {label}",
@@ -1617,6 +1618,8 @@ class BrowserTool(Tool):
                                 args=f"profile={profile.id}:{config_id}; {request.action.args}",
                                 scope=scope,
                                 rule_scope=rule_scope,
+                                # A yes in one profile is not a yes in another: they are different accounts.
+                                kind_of=kind and f"{kind} in profile {label} ({profile.id})",
                             ),
                         )
                 except (ValueError, OSError, RuntimeError, httpx.HTTPError):
