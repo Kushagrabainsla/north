@@ -149,6 +149,29 @@ def _drop_normalized_fingerprints(conn: Any) -> None:
         )
 
 
+# Marks the one-time withdrawal of the kind of each decision that no longer replays.
+_FORGOTTEN_KIND_PURGE_KEY = "forgotten_kinds_dropped"
+
+
+def _drop_forgotten_kinds(conn: Any) -> None:
+    """Take the kind off every decision you forgot before `forget` did it, once.
+
+    Forgetting cleared only the fingerprint. The decision left the Memory page and still
+    decided every action of its kind in Autonomous mode. Nothing says which other rows of
+    a forgotten kind you meant to keep, and those are still on the page for you to forget.
+    """
+    if conn.execute("SELECT 1 FROM approval_memory_meta WHERE key = ?", (_FORGOTTEN_KIND_PURGE_KEY,)).fetchone():
+        return
+    withdrawn = conn.execute("UPDATE decisions SET kind = '' WHERE fingerprint = '' AND kind != ''").rowcount
+    conn.execute("INSERT INTO approval_memory_meta(key, value) VALUES (?, '1')", (_FORGOTTEN_KIND_PURGE_KEY,))
+    if withdrawn:
+        logger.info(
+            "ApprovalMemory: %d decision(s) you had forgotten could still decide others of their kind. "
+            "They no longer do.",
+            withdrawn,
+        )
+
+
 def _has_old_table(conn: Any) -> bool:
     """Whether the pre-#32 replay table is still here, not yet merged into `decisions`."""
     return bool(
@@ -224,6 +247,7 @@ class ApprovalMemory:
             _drop_message_keyed_decisions(conn)
             ensure_decisions_table(conn)
             _drop_normalized_fingerprints(conn)
+            _drop_forgotten_kinds(conn)
             # The one agent was called "general"; it is north. Past decisions are
             # offered to the memory decider by agent, so they follow the name.
             conn.execute("UPDATE decisions SET agent = 'north' WHERE agent = 'general'")
@@ -285,18 +309,28 @@ class ApprovalMemory:
         readable: a rule you cannot see is one you cannot check before trusting
         it. ``signature`` is the normalized action the fingerprint was taken
         from, which is what makes a row mean something to a person; ``count`` is
-        how many times you decided it.
+        how many times you decided it. ``kind`` is set on the one row of each kind that
+        also decides the others of that kind in Autonomous mode (`recall_kind`).
         """
         try:
             with open_db_connection(self._db_path) as conn:
                 rows = conn.execute(
-                    "SELECT d.fingerprint, d.agent, d.signature, d.decision, l.n AS count, d.decided_at AS updated_at "
+                    "SELECT d.fingerprint, d.agent, d.signature, d.decision, l.n AS count, d.decided_at AS updated_at, "
+                    "d.kind AS kind "
                     f"FROM decisions d JOIN ({_LATEST_REPLAYABLE}) l ON d.id = l.id ORDER BY d.id DESC"
                 ).fetchall()
         except Exception:
             logger.warning("ApprovalMemory: failed to read decisions", exc_info=True)
             return []
-        return [dict(row) for row in rows]
+        # Newest first, so the first row of a kind is the one `recall_kind` answers with.
+        decides: set[tuple[str, str]] = set()
+        found = [dict(row) for row in rows]
+        for row in found:
+            of_kind = (str(row["agent"]), str(row["kind"]))
+            if of_kind in decides:
+                row["kind"] = ""
+            decides.add(of_kind)
+        return found
 
     async def matching(self, query: str, agent: str, *, approvals: int, answers: int) -> list[dict[str, object]]:
         """Your decisions that match *query* best, whatever their age: what the memory decider reads.
@@ -410,9 +444,17 @@ class ApprovalMemory:
         consent. The rows stay - they are still what you decided, and flows
         learn from them - but they no longer carry the action's fingerprint, so
         north asks about that action again.
+
+        Its kind goes too, from every decision of that kind: any one of them would
+        decide this action again without asking (`recall_kind`).
         """
         try:
             with open_db_connection(self._db_path) as conn:
+                conn.execute(
+                    "UPDATE decisions SET kind = '' WHERE kind != '' AND (agent, kind) IN "
+                    "(SELECT agent, kind FROM decisions WHERE fingerprint = ?)",
+                    (fingerprint,),
+                )
                 removed = conn.execute(
                     "UPDATE decisions SET fingerprint = '' WHERE fingerprint = ?", (fingerprint,)
                 ).rowcount
@@ -428,13 +470,13 @@ class ApprovalMemory:
 
         For a thing that is gone, such as a deleted flow, whose cards all carry
         its name in their title. Like `forget`, the rows stay. Only these rows
-        lose their fingerprint, so an action you also decided elsewhere still
-        replays that other decision.
+        lose their fingerprint and their kind, so an action you also decided
+        elsewhere still replays that other decision.
         """
         try:
             with open_db_connection(self._db_path) as conn:
                 removed = conn.execute(
-                    "UPDATE decisions SET fingerprint = '' WHERE title = ? AND fingerprint != ''", (title,)
+                    "UPDATE decisions SET fingerprint = '', kind = '' WHERE title = ? AND fingerprint != ''", (title,)
                 ).rowcount
         except Exception:
             logger.warning("ApprovalMemory: failed to forget cards titled %r", title, exc_info=True)

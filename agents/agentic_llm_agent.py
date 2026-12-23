@@ -49,7 +49,7 @@ from inference.cache_stats import CacheWasteTracker
 from inference.exceptions import A_MODEL, AllModelsRateLimitedError, ContextTooLargeError, missing_resource
 from inference.models import ToolCall, ToolCallRequest, ToolCallResponse
 from tools._path import handoff_dir_for, personal_dir
-from tools.base import Tool
+from tools.base import OUTSIDE_KEY, OUTSIDE_NOTE, Tool
 from tools.models import ToolInput
 from tools.output_spill import overflow_note, store_overflow
 from tools.retrieval import tool_index_documents
@@ -170,6 +170,7 @@ _EVIDENCE = (
     "successful_tool_actions",
     "tool_call_count",
     "stopped_change",
+    "tried_change",
     "left_for_user",
 )
 
@@ -193,6 +194,8 @@ class _RunTally:
     tool_call_count: int = 0
     # The last change the run tried, when it was refused or failed and nothing changed after it.
     stopped_change: str | None = None
+    # Whether the run tried to change anything, worked or not: a failed send can still be reported as sent.
+    tried_change: bool = False
     # Whether the run left a card for the user to decide.
     left_for_user: bool = False
     # The same call with the same result, counted for stuck detection (not saved: a resumed run starts over).
@@ -239,6 +242,7 @@ class _RunTally:
         """What one call says about how the run ends: a change that did not happen, a card left for you."""
         if mutating:
             self.stopped_change = None if success else tool_name
+            self.tried_change = True
         if success and tool_name == "request_approval" and params.get("wait") is False:
             self.left_for_user = True
 
@@ -270,6 +274,7 @@ class _RunTally:
             evidence_counts=self.successful_tool_calls,
             evidence_actions=self.successful_tool_actions,
             outcome=outcome or self.outcome(),
+            tried_change=self.tried_change,
         )
 
 
@@ -429,7 +434,9 @@ class AgenticLLMAgent(LLMAgent):
         for call, result_str, success, images in results:
             result_str, view = _take_view(result_str, tool_map.get(call.name))
             if view:
-                views[call.name] = view
+                # The view leaves its result for a note in the user's role, so it takes the label with it.
+                outside = tool_map[call.name].reads_outside
+                views[call.name] = f"{OUTSIDE_NOTE}\n\n{view}" if outside else view
             if repeats is not None and (times := repeats.count(call.name, call.params, result_str)) >= NOTE_AT:
                 result_str = with_repeat_note(result_str, times, _NORTH_NOTE)
             without_views.append((call, result_str, success, images))
@@ -1516,6 +1523,9 @@ class AgenticLLMAgent(LLMAgent):
         except Exception as exc:
             logger.warning("Tool '%s' raised: %s", tool_name, exc, exc_info=True)
             return _failed_json(str(exc)), []
+        if tool_map[tool_name].shows_outside(result.data):
+            # First, so it is read before the text and stays when a long result is cut.
+            data = {OUTSIDE_KEY: OUTSIDE_NOTE, **data}
         return json.dumps(data), images
 
     async def _emit_tool_timing(
@@ -1669,7 +1679,8 @@ def _tool_result_event(tool_name: str, result_str: str, success: bool) -> dict[s
         if formatted := parsed.get("formatted"):
             event["formatted"] = formatted
         else:
-            event.update({key: value for key, value in parsed.items() if key not in event and value not in _EMPTY})
+            kept = {key: value for key, value in parsed.items() if key != OUTSIDE_KEY and value not in _EMPTY}
+            event.update({key: value for key, value in kept.items() if key not in event})
     except (json.JSONDecodeError, AttributeError):
         pass
     return event
@@ -1747,7 +1758,7 @@ def _cap_tool_result(data: dict[str, Any], tool_name: str = "") -> str:
     return raw
 
 
-_OVERFLOW_KEYS = ("_handle", "_note")
+_OVERFLOW_KEYS = (OUTSIDE_KEY, "_handle", "_note")
 
 
 def _is_status_field(value: Any) -> bool:
@@ -1875,6 +1886,7 @@ def _final_answer(
     evidence_counts: dict[str, int] | None = None,
     evidence_actions: dict[str, int] | None = None,
     outcome: str = "response_ready",
+    tried_change: bool = False,
 ) -> dict[str, Any]:
     return {
         "output": output,
@@ -1883,6 +1895,7 @@ def _final_answer(
             "evidence_counts": evidence_counts or {},
             "evidence_actions": evidence_actions or {},
             "outcome_status": outcome,
+            "tried_change": tried_change,
         },
         "requires_approval": False,
         "has_question": False,

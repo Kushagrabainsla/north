@@ -363,6 +363,8 @@ export interface ApprovalDecision {
   decision: string;
   count: number;
   updated_at: string;
+  /** Set on the row that also decides every other action of its kind in autonomous mode. */
+  kind?: string;
 }
 
 // What north replays instead of asking, once autonomy is turned up. Shown so it
@@ -381,7 +383,9 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
       noun: "decision",
       name: row.signature,
       verb: "Forget",
-      consequence: "North will ask you again the next time this action comes up.",
+      consequence: row.kind
+        ? `It stops deciding this action, and every other one like it: ${row.kind}.`
+        : "It stops deciding this action the next time it comes up.",
     });
     if (!ok) return;
     setBusy(row.fingerprint);
@@ -421,6 +425,7 @@ export function ApprovalMemoryPanel({ find = "" }: { find?: string }) {
                   row.agent,
                   row.count > 1 && `${row.count}×`,
                   timeAgo(row.updated_at),
+                  row.kind && `in autonomous mode, also decides: ${row.kind}`,
                 ]}
                 status={<Status value={row.decision} />}
                 actions={

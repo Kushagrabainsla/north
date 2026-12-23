@@ -201,9 +201,11 @@ class Settings(BaseSettings):
     # webhooks. 0 disables deduplication.
     idempotency_window_seconds: int = Field(default=60, ge=0)
 
-    # Run a fast LLM "reviewer" over each agent answer to catch answers that do
-    # not actually address the request, annotating a note when a gap is found.
-    # Off by default - it adds one LLM call per agent result.
+    # Run a fast LLM "reviewer" over an agent's answer, with what its tools did and
+    # returned, and add a note when the answer misses part of the request or says
+    # more than the run bears out. Only for a run that tried to change something, or
+    # that a schedule or a webhook started. Off by default: one LLM call for each of
+    # those, and whether it helps on everyday tasks is not measured yet.
     critic_enabled: bool = False
 
     # Extraction pipeline tuning

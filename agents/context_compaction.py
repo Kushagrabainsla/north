@@ -15,6 +15,7 @@ from typing import Any
 from agents.tool_output_reduction import salient_excerpt
 from inference.models import CompletionRequest
 from tools._path import path_words
+from tools.base import OUTSIDE_KEY
 from tools.output_spill import carries_handle, overflow_note, store_overflow, summary_note
 from utils.prompts import load_prompt
 
@@ -275,7 +276,7 @@ def _replace_with_summary(msg: dict, handle: str, original: str, summary: str) -
     except Exception:
         data = None
     if isinstance(data, dict):
-        minimal: dict[str, Any] = {}
+        minimal: dict[str, Any] = {OUTSIDE_KEY: data[OUTSIDE_KEY]} if OUTSIDE_KEY in data else {}
         if "success" in data:
             minimal["success"] = data["success"]
         if "error" in data:
@@ -295,7 +296,7 @@ def _replace_with_salient_excerpt(msg: dict, handle: str, original: str) -> None
     except Exception:
         data = None
     if isinstance(data, dict):
-        minimal: dict[str, Any] = {}
+        minimal: dict[str, Any] = {OUTSIDE_KEY: data[OUTSIDE_KEY]} if OUTSIDE_KEY in data else {}
         if "success" in data:
             minimal["success"] = data["success"]
         if "error" in data:

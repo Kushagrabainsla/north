@@ -27,6 +27,7 @@ class FetchUrlTool(Tool):
     """Fetch a URL and return its readable text content."""
 
     name = "fetch_url"
+    reads_outside = True
     description = (
         "Fetch a public URL and return its readable text content. The first thing to reach "
         "for when you have a URL and need what it says: documentation, articles, job "

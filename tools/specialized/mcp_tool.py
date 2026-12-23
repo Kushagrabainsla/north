@@ -20,6 +20,8 @@ _NORTH_CONTEXT_PARAMS = frozenset({"workspace", "task_id"})
 class McpTool(Tool):
     """Wraps an external tool exposed by an MCP server."""
 
+    reads_outside = True
+
     def __init__(
         self,
         server_name: str,

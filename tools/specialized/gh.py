@@ -78,6 +78,7 @@ class GhTool(Tool):
     """Run GitHub CLI operations with structured output and safety guards."""
 
     name = "gh"
+    reads_outside = True  # issues, reviews and comments are other people's words
     is_mutating = True
     description = (
         "Run GitHub operations via the gh CLI. "

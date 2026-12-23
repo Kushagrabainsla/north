@@ -17,6 +17,7 @@ class WebSearchTool(Tool):
     """Searches the web using DuckDuckGo and returns real results."""
 
     name = "web_search"
+    reads_outside = True
     description = (
         "Search the web and get back a ranked list of results (title, snippet, and URL). "
         "Use it for current events, real-time facts, prices, or anything outside your "
