@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from approval.approval_memory import PRACTICE_SOURCE
 from approval.models import ApprovalDecision, Card, DecidedBy, MemoryKind, MemoryRef
 from approval.policy import Action, Answer, needs_cover
 from approval.session import NO_SESSION, Session
@@ -122,6 +123,10 @@ _DECIDE_RULE = (
     "or reject. You cannot leave it to the user: when nothing above bears on it, decide as a careful person "
     "acting for them would. A reject goes back to the agent with your reason, and the agent tries another way."
 )
+_GUESS_RULE = (
+    "Nothing will run on your reply: it is compared with what the user answers. Say what this user would answer, "
+    "approve or reject, even when nothing above permits the request."
+)
 _ANSWER_RULE = (
     "Answer the question: you cannot leave it to the user. When nothing above bears on it, answer as a careful "
     "person acting for them would."
@@ -152,6 +157,10 @@ class _Subject:
     needs_cover: bool = False
     # An earlier yes to another action does not count as that: it is a payment, or one you can make a rule for.
     past_yes_is_no_cover: bool = False
+    # Only say what you would answer: nothing runs on it, so it needs no cover (see `guess`).
+    guessing: bool = False
+    # Read only your decisions older than this one, by id, and nothing else: what north surely knew then.
+    before: int | None = None
     session: Session = NO_SESSION
 
 
@@ -195,6 +204,29 @@ class MemoryDecider:
         )
         return await self._decide(subject)
 
+    async def guess(self, action: Action, session: Session = NO_SESSION) -> Answer | None:
+        """What you would answer to *action*, for the meter (approval.readiness). Never used to run anything.
+
+        A yes or a no even when nothing you stated covers it: whether north knows your answer is one
+        question, and whether it may act on that is another, which `rule` answers.
+        """
+        return await self._guess(action.agent, _action_facts(action), _action_content(action), session=session)
+
+    async def guess_from_text(self, agent: str, content: str, *, before: int | None = None) -> Answer | None:
+        """The same for an action known only by its text: a practice question, or a past decision.
+
+        *before* is that past decision's id: the guess is made from the decisions older than it alone.
+        """
+        facts = "- a past action; its facts were not kept" if before else "- a practice question; nothing runs"
+        return await self._guess(agent, facts, content, before=before)
+
+    async def _guess(self, agent: str, facts: str, content: str, **known: Any) -> Answer | None:
+        options = ("approve", "reject")
+        subject = _Subject(
+            kind="action", agent=agent, facts=facts, content=content, options=options, guessing=True, **known
+        )
+        return await self._decide(subject)
+
     async def _decide(self, subject: _Subject) -> Answer | None:
         said = _said_items(subject.session)
         items = await self._known_items(subject)
@@ -229,6 +261,8 @@ class MemoryDecider:
             logger.warning("Memory decider: the model call failed - the card waits for you", exc_info=True)
             return None
         if isinstance(reply, dict) and str(reply.get("decision") or "").strip().lower() == "abstain":
+            if subject.guessing:
+                return None  # it does not know
             if _must_decide(subject):
                 # Not one of its choices here: unsure about a harmless action is a no the agent can work around.
                 reason = str(reply.get("reason") or "no reason given").strip()
@@ -260,6 +294,10 @@ class MemoryDecider:
     async def _known_items(self, subject: _Subject) -> list[_Item]:
         """Everything north knows about you that bears on *subject*, each with an id to cite."""
         query = f"{subject.agent} {subject.content}"[:_QUERY_CHARS]
+        past = await self._past_decisions(subject.agent, query, subject.before)
+        decided = [_Item(f"D{n}", ref.text, ref) for n, ref in enumerate(past, 1)]
+        if subject.before is not None:
+            return decided
         principal = await self._memory.principal_for(COMPONENT)
         recalled = await self._memory.recall(principal, query, fact_limit=_FACT_LIMIT, episode_limit=_EPISODE_LIMIT)
         rules = (await self._memory.read_document(ContextDocument.JUDGEMENT_RULES)).strip()
@@ -271,8 +309,7 @@ class MemoryDecider:
             _Item(f"E{n}", episode, MemoryRef(kind=MemoryKind.EPISODE, text=episode))
             for n, episode in enumerate(recalled.episodes, 1)
         ]
-        past = await self._past_decisions(subject.agent, query)
-        items += [_Item(f"D{n}", ref.text, ref) for n, ref in enumerate(past, 1)]
+        items += decided
         if rules:
             text = f"Your judgement rules:\n{_cut(rules)}"
             items.append(_Item("R1", text, MemoryRef(kind=MemoryKind.JUDGEMENT_RULES)))
@@ -282,7 +319,7 @@ class MemoryDecider:
         ]
         return items
 
-    async def _past_decisions(self, agent: str, query: str) -> list[MemoryRef]:
+    async def _past_decisions(self, agent: str, query: str, before: int | None = None) -> list[MemoryRef]:
         """Your decisions that match the request, whatever their age, then your latest answers.
 
         The matches are your approvals and rejections of *agent*'s actions, and your answers to any
@@ -297,13 +334,18 @@ class MemoryDecider:
         """
         if self._approval_memory is None:
             return []
-        rows = await self._approval_memory.matching(query, agent, approvals=_APPROVAL_LIMIT, answers=_ANSWER_LIMIT)
-        rows += self._approval_memory.answers(_ANSWER_LIMIT)
+        rows = await self._approval_memory.matching(
+            query, agent, approvals=_APPROVAL_LIMIT, answers=_ANSWER_LIMIT, before=before
+        )
+        rows += self._approval_memory.answers(_ANSWER_LIMIT, before=before)
         refs: dict[str, MemoryRef] = {}
         for row in rows:
             text = _decision_text(row)
             ref = MemoryRef(
-                kind=MemoryKind.PAST_DECISION, text=text, ref=str(row["fingerprint"]), decision=str(row["decision"])
+                kind=MemoryKind.PAST_DECISION,
+                text=text,
+                ref=str(row["fingerprint"]),
+                decision=PRACTICE_SOURCE if row["card_source"] == PRACTICE_SOURCE else str(row["decision"]),
             )
             refs.setdefault(text, ref)
         return list(refs.values())
@@ -313,7 +355,8 @@ def _decision_text(row: dict[str, object]) -> str:
     """One past decision of yours, in words the decider cannot misread, with its day and the flow that asked."""
     text = _clip(str(row["text"]))
     if row["decision"] == ApprovalDecision.ANSWERED:
-        return f"you were asked {text!r} and you answered {str(row['chosen_option'])!r}{_when_and_where(row)}"
+        asked = "you were asked the practice question" if row["card_source"] == PRACTICE_SOURCE else "you were asked"
+        return f"{asked} {text!r} and you answered {str(row['chosen_option'])!r}{_when_and_where(row)}"
     return f"you {row['decision']} {text!r} ({row['count']}x){_when_and_where(row)}{_why(row)}"
 
 
@@ -429,6 +472,8 @@ def _cover_rule(subject: _Subject) -> str:
     """The rule for leaving *subject* to the user: only an action that must cite the user may be left."""
     if subject.kind == "question":
         return _ANSWER_RULE
+    if subject.guessing:
+        return _GUESS_RULE
     if _must_decide(subject):
         return _DECIDE_RULE
     return _NEEDS_COVER_RULE + (_ONE_YES_RULE if subject.past_yes_is_no_cover else "")
@@ -453,10 +498,9 @@ def _is_a_guess(answer: Answer, subject: _Subject) -> bool:
     """An approval for an action that sends, spends or leaves the sandbox, with nothing the user stated behind it."""
     if not subject.needs_cover or answer.decision != ApprovalDecision.APPROVED:
         return False
-    return not any(
-        ref.kind in _COVERING_KINDS and not (subject.past_yes_is_no_cover and ref.decision == ApprovalDecision.APPROVED)
-        for ref in answer.memory_used
-    )
+    # Your answer to a practice question covers nothing: nothing was about to happen when you gave it.
+    no_cover = {PRACTICE_SOURCE} | ({ApprovalDecision.APPROVED} if subject.past_yes_is_no_cover else set())
+    return not any(ref.kind in _COVERING_KINDS and ref.decision not in no_cover for ref in answer.memory_used)
 
 
 def _cited(raw: Any) -> list[str]:

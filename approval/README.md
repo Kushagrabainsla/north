@@ -17,6 +17,7 @@ This package is **Protected** in `docs/MODULES.md`. Do not change it without exp
 | `models.py` | `Card`, `CardField`, `CardType`, `ApprovalDecision`, `DecidedBy`, `MemoryRef`, `action_fingerprint` | Card data and enums. `DecidedBy` names who decided each card. |
 | `approval_memory.py`, `decisions.py` | `ApprovalMemory`, `ensure_decisions_table` | Your approve, reject and answer decisions, one row each in the `decisions` table. `recall()` replays only your own decisions for the exact action. |
 | `coverage.py` | `CoverageRules`, `question`, `answer` | What your yes or no covers beyond the one action: north asks once for each kind, and your answer is a rule with a daily limit, an amount for a payment, and the flow it holds in. Code checks it before any model. |
+| `readiness.py` | `Readiness` | How well north knows you, for Settings: a hidden guess at each card you answer in Ask and Safe, compared with your answer, for each area of work. Shown only: nothing reads it to allow an action. |
 | `standing_rules.py` | `offer`, `digest`, `offer_morning_digest` | Makes your answer to one card a rule for one kind of action, in all of north. |
 | `unattended.py` | `UnattendedPolicy`, `forbidden_reason` | The safe-action subset (test, lint and build commands, device toggles, messages to you, edits in the workspace, and browser field fills, which ship turned off). The two hard rules are in code here: a send to another person and a spend are never auto-approved. What is a send or a spend is what the tool stated on the action. |
 | `unattended_rules.py` | `UnattendedRuleStore`, `UnattendedRule` | The safe-action list as rows you edit on the web UI. Shipped rules are seeded as rows. |
@@ -55,7 +56,7 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 
 - `approvals.db`: the cards (`approval_cards`).
 - `notices.db`: the notices.
-- `approval_memory.db`: your decisions (`decisions`), what your answers cover (`coverage_rules`, `coverage_use`), the safe-action list (`unattended_rules`), completed sends and spends (`completed_effects`) and refused paths (`rejected_paths`).
+- `approval_memory.db`: your decisions (`decisions`), what your answers cover (`coverage_rules`, `coverage_use`), north's guesses (`readiness_guesses`, `readiness_questions`, `readiness_checks`), the safe-action list (`unattended_rules`), completed sends and spends (`completed_effects`) and refused paths (`rejected_paths`).
 
 ## Rules
 

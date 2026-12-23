@@ -104,6 +104,8 @@ DEFAULT_PART_PROFILES: dict[str, PartProfile] = {
     # Reads an MCP tool one time and says whether it sends or spends. The approval layer then
     # relies on that answer for every call of the tool, so it is ranked on judgement too.
     "mcp_tool_reader": PartProfile("mcp_tool_reader", frozenset({STRUCTURED}), 0, Order.INTELLIGENCE),
+    # Writes the practice questions of the meter in Settings: a question with an obvious answer teaches nothing.
+    "readiness_questions": PartProfile("readiness_questions", frozenset({STRUCTURED}), 0, Order.INTELLIGENCE),
 }
 DEFAULT_PART_PROFILES.update(
     {
@@ -161,6 +163,7 @@ _KINDS: dict[str, WorkKind] = {
     "flow_judge": WorkKind.CHECKS,
     "approval_decider": WorkKind.APPROVALS,
     "mcp_tool_reader": WorkKind.APPROVALS,
+    "readiness_questions": WorkKind.APPROVALS,
     **dict.fromkeys(
         (
             *_BACKGROUND_PARTS,

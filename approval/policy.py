@@ -280,6 +280,8 @@ class Decider(Protocol):
 
     async def answer(self, card: Card, session: Session = NO_SESSION) -> Answer | None: ...
 
+    async def guess(self, action: Action, session: Session = NO_SESSION) -> Answer | None: ...
+
 
 @dataclass
 class ApprovalPolicy:
@@ -471,6 +473,24 @@ class ApprovalPolicy:
         if answer.decision == ApprovalDecision.APPROVED:
             return Ruling(Verdict.ALLOW, answer.reason, DecidedBy.MEMORY_DECIDER, answer.memory_used)
         return self._refused(answer, session, task_id)
+
+    async def guess(self, action: Action, task_id: str | None) -> str | None:
+        """What north thinks you would answer to *action*, for the meter (approval.readiness); None: it does not know.
+
+        Your answers to exact repeats and your rules are left out: they are yours, not a guess. It uses up
+        no rule's limit and counts no refusal.
+        """
+        if not action.carries_work and (safe := self._safe_subset(action)) is not None:
+            return ApprovalDecision.APPROVED if safe.allowed else ApprovalDecision.REJECTED
+        if self.decider is None:
+            return None
+        answer = await self.decider.guess(action, await self._session(task_id))
+        return answer.decision if answer is not None else None
+
+    @property
+    def is_learning(self) -> bool:
+        """Whether you answer the cards yourself (Ask and Safe), so north can compare a guess with your answer."""
+        return self.mode_provider() in (ApprovalMode.ASK, ApprovalMode.SAFE)
 
     def _refused(self, answer: Answer, session: Session, task_id: str | None) -> Ruling:
         """The memory decider said no: final in a run nobody watches, a card the user can overrule otherwise.

@@ -177,6 +177,7 @@ def configure(
     tool_registry=None,
     mcp_manager=None,
     approval_memory=None,
+    readiness=None,
     unattended_rules=None,
     card_continuations=None,
     codex_credentials_factory: CodexCredentialsFactory | None = None,
@@ -206,6 +207,7 @@ def configure(
         north_home=north_home,
         memory=memory,
         approval_memory=approval_memory,
+        readiness=readiness,
         unattended_rules=unattended_rules,
         card_continuations=card_continuations,
         inference_router=inference_router,
@@ -914,6 +916,44 @@ async def remove_memory_rule(rule_id: int) -> None:
     memory = current_services().require("approval_memory")
     if not await asyncio.to_thread(memory.rules.remove, rule_id):
         raise HTTPException(status_code=404, detail="No rule with that id")
+
+
+@router.get("/readiness")
+async def readiness_status() -> dict[str, Any] | None:
+    """How well north's guesses matched your answers, for each area of work. None when nothing keeps them."""
+    readiness = current_services().readiness
+    return None if readiness is None else await asyncio.to_thread(readiness.status)
+
+
+@router.post("/readiness/check", status_code=202)
+async def readiness_check() -> dict[str, Any]:
+    """Start a check: north guesses at past decisions, then writes a few practice questions."""
+    readiness = current_services().require("readiness")
+    readiness.check()
+    return await asyncio.to_thread(readiness.status)
+
+
+class PracticeAnswer(BaseModel):
+    yes: bool
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/readiness/questions/{question_id}")
+async def answer_practice_question(question_id: int, body: PracticeAnswer) -> dict[str, Any]:
+    """Answer one practice question, and see what north had guessed."""
+    readiness = current_services().require("readiness")
+    answered = await asyncio.to_thread(readiness.answer, question_id, body.yes, body.reason)
+    if answered is None:
+        raise HTTPException(status_code=404, detail="No practice question with that id waits for an answer")
+    return answered
+
+
+@router.delete("/readiness/questions/{question_id}", status_code=204)
+async def take_back_practice_answer(question_id: int) -> None:
+    """Take back your answer to one practice question, so north no longer reads it."""
+    readiness = current_services().require("readiness")
+    if not await asyncio.to_thread(readiness.take_back, question_id):
+        raise HTTPException(status_code=404, detail="No answer to a practice question with that id")
 
 
 class UnattendedRuleCreate(BaseModel):
