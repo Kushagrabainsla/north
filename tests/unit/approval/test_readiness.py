@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,7 @@ class _Model(MockInferenceRouter):
     def __init__(self, guess: str = "approve", areas: tuple[str, ...] = ()) -> None:
         self.guess = guess
         self.areas = areas
+        self.leaves_out = ""
         self.error: Exception | None = None
         self.may_answer = asyncio.Event()
         self.may_answer.set()
@@ -58,7 +60,10 @@ class _Model(MockInferenceRouter):
         if self.error is not None:
             raise self.error
         reply: dict[str, object] = {"decision": self.guess, "reason": "because", "used": ["D1"]}
-        if request.component == "readiness_questions":
+        if "## The requests" in request.prompt:
+            ids = [found for found in re.findall(r"\[(Q\d+)\] from", request.prompt) if found != self.leaves_out]
+            reply = {"answers": [{"id": found, "decision": self.guess, "reason": "because"} for found in ids]}
+        elif request.component == "readiness_questions":
             reply = {"questions": [{"area": area, "question": f"May north do x in {area}?"} for area in self.areas]}
         return CompletionResponse(text=json.dumps(reply), model_used="m", tokens_in=1, tokens_out=1, cost_usd=0.0)
 
@@ -147,7 +152,7 @@ async def test_a_guess_saved_after_your_answer_does_not_count(tmp_path: Path) ->
     assert (area["handled"], area["compared"]) == (1, 0)
 
 
-@pytest.mark.parametrize(("said", "known"), [("approve", 1), ("abstain", 0)])
+@pytest.mark.parametrize(("said", "known"), [("approve", 1), ("unsure", 0)])
 async def test_knowing_your_answer_to_a_send_is_not_leave_to_send(tmp_path: Path, said: str, known: int) -> None:
     """A past yes never covers a send. Scored on that, an area of sends could never be known."""
     world = _World(tmp_path, _Model(said))
@@ -194,18 +199,48 @@ async def test_a_payment_is_counted_and_never_guessed(tmp_path: Path) -> None:
     assert world.model.requests == []
 
 
-async def test_a_past_decision_is_guessed_only_from_the_ones_before_it(tmp_path: Path) -> None:
-    """With the later answers in view north would score itself on what it was told."""
+async def test_past_decisions_are_guessed_several_in_one_call(tmp_path: Path) -> None:
+    """One call each made the first check cost about 50."""
+    world = _World(tmp_path, _Model("approve", areas=("Commands",)))
+    for n in range(45):
+        _past(world.memory, f"make target {n}", YES)
+
+    status = await world.check()
+
+    assert (status["done"], status["total"], world.area("Commands")["compared"]) == (40, 40, 40)
+    assert len(world.model.requests) == 6  # 4 for the decisions, 1 writes the questions, 1 guesses at them
+
+
+async def test_a_past_decision_is_guessed_only_from_older_ones(tmp_path: Path) -> None:
+    """With the later answers in view, or those of the same call, north would score itself on what it was told."""
     world = _World(tmp_path, _Model("reject"))
-    for text, decision in (("make one", YES), ("make two", NO), ("make three", YES)):
-        _past(world.memory, text, decision)
+    for n in range(12):
+        _past(world.memory, f"make target-{n}.", YES if n % 2 else NO)
 
     await world.check()
 
-    about_two = next(r.prompt for r in world.model.requests if "make two" in r.prompt.split("<untrusted>")[-1])
-    known = about_two.split("## The request")[0]
-    assert "make one" in known and "make two" not in known and "make three" not in known
-    assert "learned later" not in known and "written later" not in known
+    # The two calls run side by side, so they are told apart by what they ask about.
+    calls = [r.prompt.split("## The requests") for r in world.model.requests if "## The requests" in r.prompt]
+    first, second = sorted(calls, key=lambda call: "target-10." in call[1])
+    assert "(nothing known yet)" in first[0]
+    assert "target-0." in first[1] and "target-9." in first[1] and "target-10." not in first[1]
+    assert "target-9." in second[0] and "target-10." not in second[0] and "target-11." not in second[0]
+    assert "approved" not in second[1].split("</untrusted>")[0]
+    assert "learned later" not in second[0] and "written later" not in second[0]
+
+
+async def test_a_decision_the_model_left_out_is_asked_about_again(tmp_path: Path) -> None:
+    """It is no answer. Kept as "unsure" it would count against north for good."""
+    world = _World(tmp_path, _Model("approve"))
+    for n in range(3):
+        _past(world.memory, f"make {n}", YES)
+    world.model.leaves_out = "Q2"
+
+    await world.check()
+    assert world.area("Commands")["compared"] == 2
+
+    world.model.leaves_out = ""
+    await world.check()
     assert world.area("Commands")["compared"] == 3
 
 
@@ -265,7 +300,7 @@ def test_ready_takes_enough_decisions_and_both_answers_right(rows: list[dict], s
 
 
 def test_it_says_what_is_missing() -> None:
-    assert _score("x", _rows((YES, YES, 25), (NO, NO, 4)))["needs"] == "Needs 1 more compared decision, 1 more no."
+    assert _score("x", _rows((YES, YES, 25), (NO, NO, 4)))["needs"] == "1 more decision to test on, 1 more no"
 
 
 def test_only_your_latest_decisions_count() -> None:

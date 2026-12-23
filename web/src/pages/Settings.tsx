@@ -9,7 +9,7 @@ import { configureDisplayTimezone, Modal, PageHeader, Panel, YoloBadge } from ".
 import { useResource } from "../hooks";
 import { Button, Field, ListRow, Loading, Notice, Status, Tabs, Note, type Tone } from "../kit";
 import { McpServers, serversSummary, type McpServerRow } from "../mcpServers";
-import { ReadinessMeter } from "../readiness";
+import { ReadinessRow } from "../readiness";
 
 export interface ModeOption {
   value: string;
@@ -205,7 +205,7 @@ export function SettingsPage() {
               save={(rows) => void update({ models: rows })} />
           ) : resource.loading ? <Loading /> : null}
         </Panel>
-        <Panel title="Autonomy" className="autonomy-panel">
+        <Panel title="Autonomy">
           <Tabs
             label="Approval mode"
             value={autonomy || ""}
@@ -216,7 +216,7 @@ export function SettingsPage() {
             {currentMode?.description}
             <YoloBadge mode={autonomy} />
           </Note>
-          <ReadinessMeter />
+          <ReadinessRow />
         </Panel>
         <Panel title="Time zone">
           {resource.loading ? (

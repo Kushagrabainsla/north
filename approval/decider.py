@@ -52,6 +52,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 from approval.approval_memory import PRACTICE_SOURCE
@@ -66,6 +67,8 @@ from utils.text import extract_json
 from utils.time import format_local
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from approval.approval_memory import ApprovalMemory
     from inference.base import InferenceRouter
     from memory import MemoryGateway
@@ -85,6 +88,8 @@ _DECISION_CHARS = 1500
 _DOCUMENT_CHARS = 3000
 _CONTENT_CHARS = 6000
 _QUERY_CHARS = 1000
+# Items one call that guesses at several requests reads (`guess_many`).
+_KNOWN_TO_MANY = 60
 
 _ACTION_DECISIONS = {"approve": ApprovalDecision.APPROVED, "reject": ApprovalDecision.REJECTED}
 _UNTRUSTED_TAG = re.compile(r"</?\s*untrusted\s*>", re.IGNORECASE)
@@ -164,6 +169,14 @@ class _Subject:
     session: Session = NO_SESSION
 
 
+@dataclass(frozen=True)
+class Guess:
+    """What north thinks you would answer. *decision* is None when it is not sure."""
+
+    decision: ApprovalDecision | None
+    reason: str
+
+
 class MemoryDecider:
     """Decides a request for you from your memory. The `Decider` `ApprovalPolicy` consults in Autonomous."""
 
@@ -210,22 +223,59 @@ class MemoryDecider:
         A yes or a no even when nothing you stated covers it: whether north knows your answer is one
         question, and whether it may act on that is another, which `rule` answers.
         """
-        return await self._guess(action.agent, _action_facts(action), _action_content(action), session=session)
-
-    async def guess_from_text(self, agent: str, content: str, *, before: int | None = None) -> Answer | None:
-        """The same for an action known only by its text: a practice question, or a past decision.
-
-        *before* is that past decision's id: the guess is made from the decisions older than it alone.
-        """
-        facts = "- a past action; its facts were not kept" if before else "- a practice question; nothing runs"
-        return await self._guess(agent, facts, content, before=before)
-
-    async def _guess(self, agent: str, facts: str, content: str, **known: Any) -> Answer | None:
-        options = ("approve", "reject")
         subject = _Subject(
-            kind="action", agent=agent, facts=facts, content=content, options=options, guessing=True, **known
+            kind="action",
+            agent=action.agent,
+            facts=_action_facts(action),
+            content=_action_content(action),
+            options=("approve", "reject"),
+            guessing=True,
+            session=session,
         )
         return await self._decide(subject)
+
+    async def guess_many(self, asked: Sequence[tuple[str, str]], *, before: int | None = None) -> dict[int, Guess]:
+        """What you would answer to each of *asked* (agent, text), by its place in the list, in one model call.
+
+        For actions known only by their text: past decisions and practice questions. One call each made a
+        check of 40 decisions cost 40 calls (issue #174). *before* is the oldest past decision asked about:
+        the guesses are made from the decisions older than it alone, so none is made knowing another's answer.
+
+        A request the model left out is left out here too: that is no answer, not "unsure".
+        """
+        known = await self._known_to_many(asked, before)
+        requests = "\n\n".join(
+            f"[Q{n}] from {agent}:\n{_clip(_UNTRUSTED_TAG.sub('', text))}" for n, (agent, text) in enumerate(asked, 1)
+        )
+        response = await self._inference_router.complete(
+            CompletionRequest(
+                prompt=load_prompt("prompts/readiness_guesses.md").format(
+                    memory="\n".join(f"- {text}" for text in known) or "(nothing known yet)", requests=requests
+                ),
+                component=COMPONENT,
+                json_mode=True,
+                thinking=False,
+            )
+        )
+        reply = extract_json(response.text)
+        answers = reply.get("answers") if isinstance(reply, dict) else None
+        guesses: dict[int, Guess] = {}
+        for item in answers if isinstance(answers, list) else []:
+            place = re.fullmatch(r"\[?Q(\d+)\]?", str(item.get("id") or "").strip()) if isinstance(item, dict) else None
+            said = str(item.get("decision") or "").strip().lower() if place else ""
+            if place and 1 <= int(place[1]) <= len(asked) and (said in _ACTION_DECISIONS or said == "unsure"):
+                guesses[int(place[1]) - 1] = Guess(_ACTION_DECISIONS.get(said), str(item.get("reason") or "").strip())
+        return guesses
+
+    async def _known_to_many(self, asked: Sequence[tuple[str, str]], before: int | None) -> list[str]:
+        """What north knows that bears on any of *asked*, each once, the best matches of every one of them first."""
+        found = [
+            [item.text for item in await self._known_items(_Subject("action", agent, "", text, (), before=before))]
+            for agent, text in asked
+        ]
+        # In turns, so that a request with many matches does not push out the only match of another.
+        ranked = dict.fromkeys(text for turn in zip_longest(*found) for text in turn if text)
+        return list(ranked)[:_KNOWN_TO_MANY]
 
     async def _decide(self, subject: _Subject) -> Answer | None:
         said = _said_items(subject.session)

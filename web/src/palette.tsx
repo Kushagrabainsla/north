@@ -13,7 +13,7 @@ const PAGES: [string, string, string?][] = [
   ["Sessions", "/sessions"], ["Tasks", "/tasks"], ["Flows", "/flows"], ["Files", "/artifacts"],
   ["Memory", "/memory"], ["Skills", "/skills"], ["Tools", "/tools"], ["Views", "/views"],
   ["System · health, usage and cost", "/system"], ["Settings", "/settings"],
-  ["Settings · Models", "/settings", "models"], ["Settings · Autonomy", "/settings", "autonomy"],
+  ["Settings · Models", "/settings", "models"], ["Settings · Autonomy", "/settings", "autonomy"], ["How well north knows you", "/settings/readiness", "autonomous ready check"],
   ["Settings · Time zone", "/settings", "time zone"], ["Settings · Providers", "/settings", "api key"],
   ["Settings · Browser profiles", "/settings", "chrome"], ["Settings · Telegram", "/settings"],
   ["Memory · Safe actions", "/memory?tab=rules"], ["Memory · Learned decisions", "/memory?tab=decisions"],
