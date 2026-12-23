@@ -3,7 +3,7 @@
 Autonomous mode answers for you, so you should turn it on only when north knows you well
 enough. Nothing told you whether it does. Now, in Ask and Safe, north makes a guess at each
 card before you answer, without showing it, and later compares the two. Settings shows the
-result under the approval mode, for each area of work: a flow, a repository, a website.
+result on its own page, for each area of work: a flow, a repository, a website.
 
 The score is a picture and nothing more. No code reads it to allow an action or to change
 the mode, and "Ready" does not switch anything on.
@@ -67,8 +67,10 @@ READY_MISSED_NOES = 1
 READY_KNOWN_YESES = 0.8
 # Your latest decisions in an area that count: what you wanted long ago may not be what you want now.
 _RECENT = 50
-# Past decisions one check guesses at, newest first. Each is one model call.
+# Past decisions one check guesses at, newest first, and how many one model call takes. A bigger batch costs
+# fewer calls and knows less: it reads only the decisions older than its oldest.
 _REPLAY_LIMIT = 40
+_BATCH = 10
 _AT_ONCE = 3
 _QUESTIONS = 5
 _EXAMPLES = 5
@@ -222,7 +224,7 @@ class Readiness:
         return rows
 
     def status(self) -> dict[str, Any]:
-        """What Settings shows: each area with its score, the last check, and that check's practice questions."""
+        """What the page shows: each area with its score, the last check, and that check's practice questions."""
         by_area: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in self._decisions():
             by_area[row["area"]].append(row)
@@ -273,21 +275,27 @@ class Readiness:
             progress.running = False
 
     async def _replay(self, rows: list[dict[str, Any]], model: str) -> None:
-        """Guess at your latest decisions that have no guess, each from the decisions before it alone."""
-        rows = rows[:_REPLAY_LIMIT]
+        """Guess at your latest decisions that have no guess, several in one call, each from older ones alone."""
+        rows = sorted(rows[:_REPLAY_LIMIT], key=lambda row: row["id"])
         self._progress.total = len(rows)
         slots = asyncio.Semaphore(_AT_ONCE)
 
-        async def one(row: dict[str, Any]) -> None:
+        async def guess(batch: list[dict[str, Any]]) -> None:
             async with slots:
-                answer = await self._decider.guess_from_text(row["agent"], row["text"], before=row["id"])
-                guess = answer.decision if answer else _UNSURE
-                await asyncio.to_thread(self._keep_guess, guess, model, decision_id=row["id"])
-                self._progress.done += 1
+                asked = [(row["agent"], row["text"]) for row in batch]
+                guesses = await self._decider.guess_many(asked, before=batch[0]["id"])
+            if not guesses:
+                raise ValueError("the model's reply held no guess")
+            # One it left out gets no guess now, and the next check asks about it again.
+            for place, guess in guesses.items():
+                await asyncio.to_thread(
+                    self._keep_guess, guess.decision or _UNSURE, model, decision_id=batch[place]["id"]
+                )
+            self._progress.done += len(batch)
 
         async with asyncio.TaskGroup() as group:
-            for row in rows:
-                group.create_task(one(row))
+            for start in range(0, len(rows), _BATCH):
+                group.create_task(guess(rows[start : start + _BATCH]))
 
     async def _write_questions(self, rows: list[dict[str, Any]]) -> list[dict[str, str]]:
         """Practice questions on the areas north knows least, each with north's guess, made before you see it."""
@@ -316,11 +324,14 @@ class Readiness:
             if not text or len(questions) == _QUESTIONS:
                 continue
             agent = Counter(row["agent"] for row in by_area[area]).most_common(1)[0][0]
-            if (answer := await self._decider.guess_from_text(agent, text)) is not None:
-                questions.append(
-                    {"area": area, "agent": agent, "question": text, "guess": answer.decision, "why": answer.reason}
-                )
-        return questions
+            questions.append({"area": area, "agent": agent, "question": text})
+        if not questions:
+            return []
+        guesses = await self._decider.guess_many([(q["agent"], q["question"]) for q in questions])
+        return [
+            questions[place] | {"guess": guess.decision or _UNSURE, "why": guess.reason}
+            for place, guess in sorted(guesses.items())
+        ]
 
     def _keep_check(self, model: str, questions: list[dict[str, str]]) -> None:
         with open_db_connection(self._db_path) as conn:
@@ -394,16 +405,16 @@ def _score(area: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         "yeses_known": known,
     }
     if area == PAYMENTS:
-        return score | {"standing": Standing.RULES_ONLY, "needs": "Only your rules and your own words approve these."}
+        return score | {"standing": Standing.RULES_ONLY, "needs": ""}
     if not guessed:
-        return score | {"standing": Standing.TOO_FEW, "needs": "Not compared with north's guesses yet."}
+        return score | {"standing": Standing.TOO_FEW, "needs": ""}
     missing = {
-        ("compared decision", "compared decisions"): READY_DECISIONS - len(guessed),
+        ("decision to test on", "decisions to test on"): READY_DECISIONS - len(guessed),
         ("no", "noes"): READY_OF_EACH - len(noes),
         ("yes", "yeses"): READY_OF_EACH - len(yeses),
     }
     if short := [f"{count} more {one if count == 1 else many}" for (one, many), count in missing.items() if count > 0]:
-        return score | {"standing": Standing.TOO_FEW, "needs": f"Needs {', '.join(short)}."}
+        return score | {"standing": Standing.TOO_FEW, "needs": ", ".join(short)}
     ready = len(noes) - caught <= READY_MISSED_NOES and known >= READY_KNOWN_YESES * len(yeses)
     return score | {"standing": Standing.READY if ready else Standing.LEARNING, "needs": ""}
 

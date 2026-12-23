@@ -6,6 +6,7 @@ import { Approvals } from "./pages/Approvals";
 import { ArtifactPage, Artifacts } from "./pages/Artifacts";
 import { Memory } from "./pages/Memory";
 import { SettingsPage } from "./pages/Settings";
+import { READINESS_PATH, ReadinessPage } from "./readiness";
 import { NewSkillPage, SkillPage, Skills } from "./pages/Skills";
 import { SystemPage } from "./pages/System";
 import { NewToolPage, ToolPage, Tools } from "./pages/Tools";
@@ -72,6 +73,7 @@ export function App() {
     <Route path="/insights" element={<Navigate to="/system" replace/>}/>
     <Route path="/system" element={<SystemPage/>}/>
     <Route path="/settings" element={<SettingsPage/>}/>
+    <Route path={READINESS_PATH} element={<ReadinessPage/>}/>
     <Route path="/setup" element={<Setup/>}/>
     <Route path="*" element={<Navigate to="/" replace/>}/>
   </Route></Routes></DialogProvider>;
