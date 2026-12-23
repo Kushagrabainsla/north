@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from approval.effects import EffectLog
+    from approval.readiness import Readiness
     from approval.rejections import RejectionLog
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,7 @@ class Approvals:
         effects: EffectLog | None = None,
         rejections: RejectionLog | None = None,
         flow_of: Callable[[str], str] | None = None,
+        readiness: Readiness | None = None,
     ) -> None:
         self._policy = policy
         self._interaction = interaction
@@ -99,6 +101,8 @@ class Approvals:
         # The flow a task is a step of ("" for none), so a send is also checked against the flow's
         # earlier runs: each scheduled run is a new task (issue #82, item 4).
         self._flow_of = flow_of
+        # Keeps north's guess at each card you answer, for the meter in Settings. It decides nothing.
+        self._readiness = readiness
         # The exact actions a person approved in each task, so the task does not ask again when it retries one:
         # an approved `kasa off` that failed was asked about a second time by the agent that took over (#76, W4).
         # Kept in memory: after a restart north asks again, the safe way to forget.
@@ -304,6 +308,7 @@ class Approvals:
         card = self._card(request, task_id)
         if note:
             card = card.model_copy(update={"message": _with_note(card.message, note)})
+        self._foresee(card, request, task_id)
         with span("ask_person"):
             card = await self._interaction.ask_person(card, event=CardEvent.APPROVAL)
         verdict = Verdict.ALLOW if card.status == ApprovalDecision.APPROVED else Verdict.REFUSE
@@ -312,6 +317,16 @@ class Approvals:
         if card.status == ApprovalDecision.REJECTED and task_id and self._rejections is not None:
             self._rejections.record(task_id, request.action.named_paths(), request.action.summary)
         return Decision(verdict, "you decided", status=card.status)
+
+    def _foresee(self, card: Card, request: Request, task_id: str | None) -> None:
+        """Have north guess your answer to *card* while it waits, where Autonomous would have had to answer."""
+        action = request.action
+        if self._readiness is None or not self._policy.is_learning:
+            return
+        # Autonomous asks you about these too, so there is nothing to guess.
+        if request.requires_confirmation or action.changes_north or action.obviously_destructive:
+            return
+        self._readiness.foresee(card, lambda: self._policy.guess(action, task_id))
 
     def _record(self, request: Request, ruling: Ruling, task_id: str | None) -> None:
         """Leave a resolved card, with its reason, for an action decided without asking.

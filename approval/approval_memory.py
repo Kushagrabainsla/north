@@ -42,17 +42,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _REPLAYABLE = (ApprovalDecision.APPROVED, ApprovalDecision.REJECTED)
+# A practice question from the meter (approval.readiness). Your answer says what you like; it is not a
+# decision on anything north is about to do, so it never covers an action (approval.decider).
+PRACTICE_SOURCE = "readiness_check"
+_REPLAYABLE_ROWS = "fingerprint != '' AND decided_by = 'you' AND decision IN ('approved', 'rejected')"
 # Your latest approve/reject for each action: what replay answers with.
-_LATEST_REPLAYABLE = (
-    "SELECT MAX(id) AS id, COUNT(*) AS n FROM decisions "
-    "WHERE fingerprint != '' AND decided_by = 'you' AND decision IN ('approved', 'rejected') "
-    "GROUP BY fingerprint"
+_LATEST_REPLAYABLE = f"SELECT MAX(id) AS id, COUNT(*) AS n FROM decisions WHERE {_REPLAYABLE_ROWS} GROUP BY fingerprint"
+# The same as it stood before one decision: only what north knew then.
+_LATEST_REPLAYABLE_BEFORE = (
+    f"SELECT MAX(id) AS id, COUNT(*) AS n FROM decisions WHERE {_REPLAYABLE_ROWS} AND id < ? GROUP BY fingerprint"
 )
+_NO_LIMIT = 2**62  # an id no decision reaches
 # One decision as the memory decider reads it. ``text`` is the whole card; a row stored before
 # the card was kept has its title, and only without one the signature, which is cut in the
 # middle and so can say the opposite of the card.
 _DECISION_COLUMNS = (
-    "d.id, d.fingerprint, d.decision, d.chosen_option, d.decided_at, d.flow, d.reason, d.edited_fields, "
+    "d.id, d.fingerprint, d.decision, d.chosen_option, d.decided_at, d.flow, d.reason, d.edited_fields, d.card_source, "
     "COALESCE(NULLIF(d.summary, ''), NULLIF(d.title, ''), d.signature) AS text"
 )
 # Not your answers to north's questions about a rule: the rule itself is what counts, and once you remove it
@@ -240,6 +245,11 @@ class ApprovalMemory:
         # fingerprint -> decision, loaded lazily and kept in sync on record().
         self._cache: dict[str, str] | None = None
 
+    @property
+    def db_path(self) -> Path:
+        """The database your decisions are in, for the stores that sit beside them."""
+        return self._db_path
+
     def _ensure_cache(self) -> dict[str, str]:
         if self._cache is None:
             with open_db_connection(self._db_path) as conn:
@@ -288,7 +298,32 @@ class ApprovalMemory:
             return []
         return [dict(row) for row in rows]
 
-    async def matching(self, query: str, agent: str, *, approvals: int, answers: int) -> list[dict[str, object]]:
+    def first_decisions(self) -> list[dict[str, Any]]:
+        """Your approve or reject of each action, the first time you decided it, newest first.
+
+        What the meter compares north's guesses with (approval.readiness). A repeat proves nothing, and a
+        decision you withdrew is not used. The same card text counts once.
+        """
+        query = (
+            f"SELECT {_DECISION_COLUMNS}, d.card_id, d.agent, d.kind, d.spends FROM decisions d "
+            f"JOIN (SELECT MIN(id) AS id FROM decisions WHERE {_REPLAYABLE_ROWS} GROUP BY fingerprint) f "
+            "ON d.id = f.id ORDER BY d.id"
+        )
+        with open_db_connection(self._db_path) as conn:
+            rows = [dict(row) for row in conn.execute(query)]
+        first: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            first.setdefault((row["agent"], row["text"]), row)
+        return list(reversed(first.values()))
+
+    def drop_practice(self, card_id: str) -> None:
+        """Delete your answer to one practice question, which you took back."""
+        with open_db_connection(self._db_path) as conn:
+            conn.execute("DELETE FROM decisions WHERE card_id = ? AND card_source = ?", (card_id, PRACTICE_SOURCE))
+
+    async def matching(
+        self, query: str, agent: str, *, approvals: int, answers: int, before: int | None = None
+    ) -> list[dict[str, object]]:
         """Your decisions that match *query* best, whatever their age: what the memory decider reads.
 
         Two kinds, each with its own limit. Your latest approve or reject of each of *agent*'s
@@ -300,9 +335,11 @@ class ApprovalMemory:
         list after five newer ones, so a flow asked the same question again (issue #133). Now
         the text of each is compared with *query* by meaning, and by shared words when no
         vector can be made. The same text is ranked once, by its latest decision.
+
+        *before* reads only the decisions older than that one, by id.
         """
         try:
-            found_approvals, found_answers = await asyncio.to_thread(self._candidates, agent)
+            found_approvals, found_answers = await asyncio.to_thread(self._candidates, agent, before or _NO_LIMIT)
         except Exception:
             logger.warning("ApprovalMemory: failed to read decisions on %s", agent, exc_info=True)
             return []
@@ -318,19 +355,21 @@ class ApprovalMemory:
 
         return best(found_approvals, approvals) + best(found_answers, answers)
 
-    def _candidates(self, agent: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    def _candidates(self, agent: str, before: int) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Your latest approve or reject of each of *agent*'s actions, and your answers to any agent's questions."""
         with open_db_connection(self._db_path) as conn:
             approvals = conn.execute(
                 f"SELECT {_DECISION_COLUMNS}, l.n AS count "
-                f"FROM decisions d JOIN ({_LATEST_REPLAYABLE}) l ON d.id = l.id WHERE d.agent = ?",
-                (agent,),
+                f"FROM decisions d JOIN ({_LATEST_REPLAYABLE_BEFORE}) l ON d.id = l.id WHERE d.agent = ?",
+                (before, agent),
             ).fetchall()
             # An answer stored before the whole card was kept has only the card's title, such as
             # "North - Question". It says nothing of what was asked, and it matched every question
             # by those words, so it is not compared.
             answers = conn.execute(
-                f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d WHERE {_YOUR_ANSWERS} AND d.summary != ''"
+                f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d "
+                f"WHERE {_YOUR_ANSWERS} AND d.summary != '' AND d.id < ?",
+                (before,),
             ).fetchall()
         return _latest_of_each_text(approvals), _latest_of_each_text(answers)
 
@@ -373,7 +412,7 @@ class ApprovalMemory:
                 [(key, json.dumps(vector)) for key, vector in vectors.items()],
             )
 
-    def answers(self, limit: int) -> list[dict[str, object]]:
+    def answers(self, limit: int, *, before: int | None = None) -> list[dict[str, object]]:
         """Your answers to questions from any agent, newest first, in the shape of `matching`.
 
         An answer says what you want, whichever card asked. Your "Approve all 10" was on
@@ -383,11 +422,12 @@ class ApprovalMemory:
         ago in the same run counts, whatever its words.
         """
         query = (
-            f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d WHERE {_YOUR_ANSWERS} ORDER BY d.id DESC LIMIT ?"
+            f"SELECT {_DECISION_COLUMNS}, 1 AS count FROM decisions d WHERE {_YOUR_ANSWERS} AND d.id < ? "
+            "ORDER BY d.id DESC LIMIT ?"
         )
         try:
             with open_db_connection(self._db_path) as conn:
-                rows = conn.execute(query, (limit,)).fetchall()
+                rows = conn.execute(query, (before or _NO_LIMIT, limit)).fetchall()
         except Exception:
             logger.warning("ApprovalMemory: failed to read your answers", exc_info=True)
             return []
@@ -476,8 +516,8 @@ class ApprovalMemory:
             with open_db_connection(self._db_path) as conn:
                 conn.execute(
                     "INSERT INTO decisions (card_id, fingerprint, agent, signature, decision, chosen_option, reason, "
-                    "decided_by, card_source, title, summary, edited_fields, decided_at, flow, kind) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "decided_by, card_source, title, summary, edited_fields, decided_at, flow, kind, spends) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         card.id if card else "",
                         fp,
@@ -496,6 +536,7 @@ class ApprovalMemory:
                         datetime.now(UTC).isoformat(),
                         self._flow_for(card),
                         card.kind_of if card else "",
+                        bool(card and card.spends_money),
                     ),
                 )
         except Exception:

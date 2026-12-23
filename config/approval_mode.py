@@ -66,7 +66,10 @@ _DESCRIPTIONS: dict[ApprovalMode, str] = {
         "Asks only when that cannot decide: "
         "a step outside the workspace that nothing you said covers."
     ),
-    ApprovalMode.YOLO: "Never asks you: every approval is yes and every question gets the yes answer.",
+    ApprovalMode.YOLO: (
+        "Never asks you: every approval is yes and every question gets the yes answer. "
+        "It ignores your limits, and what you said never to do."
+    ),
 }
 
 # What YOLO answers to a question that offers no options, or none that says yes.

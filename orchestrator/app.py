@@ -33,6 +33,7 @@ from approval.decider import MemoryDecider
 from approval.effects import EffectLog
 from approval.interaction import UserInteraction
 from approval.policy import ApprovalPolicy
+from approval.readiness import Readiness
 from approval.rejections import RejectionLog
 from approval.store import ApprovalStore
 from approval.telegram import TelegramNotifier
@@ -47,6 +48,7 @@ from config.run_file import remove_run_file, write_run_file
 from config.security import keep_home_private, load_secret
 from config.server_url import listening_url, server_url
 from config.settings import settings
+from config.strategy import NorthSettings, WorkKind
 from flows import FlowRegistry, FlowRunStore
 from gateways.telegram import TelegramGateway
 from gateways.telegram_api import bot_username as telegram_bot_username
@@ -414,6 +416,12 @@ def _build_context_injector(deps) -> ContextInjector:
     )
 
 
+def _approvals_model(north_settings: NorthSettings) -> str:
+    """The model choice that answers approvals, as one word: "provider:model", or "auto:cruise"."""
+    choice = north_settings.model_for(WorkKind.APPROVALS)
+    return choice.model or f"auto:{choice.power.value}"
+
+
 def _configure_routers(
     app,
     orchestrator,
@@ -424,6 +432,7 @@ def _configure_routers(
     flow_registry,
     tool_registry,
     approval_memory=None,
+    readiness=None,
     flow_store=None,
     flow_runner=None,
 ) -> None:
@@ -460,6 +469,7 @@ def _configure_routers(
         north_home=settings.north_home,
         memory=deps.memory,
         approval_memory=approval_memory,
+        readiness=readiness,
         unattended_rules=deps.unattended_rules,
         card_continuations=deps.card_continuations,
         inference_router=deps.inference_router,
@@ -973,14 +983,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The one decision point every tool, agent and the orchestrator share.
     # Reads the mode at decision time, so a runtime change via the settings
     # API takes effect immediately - no restart.
+    decider = MemoryDecider(deps.memory, deps.cost_tracker, approval_memory)
     approval_policy = ApprovalPolicy(
         mode_provider=lambda: deps.north_settings.autonomy,
         unattended=UnattendedPolicy.from_settings(settings, store=unattended_rules),
         approval_memory=approval_memory,
-        decider=MemoryDecider(deps.memory, deps.cost_tracker, approval_memory),
+        decider=decider,
         # Which runs are chats, and what you said in them: the decider reads your messages,
         # and a no in a chat is a card you can overrule (issue #82, item 1).
         sessions=ConversationStore(settings.north_home / "web.db").session_of,
+    )
+    # How well north knows you: its guess at each card you answer, for the meter in Settings (#174).
+    readiness = Readiness(
+        approval_memory,
+        decider,
+        deps.cost_tracker,
+        model=lambda: _approvals_model(deps.north_settings),
     )
     # The approval layer: the one object every tool, flow, agent and the
     # orchestrator asks through.
@@ -1000,6 +1018,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         rejections=RejectionLog(settings.north_home / "approval_memory.db"),
         # Which flow a task is a step of, so a send is checked against the flow's earlier runs (#82, item 4).
         flow_of=flow_runs.flow_of,
+        readiness=readiness,
     )
     _step("loading skills")
     skill_registry, skill_selector = _build_skills(deps)
@@ -1146,6 +1165,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         flow_registry,
         tool_registry,
         approval_memory,
+        readiness=readiness,
         flow_store=flow_store,
         flow_runner=flow_runner,
     )

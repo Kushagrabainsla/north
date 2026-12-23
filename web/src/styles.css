@@ -752,7 +752,7 @@ button:not(:disabled):active { transform: translateY(1px); }
 .decision-overruled > small { font-size: 11px; }
 /* Setup uses the existing panels, segmented navigation and button variants.
    Page spacing is owned by .page, not extra margins on these panels. */
-.settings-grid > .browser-profiles, .settings-grid > .models-panel, .settings-grid > .connections-panel { grid-column: 1 / -1; }
+.settings-grid > .browser-profiles, .settings-grid > .models-panel, .settings-grid > .autonomy-panel, .settings-grid > .connections-panel { grid-column: 1 / -1; }
 .setup-reminder .panel-content { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 @media (max-width: 680px) {
   .setup-reminder .panel-content { align-items: flex-start; flex-direction: column; gap: 12px; }

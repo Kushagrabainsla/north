@@ -66,6 +66,8 @@ class ApiServices:
     conversation_store: Any | None = None
     # The approval decisions autonomous mode replays, read by the Memory page.
     approval_memory: Any | None = None
+    # How well north knows you, for Settings (approval.readiness). Shown only: it decides nothing.
+    readiness: Any | None = None
     # The editable safe-action list behind the `auto` tier, so the rules north
     # runs without asking can be read and changed on the page rather than only
     # in a source file.
