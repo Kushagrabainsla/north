@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from approval.interaction import APPROVAL_DEFAULT_OPTIONS, CardEvent, UserInteraction
 from approval.models import ApprovalDecision, Card, CardType, DecidedBy
-from approval.policy import Action, Answer, ApprovalPolicy, Ruling, Verdict, may_replay_yes
+from approval.policy import Action, Answer, ApprovalPolicy, Ruling, Verdict, may_replay_yes, needs_cover
 from approval.unattended import forbidden_reason
 from config.approval_mode import approve_option
 from utils.spans import span
@@ -342,7 +342,11 @@ class Approvals:
             action_key=request.action.describe(),
             # A rule is offered only for a yes that may stand for the next one: no send, spend or north setting.
             rule_scope=request.action.rule_scope if may_replay_yes(request.action) else "",
-            kind_of=request.action.kind_of,
+            # A harmless action needs no rule, so your answer to it is never followed by a question.
+            kind_of=request.action.kind_of if needs_cover(request.action) else "",
+            reaches_third_party=request.action.reaches_third_party,
+            spends_money=request.action.spends_money,
+            amount=request.action.amount,
         )
 
 

@@ -18,7 +18,7 @@ from typing import Any
 
 from agents import Agent, AgentPayload, AgentResult
 from agents.inbox import TaskInbox
-from approval import ApprovalDecision, Card, CardType, UserInteraction, standing_rules
+from approval import ApprovalDecision, Card, CardType, UserInteraction, coverage, standing_rules
 from approval.approval_memory import ApprovalMemory
 from approval.interaction import APPROVAL_DEFAULT_OPTIONS, CardEvent
 from approval.models import DecidedBy
@@ -78,6 +78,8 @@ def _task_folder(task_id: str, chosen: str) -> str:
     return chosen or handoff_dir_for(task_id)
 
 
+# The questions whose answer is a rule, kept as one and never as an answer of yours.
+_RULE_QUESTIONS = coverage.SOURCES | {standing_rules.SOURCE, standing_rules.DIGEST_SOURCE}
 # A person started these and can see how they went. A schedule or a webhook has nobody watching.
 _WATCHED_SOURCES = frozenset({LedgerSource.PROMPT, LedgerSource.MIC})
 
@@ -604,8 +606,8 @@ class Orchestrator:
         await self._learn_your_decision(card, decision, chosen_option, reason=reason, overruled=True)
         return overruled
 
-    async def _make_it_a_rule(self, card: Card, decision: str, chosen_option: str) -> None:
-        """Keep the rule your answer to an offer made, or offer to make your answer to *card* a rule.
+    async def _make_it_a_rule(self, card: Card, decision: str, chosen_option: str, reason: str) -> None:
+        """Keep the rule your answer to an offer made, or ask what your answer to *card* covers.
 
         Your answer taught north only that exact action, so the next LinkedIn profile asked again
         (approval.standing_rules). Never raises: the answer is recorded whatever happens here.
@@ -614,11 +616,18 @@ class Orchestrator:
             return
         try:
             resolved = self._approval_store.get(card.id) or card
-            if settled := standing_rules.answers(card, chosen_option, dict(resolved.response or {})):
+            rules = self._approval_memory.rules
+            if (terms := coverage.answer(card, chosen_option)) is not None:
+                rules.keep(card.agent, card.kind_of, rules.flow(card.task_id), card.source, terms)
+                if terms.reason:
+                    self._approval_memory.add_reason(card.about, terms.reason)
+            elif settled := standing_rules.answers(card, chosen_option, dict(resolved.response or {})):
                 for agent, scope, rule in settled:
                     standing_rules.keep(agent, scope, rule, self._approval_memory, card)
             elif (offer := standing_rules.offer(card, decision, self._approval_memory)) is not None:
                 await self._interaction.offer(offer, event=CardEvent.QUESTION)
+            elif ask := coverage.question(card, decision, reason, rules, self._approval_store.pending()):
+                await self._interaction.offer(ask, event=CardEvent.QUESTION)
         except Exception:
             logger.warning("Could not offer or keep a standing rule for card %s", card.id, exc_info=True)
 
@@ -637,7 +646,12 @@ class Orchestrator:
         # One row per decision, before anything else: replay reads it under the
         # card's action key (what the policy recalls by), and flows learn your
         # taste from it when the card is prepared work.
-        if self._approval_memory is not None:
+        about_a_rule = card.source in _RULE_QUESTIONS
+        if about_a_rule:
+            # The rule it makes is the whole of it. Kept as an answer too, it went on speaking for you after
+            # you removed the rule.
+            await self._make_it_a_rule(card, decision, chosen_option, reason)
+        elif self._approval_memory is not None:
             action_key = card.action_key if card.type == CardType.APPROVAL else ""
             self._approval_memory.record(
                 card.agent,
@@ -648,14 +662,17 @@ class Orchestrator:
                 reason=reason,
                 edited_fields=edited,
             )
-            await self._make_it_a_rule(card, decision, chosen_option)
+            await self._make_it_a_rule(card, decision, chosen_option, reason)
 
         # An answered question is a durable preference in the user's own words  -
         # record it from a *learnable* source (the extraction pipeline reads it),
         # phrased so the fact comes from the answer, not north's question. Every
         # other decision is an audit-only APPROVAL entry.
         is_clarification = (
-            card.type == CardType.QUESTION and decision == ApprovalDecision.ANSWERED and bool(chosen_option.strip())
+            card.type == CardType.QUESTION
+            and decision == ApprovalDecision.ANSWERED
+            and bool(chosen_option.strip())
+            and not about_a_rule
         )
         if is_clarification:
             source = LedgerSource.CLARIFICATION
@@ -664,7 +681,11 @@ class Orchestrator:
             ledger_input = f"north asked: {card.message}\nThe user answered: {chosen_option}"
         else:
             source = LedgerSource.APPROVAL
-            status = _APPROVAL_DECISION_STATUS.get(decision, LedgerStatus.REJECTED)
+            status = (
+                LedgerStatus.COMPLETED
+                if about_a_rule
+                else _APPROVAL_DECISION_STATUS.get(decision, LedgerStatus.REJECTED)
+            )
             action = f"approval_responded: {decision}"
             ledger_input = (
                 f"question: {card.message}\noptions: {', '.join(card.options)}"

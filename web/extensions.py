@@ -1101,6 +1101,7 @@ async def delete_flow(name: str) -> None:
         services.flow_store.remove_flow(name)
     if services.approval_memory is not None:
         services.approval_memory.forget_cards_titled(step_approval_title(name))
+        services.approval_memory.rules.forget_flow(name)
     _forget_authorship(flow.directory)
 
 
