@@ -1,4 +1,4 @@
-"""SQLite-backed confidence scores per (agent, tool). See README Section 7.5."""
+"""SQLite-backed confidence scores per (agent, tool). See docs/ARCHITECTURE.md Section 7.3."""
 
 from __future__ import annotations
 

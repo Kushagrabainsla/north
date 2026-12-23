@@ -1,4 +1,4 @@
-"""Tool ABC hierarchy. See README Section 7 and docs/CODING_STYLE.md Sections 7.3 and 16.1."""
+"""Tool ABC hierarchy. See docs/ARCHITECTURE.md Section 7 and docs/CODING_STYLE.md Sections 7.3 and 16.1."""
 
 from __future__ import annotations
 

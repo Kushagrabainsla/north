@@ -86,17 +86,37 @@ It has two buttons:
 - **No, ask me each time**. north keeps this answer too, and does not offer a rule for that kind of action again.
 
 A rule applies only in the safe and autonomous modes.
-north does not offer a rule for a send, a spend or a change to north's own settings.
+north does not offer this rule for a send, a payment or a change to north's own settings. For a send or a payment, it asks the question below.
 The offer goes to the **Inbox**, under **When you have a minute**.
+
+### Say what your answer covers
+
+Your answer to a card covers only that one action.
+After you answer a card that sends something, spends money or acts outside north's sandbox, north asks one time for each kind of action what your answer covers.
+
+After you approve, choose one:
+
+- **Only this one**: north makes no rule.
+- **Up to 10 a day**: north can do up to 10 more like it each day. To choose a different number, type it, for example "25 a day".
+- **All like this**: north can do each one like it.
+
+After you reject, choose what was wrong, or **Never do any like this**.
+
+- These rules let north act in the `autonomous` mode only. A rule works in the flow where you gave the answer. An answer outside a flow makes a rule for work outside flows.
+- **Never do any like this** applies in every flow, in the `safe` and `autonomous` modes.
+- For a payment, north offers a rule only when the button on the page shows one clear amount, for example "Pay $20.00". The rule stops above that amount.
+- If you do not answer, your answer covers only the one action.
+
+To see these rules, how much of a daily limit is used, or to remove one, open **Memory** and click the **Learned decisions** tab.
 
 ## The four approval modes
 
 | Mode | What north does without asking | When north asks you |
 | --- | --- | --- |
 | `ask` (default) | Runs work that only reads. | For every change. |
-| `safe` | Runs work that only reads, the actions on the **Safe actions** list, exact repeats of your past answers, and your rules. | For everything else. No model decides for you. |
+| `safe` | Runs work that only reads, the actions on the **Safe actions** list, exact repeats of your past answers, and your rules from **Make this a rule?**. | For each send and payment, and for everything else. No model decides for you. |
 | `autonomous` | Runs what `safe` runs. For everything else, decides for you from what north knows about you, your past answers and your rules. | When it cannot decide, for example a step outside the workspace, a message to a person or a payment that nothing you said covers. In a chat, also when it would say no. |
-| `yolo` | Says yes to every approval and gives the yes answer to every question. | Only for the few actions that always ask, for example a request to forget facts. |
+| `yolo` | Says yes to every approval and gives the yes answer to every question. It ignores your limits, and what you said never to do. | Only for the few actions that always ask, for example a request to forget facts. |
 
 Below `yolo`, these limits apply:
 
@@ -117,7 +137,7 @@ A tool that north could not read counts as one that sends, so north asks you abo
 ## Choose a mode
 
 Start in `ask`. When most of your answers repeat, move to `safe`.
-When north has your rules and facts, move to `autonomous`.
+When north knows how you decide, move to `autonomous`. The next section shows how to check that.
 Use `yolo` only when you accept every action north takes.
 
 To set the mode, do one of these steps:
@@ -129,6 +149,26 @@ To set the mode, do one of these steps:
 The mode applies to all of north: the dashboard, the terminal and Telegram.
 It stays until you set a different mode.
 To see the current mode, run `north status`.
+
+## See how well north knows you
+
+In the `ask` and `safe` modes, north guesses your answer to each card before you give it. It does not show you the guess.
+A page compares the guesses with your answers, so you can see when north is ready for `autonomous`.
+
+1. Open **Settings**. In the **Autonomy** panel, find **How well north knows you**.
+2. Click **Check now**. north tests itself on up to 40 of your past decisions, and the page opens.
+3. Read each area of your work: a flow, a repository or a website. The page says how often north would have wrongly said yes, and how many of your yeses it guessed.
+4. Optional: answer the **Practice questions**. north shows its guess after you answer. To remove an answer, click **Take back**.
+
+| Result | Meaning |
+| --- | --- |
+| **Ready** | Tested on 30 or more decisions, with at least 5 yeses and 5 noes. north wrongly said yes at most one time, and guessed at least 8 of 10 yeses. |
+| **Still learning** | Tested on enough decisions, but too many guesses were wrong. |
+| **Needs more answers** | There are too few decisions to say. |
+| **No score** | Payments. north never guesses there. |
+
+The page changes nothing. **Ready** does not turn on a mode, and a practice answer never approves a real action.
+A first check uses about 6 model calls. Each new card in `ask` and `safe` uses one more.
 
 ## The morning rules card
 

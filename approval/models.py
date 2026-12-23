@@ -1,6 +1,6 @@
 """Pydantic models and enums for the Approval Layer.
 
-See docs/CODING_STYLE.md Section 7.4 and README Section 9.
+See docs/CODING_STYLE.md Section 7.4 and docs/ARCHITECTURE.md Section 9.
 """
 
 from __future__ import annotations

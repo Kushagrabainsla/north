@@ -1,4 +1,4 @@
-"""Persistent job queue and cron scheduler for north. See README Section 11."""
+"""Persistent job queue and cron scheduler for north. See docs/ARCHITECTURE.md Section 11."""
 
 from jobs.base import JobProcessor
 from jobs.cron_store import UserCronStore

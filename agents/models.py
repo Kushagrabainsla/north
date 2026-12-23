@@ -1,4 +1,4 @@
-"""Models for the agent layer. See README Section 7 and docs/CODING_STYLE.md Section 15."""
+"""Models for the agent layer. See docs/ARCHITECTURE.md Section 7 and docs/CODING_STYLE.md Section 15."""
 
 from __future__ import annotations
 

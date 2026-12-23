@@ -1,5 +1,7 @@
 # North Improvement Roadmap
 
+> **Status: a record from July 2026.** The Now and Next lists are done, and the rest is not planned work. Some files it names have moved or gone. Current work is in the [GitHub issues](https://github.com/Kushagrabainsla/north/issues).
+
 ## Purpose
 
 This document captures **solution-level improvements** (not one-off bug fixes) for reliability, speed, and learning quality in North.

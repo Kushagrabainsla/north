@@ -1,4 +1,4 @@
-"""Agent layer for north. See README Section 7 and docs/CODING_STYLE.md Section 15."""
+"""Agent layer for north. See docs/ARCHITECTURE.md Section 7 and docs/CODING_STYLE.md Section 15."""
 
 from agents.base import Agent
 from agents.exceptions import (

@@ -1,6 +1,7 @@
 # North Web Interface Design
 
-Status: Proposed
+Status: Built. This is the design from before the dashboard existed, kept for its reasons. The dashboard as it is
+now is described in [`web/README.md`](../web/README.md), and its rules are in [CODING_STYLE](CODING_STYLE.md) §5.1.
 
 ## 1. Decision
 

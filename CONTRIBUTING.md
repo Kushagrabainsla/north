@@ -2,17 +2,23 @@
 
 north is a personal AI operating system. Before making changes, read:
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - the full system specification.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - how the whole system works.
+- [docs/MODULES.md](docs/MODULES.md) - what each package does, with a link to its README.
 - [docs/CODING_STYLE.md](docs/CODING_STYLE.md) - coding conventions and the process rules in Section 23.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/your-username/north
+git clone https://github.com/<your username>/north   # your fork
 cd north
 uv sync
 uv run pytest
+uv run north web --port 8010   # your copy, on its own port
 ```
+
+It uses `~/.north`, like an installed north. To keep the two apart, set `NORTH_HOME` to another folder. Settings are in [.env.example](.env.example).
+
+The dashboard is in `web/`. After a change there, run `npm ci`, `npm run build` and `npm test` in that folder, and commit `web/dist`.
 
 Tests must pass before any change is merged.
 
@@ -20,13 +26,13 @@ Tests must pass before any change is merged.
 
 Per `docs/CODING_STYLE.md` Section 21.3:
 
-### 1. Adding a new agent
+### 1. Adding a specialism
 
-Follows `docs/CODING_STYLE.md` Section 15 and `docs/ARCHITECTURE.md` Section 7. Briefly: drop a folder into `/agents/<name>/` with `agent.py`, `config.yaml`, and `prompts/system.md`. The Orchestrator discovers it at startup. `north agent create` scaffolds all of this for you. See `agents/coder/` for a worked example.
+North is the one agent (`docs/CODING_STYLE.md` Section 15). A new specialism is a skill on north, not a new agent: write a `SKILL.md` in `resources/builtin-skills/<name>/`. See `skills/README.md` for the format, and `resources/builtin-skills/authoring-a-north-skill/` for how to write a good one.
 
 ### 2. Adding a new tool
 
-Follows `docs/CODING_STYLE.md` Section 16 and `docs/ARCHITECTURE.md` Section 7.4. Briefly: implement the `Tool` ABC and drop the file in the appropriate organizational `tools/` subdirectory. `ToolRegistry` discovers it automatically and makes it eligible to every agent; task-time retrieval decides when its schema is shown.
+Follows `docs/CODING_STYLE.md` Section 16 and `docs/ARCHITECTURE.md` Section 7.2. Briefly: implement the `Tool` ABC and put the file in `tools/universal/` or `tools/specialized/`. `ToolRegistry` finds it by itself. A tool that changes something describes the change in `describe()` and never decides if it may run; add its answer to `tests/unit/architecture/test_approval_layer.py`.
 
 ### 3. Running the test suite
 

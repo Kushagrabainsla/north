@@ -1,4 +1,4 @@
-"""Abstract interface for the persistent job queue. See README Section 11."""
+"""Abstract interface for the persistent job queue. See docs/ARCHITECTURE.md Section 11."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ class JobProcessor(ABC):
 
     The processor stores jobs and hands them out to a runner. It does NOT
     execute jobs itself - actual agent dispatch lives in the Orchestrator
-    (README Section 11.2).
+    (docs/ARCHITECTURE.md Section 11.2).
     """
 
     @abstractmethod

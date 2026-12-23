@@ -1,4 +1,4 @@
-"""Pydantic models and enums for the Ledger. See README Section 4."""
+"""Pydantic models and enums for the Ledger. See docs/ARCHITECTURE.md Section 4."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from utils.time import utcnow
 
 
 class LedgerSource(StrEnum):
-    """Origin of a Ledger entry. Canonical list - see README Section 4.3."""
+    """Origin of a Ledger entry. Canonical list - see docs/ARCHITECTURE.md Section 4.3."""
 
     PROMPT = "prompt"
     MIC = "mic"
@@ -33,7 +33,7 @@ class LedgerSource(StrEnum):
 
 
 class LedgerStatus(StrEnum):
-    """Lifecycle status of a Ledger entry. See README Section 4.2 schema."""
+    """Lifecycle status of a Ledger entry. See docs/ARCHITECTURE.md Section 4.2 schema."""
 
     COMPLETED = "completed"
     PENDING = "pending"
@@ -96,7 +96,7 @@ class LedgerSummary(BaseModel):
 class LedgerEntry(BaseModel):
     """One immutable record in the append-only audit trail.
 
-    Schema mirrors README Section 4.2. Two output fields are intentional:
+    Schema mirrors docs/ARCHITECTURE.md Section 4.2. Two output fields are intentional:
     `output` is a human-readable summary for the UI; `agent_output` is the
     full structured JSON used to reconstruct Task Context on failure recovery.
     """
