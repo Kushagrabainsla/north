@@ -886,6 +886,7 @@ class BrowserTool(Tool):
     name = "browser"
     is_mutating = False
     model_reads_formatted = True
+    reads_outside = True
     # The page after an action, and an inspect's tree: each newer one makes the older ones out of date.
     view_markers = ("### Page now", "### Accessibility Tree")
     _MUTATING_ACTIONS = frozenset(

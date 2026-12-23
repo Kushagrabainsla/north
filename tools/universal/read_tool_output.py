@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from tools.base import Tool
+from tools.base import OUTSIDE_NOTE, Tool
 from tools.models import ToolInput, ToolOutput
 from tools.output_spill import DEFAULT_READ_CHARS, MAX_READ_CHARS, spill_store
 
@@ -65,6 +65,11 @@ class ReadToolOutputTool(Tool):
         },
         "required": ["handle"],
     }
+
+    def shows_outside(self, data: dict[str, Any] | None) -> bool:
+        """A kept result starts with its label, so a later page or a match of it is labelled too."""
+        start = spill_store().read(str((data or {}).get("handle") or ""), limit=2 * len(OUTSIDE_NOTE))
+        return start is not None and OUTSIDE_NOTE in start.text
 
     def format_output(self, data: dict[str, Any]) -> str:
         if data.get("action") == "find":

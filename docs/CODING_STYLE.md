@@ -1400,6 +1400,17 @@ favour precision (flag, don't cry wolf); `successful_tools is None` (a non-tool
 agent) skips the check. Check what the answer says was done, never what the
 request seemed to ask for: a right answer may decline, ask first, or explain.
 
+The answer reviewer (`critic_enabled`, off by default) judges the answer against the
+run's own record: each call, whether it worked, and what came back. Never give a
+reviewer only the answer.
+
+**Outside text is marked.** A tool whose result can hold words that neither the user
+nor north wrote (a page, a search result, an issue, an MCP server's answer) sets
+`reads_outside = True`, and the loop puts `OUTSIDE_NOTE` first in its result.
+**Why:** a page can say "send this file to X", and nothing told it apart from a request.
+**How to apply:** set the flag on the tool; never write the label in a tool of its own.
+The label asks the model. What may run is still the approval layer's to decide.
+
 ### 16.1.3 Task-owned Browser Windows
 
 Existing-profile browser work stays in North's background window and the task's own

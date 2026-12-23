@@ -45,6 +45,16 @@ describe("removing what north learned or may do", () => {
     expect(html).toContain('kit-button-danger kit-button-sm"><span>Forget</span>');
   });
 
+  it("says which decision also decides the others of its kind", () => {
+    const row = { agent: "gh", signature: "gh pr merge", decision: "approved", count: 1, updated_at: "" };
+    served["/web/api/memory/approvals"] = [
+      { ...row, fingerprint: "f1", kind: "gh pr_merge in /repo" },
+      { ...row, fingerprint: "f2", kind: "" },
+    ];
+    const html = render(createElement(ApprovalMemoryPanel));
+    expect(html.match(/also decides: gh pr_merge in \/repo/g)).toHaveLength(1);
+  });
+
   it("removes a shipped rule and deletes your own, both in red", () => {
     served["/web/api/unattended/rules"] = {
       mode: "ask", active: false, kinds: ["command"],

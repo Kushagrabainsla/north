@@ -78,6 +78,9 @@ def _task_folder(task_id: str, chosen: str) -> str:
     return chosen or handoff_dir_for(task_id)
 
 
+# A person started these and can see how they went. A schedule or a webhook has nobody watching.
+_WATCHED_SOURCES = frozenset({LedgerSource.PROMPT, LedgerSource.MIC})
+
 # Ledger status recorded for each approval-card decision. Answers to questions are
 # handled separately (recorded as learnable clarifications), so they are absent here.
 _APPROVAL_DECISION_STATUS: dict[str, LedgerStatus] = {
@@ -1415,7 +1418,9 @@ class Orchestrator:
         self, task_id: str, agent: Agent, result: AgentResult, payload: AgentPayload | None = None
     ) -> None:
         """Write the result to the ledger, and tell you, or ask you, as it needs."""
-        await self._auditor.audit(task_id, agent, result, payload)
+        request = self._requests.get(task_id)
+        watched = request is None or request.source in _WATCHED_SOURCES
+        await self._auditor.audit(task_id, agent, result, payload, watched=watched)
         # Verification/self-repair can refine the result after Agent.run() first
         # persisted it. Keep the run index aligned with the final audited output.
         if result.run_id and agent.deps.agent_run_store is not None:
