@@ -37,6 +37,8 @@ for _ in range(agent_max_iterations):   # NORTH_AGENT_MAX_ITERATIONS, default 12
 
 Within one iteration, read-only tool calls run in parallel, while mutating calls run one at a time under a per-workspace lock so two edits to the same file cannot race. The last four tools are synthetic: they are served by the loop, not the tool registry. Three of them wait for you through the shared user-interaction mediator.
 
+**The step limit** (`agents/step_limit.py`): a run that uses all its steps gets one more call to write what it finished and what is left. No tool runs in it, and north itself states that the run was cut off.
+
 **Stuck detection** (`agents/repeated_calls.py`): the same call that gives the same result gets a note at 3 times, and ends the run at 6. One run had made one checkbox call about 60 times.
 
 ---

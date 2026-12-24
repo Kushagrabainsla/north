@@ -38,6 +38,7 @@ from agents.models import AgentPayload
 from agents.reasoning import ReasoningStreamSplitter, strip_reasoning
 from agents.repeated_calls import NOTE_AT, RepeatedCalls, stopped_answer, with_repeat_note
 from agents.schemas import ASK_USER_SCHEMA, FIND_TOOLS_SCHEMA, REQUEST_APPROVAL_SCHEMA, REQUEST_SECRET_SCHEMA
+from agents.step_limit import NOT_RUN, SUMMARY_LINE, SUMMARY_TRIES, WRITE_SUMMARY, limit_answer
 from agents.tool_output_reduction import salient_excerpt
 from agents.tool_results import extract_success as _extract_success
 from agents.tool_results import failed_json as _failed_json
@@ -144,6 +145,13 @@ def _tool_schemas(tool_map: dict[str, Tool], *, allow_questions: bool = True) ->
     asking = (REQUEST_APPROVAL_SCHEMA, ASK_USER_SCHEMA, REQUEST_SECRET_SCHEMA) if allow_questions else ()
     internal = [FIND_TOOLS_SCHEMA, *asking]
     return [_with_purpose(schema) for schema in [tool_map[name].schema() for name in sorted(tool_map)] + internal]
+
+
+def _offered_tools(payload: AgentPayload, tool_map: dict[str, Tool]) -> list[dict]:
+    """The tool definitions this run may see now: a quick read-only run is not shown the ones that change things."""
+    if payload.execution_profile == "quick_readonly":
+        tool_map = {name: tool for name, tool in tool_map.items() if not tool.is_mutating}
+    return _tool_schemas(tool_map, allow_questions=payload.allow_questions)
 
 
 def _with_purpose(schema: dict) -> dict:
@@ -258,7 +266,9 @@ class _RunTally:
             return "blocked"
         return "waiting_for_user" if self.left_for_user else "response_ready"
 
-    def answer(self, output: str, summary: str, *, outcome: str | None = None) -> dict[str, Any]:
+    def answer(
+        self, output: str, summary: str, *, outcome: str | None = None, at_step_limit: bool = False
+    ) -> dict[str, Any]:
         return _final_answer(
             output,
             summary,
@@ -275,6 +285,7 @@ class _RunTally:
             evidence_actions=self.successful_tool_actions,
             outcome=outcome or self.outcome(),
             tried_change=self.tried_change,
+            at_step_limit=at_step_limit,
         )
 
 
@@ -651,12 +662,7 @@ class AgenticLLMAgent(LLMAgent):
             # Refresh tool_map each iteration so tools hot-loaded mid-task
             # (e.g. by create_tool) are immediately available to the LLM.
             _sync_hot_loaded_tools(self._deps, tool_map, known_registry_tools)
-            visible_tools = (
-                {name: tool for name, tool in tool_map.items() if not tool.is_mutating}
-                if payload.execution_profile == "quick_readonly"
-                else tool_map
-            )
-            tools = _tool_schemas(visible_tools, allow_questions=payload.allow_questions)
+            tools = _offered_tools(payload, tool_map)
             token_cb = self._make_token_callback(payload.task_id)
 
             try:
@@ -725,11 +731,49 @@ class AgenticLLMAgent(LLMAgent):
                 answer = stopped_answer(tally.repeats.stuck)
                 return tally.answer(answer, answer[:_SUMMARY_CHARS], outcome="blocked")
 
-        return tally.answer(
-            "Reached the maximum number of reasoning steps without a final answer.",
-            "Iteration limit reached",
-            outcome="blocked",
+        await self._read_your_messages(payload, messages, messages_read)
+        summary = await self._write_last_summary(
+            payload, messages, _offered_tools(payload, tool_map), tally, compact_tokens
         )
+        answer = limit_answer(self._deps.agent_max_iterations, summary, tally.successful_tool_calls)
+        return tally.answer(answer, SUMMARY_LINE, outcome="blocked", at_step_limit=True)
+
+    async def _write_last_summary(
+        self, payload: AgentPayload, messages: list[dict], tools: list[dict], tally: _RunTally, compact_tokens: int
+    ) -> str:
+        """What the run finished and what is left, in the model's words; "" when it wrote nothing.
+
+        No tool call runs here. The tools are still offered: a provider can refuse a conversation that
+        holds tool calls when none is, and taking them away would throw the cached prompt away.
+        With no model to write it, the run waits for one as at any step, and starts again here.
+        """
+        await self._heartbeat(payload)
+        await self._compact_for_next_call(
+            messages, tally.last_tokens_in, tally.last_model_used, compact_tokens, payload.task_id
+        )
+        messages.append({"role": "user", "content": _NORTH_NOTE + WRITE_SUMMARY})
+        for attempt in range(1, SUMMARY_TRIES + 1):
+            token_cb = self._make_token_callback(payload.task_id)
+            try:
+                response = await self._complete_waiting_out_limits(messages, tools, payload, token_cb)
+            except Exception as exc:
+                if missing_resource(exc):
+                    raise
+                # The work is done and paid for: a failed summary must not fail the run, which would start it over.
+                logger.warning("No summary at the step limit for task %s", payload.task_id, exc_info=True)
+                return ""
+            if token_cb is not None:
+                await token_cb.flush()
+            tally.add(response)
+            step = self._deps.agent_max_iterations + attempt
+            await self._emit_prompt_profile(payload, step, messages, tools, response)
+            await self._record_provider_metadata(payload, response)
+            if not response.calls:
+                return normalize_dashes(strip_reasoning(response.content or "")).strip()
+            self._append_tool_call_exchange(messages, [(call, NOT_RUN, False) for call in response.calls])
+            if self._deps.stream_manager is not None:
+                await self._deps.stream_manager.emit(payload.task_id, "stream_reset", {})
+        return ""
 
     async def _still_to_do(self, payload: AgentPayload, tool_map: dict[str, Tool]) -> str:
         """What this run's tools say must happen before the task may end, or "" when nothing."""
@@ -1887,6 +1931,7 @@ def _final_answer(
     evidence_actions: dict[str, int] | None = None,
     outcome: str = "response_ready",
     tried_change: bool = False,
+    at_step_limit: bool = False,
 ) -> dict[str, Any]:
     return {
         "output": output,
@@ -1896,6 +1941,8 @@ def _final_answer(
             "evidence_actions": evidence_actions or {},
             "outcome_status": outcome,
             "tried_change": tried_change,
+            # The run was cut off, so nothing may start it again by itself (orchestrator/result_audit.py).
+            "at_step_limit": at_step_limit,
         },
         "requires_approval": False,
         "has_question": False,

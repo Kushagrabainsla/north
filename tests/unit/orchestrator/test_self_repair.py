@@ -80,6 +80,20 @@ async def test_the_correction_pass_is_told_what_was_done_and_cannot_ask_again() 
     assert repair.request == _TASK
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("at_step_limit", "corrections"), [(False, 1), (True, 0)])
+async def test_a_run_stopped_at_the_step_limit_is_not_started_again(at_step_limit: bool, corrections: int) -> None:
+    """A correction is a run with all its steps again, so it would pass the limit. The claim is still marked."""
+    agent = _Agent()
+    result = _finished_run()
+    result.data["at_step_limit"] = at_step_limit
+
+    await ResultAuditor(journal=_Journal()).verify_claims("t1", agent, result, AgentPayload(task_id="t1", prompt=_TASK))
+
+    assert len(agent.payloads) == corrections
+    assert ("Unverified claims" in result.output) is at_step_limit
+
+
 def test_a_run_that_may_not_ask_is_not_offered_the_question_tools() -> None:
     names = lambda schemas: {s.get("function", s).get("name") for s in schemas}  # noqa: E731
 

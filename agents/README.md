@@ -16,6 +16,7 @@ The `agents` package is the agent layer of north. North has one agent, `NorthAge
 | `schemas.py` | `FIND_TOOLS_SCHEMA`, `ASK_USER_SCHEMA`, `REQUEST_SECRET_SCHEMA`, `REQUEST_APPROVAL_SCHEMA` | JSON schemas of the built-in loop tools. |
 | `context_compaction.py` | `compact_if_needed`, `compact_history`, `context_window_for`, `estimate_messages_tokens` | Keeps the conversation inside the context window. Summarises old tool results with a model, or reduces them without a model. |
 | `tool_output_reduction.py` | `salient_excerpt` | Cuts long tool output and keeps errors, `file:line` locations, declarations and diff anchors. |
+| `step_limit.py` | `limit_answer`, `WRITE_SUMMARY` | What a run says when it used all its steps: what it finished and what is left. |
 | `repeated_calls.py` | `RepeatedCalls`, `NOTE_AT`, `STOP_AT` | Counts the same call that gives the same result: a note at 3 times, the run stops at 6. |
 | `reasoning.py` | `strip_reasoning`, `ReasoningStreamSplitter` | Removes `<thought>`, `<thinking>` and `<reasoning>` blocks. The stream and the stored answer use the same rules. |
 | `inbox.py` | `TaskInbox` | Holds the messages the user sends a running task (CODING_STYLE §15.4). |

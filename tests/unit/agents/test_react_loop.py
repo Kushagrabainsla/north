@@ -625,8 +625,8 @@ async def test_max_iterations_returns_graceful_fallback(tmp_path: Path) -> None:
     agent._deps.agent_max_iterations = 3
 
     result = await agent.run(AgentPayload(task_id="t5", prompt="Never ends."))
-    assert iterations_called == 3
-    assert "maximum" in result.output.lower() or "iteration" in result.output.lower()
+    assert iterations_called == 3 + 2  # the steps, then two tries at a summary (test_step_limit.py)
+    assert "stopped at its limit of 3 steps" in result.output
 
 
 # ---------------------------------------------------------------------------
