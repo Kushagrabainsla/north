@@ -134,7 +134,8 @@ class ResultAuditor:
         if not violations:
             return
 
-        if self._self_repair and payload is not None:
+        # A correction is a new run with all its steps: after the step limit it would only pass the limit.
+        if self._self_repair and payload is not None and not (result.data or {}).get("at_step_limit"):
             violations = await self._attempt_self_repair(task_id, agent, result, payload, violations)
             if not violations:
                 return

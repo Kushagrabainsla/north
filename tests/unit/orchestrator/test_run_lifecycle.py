@@ -137,3 +137,25 @@ async def test_a_step_whose_agent_was_blocked_does_not_complete_the_run(tmp_path
 
     assert run.status == "paused"
     assert "could not finish" in run.error
+    assert "was refused" in run.error
+
+
+class _CutOff(FakeAgent):
+    async def run(self, payload):
+        self.payloads.append(payload)
+        return AgentResult(
+            output="Saved 3 of 5 pages. Pages 4 and 5 are left.",
+            summary="Stopped at the step limit, before it finished",
+            data={"outcome_status": "blocked", "at_step_limit": True},
+        )
+
+
+async def test_a_step_cut_off_at_the_step_limit_says_what_is_left(tmp_path: Path) -> None:
+    runner = FlowRunner(
+        _users_flow(tmp_path, _ONE_STEP), FakeAgents(_CutOff()), _skills(tmp_path), FlowRunStore(tmp_path / "r.db")
+    )
+
+    run = await runner.run("demo", inputs={"journal_path": "/j.txt"}, trigger="test", test_mode=True)
+
+    assert run.status == "paused"
+    assert "Pages 4 and 5 are left" in run.error

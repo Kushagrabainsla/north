@@ -740,12 +740,15 @@ class FlowRunner:
                 # The agent's record says what was asked of it did not happen: a change was
                 # refused or failed, or it hit a limit. Not a completed step, whatever it wrote.
                 if (result.data or {}).get("outcome_status") == "blocked":
+                    # Cut off at the step limit, its answer says what it finished and what is left.
+                    cut_off = (result.data or {}).get("at_step_limit")
+                    said = result.output if cut_off else result.summary or result.output
                     return self._store.update(
                         run.run_id,
                         status="paused",
                         current_step=index,
                         outputs=outputs,
-                        error=f"Step '{step.name}' could not finish: {result.summary or result.output}"[:2_000],
+                        error=f"Step '{step.name}' could not finish: {said}"[:2_000],
                     )
                 written: list[str] = []
 

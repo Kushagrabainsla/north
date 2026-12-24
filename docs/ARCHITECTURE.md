@@ -628,7 +628,7 @@ loop (at most 120 steps, NORTH_AGENT_MAX_ITERATIONS):
     continue
 ```
 
-**When it stops without an answer.** At 120 steps the run ends as blocked. The same call that gives the same result gets a note at 3 times and ends the run at 6 (`agents/repeated_calls.py`).
+**When it stops without an answer.** At 120 steps the run gets one more model call that may only write: it says what is finished and what is left, and the run ends as blocked (`agents/step_limit.py`). The same call that gives the same result gets a note at 3 times and ends the run at 6 (`agents/repeated_calls.py`).
 
 **Token streaming (Section 8.7):** when the model produces a text response (the final answer), individual tokens are forwarded to the caller via an async `token_callback`.  `AgenticLLMAgent` passes a callback that emits `token` SSE events, so every open interface shows the answer as it is written.
 
