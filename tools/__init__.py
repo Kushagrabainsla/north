@@ -1,4 +1,4 @@
-"""Tool layer for north. See README Section 7."""
+"""Tool layer for north. See docs/ARCHITECTURE.md Section 7."""
 
 from tools.base import Tool
 from tools.confidence import (

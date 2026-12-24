@@ -23,6 +23,7 @@ The package also keeps tasks alive across restarts, streams live events, and con
 | `flow_tasks.py` | `FlowTaskRecord` | Writes the name and lifecycle rows of a flow run that is a task of its own (a schedule's run, a run from the Flows page), from `FlowRunStore`'s change listener. At startup, `fill_missing` writes the rows older runs lack. The rows have source `flow`, so task notes and learning do not start for them. `step_rerun` writes a `step_checks_failed` row when a step's result fails its checks and the step runs again; `fill_missing` writes it for older reruns, from the second run's prompt. |
 | `stream.py` | `EventStreamManager` | In-process publish/subscribe of task events for the SSE routes, with a replay buffer. |
 | `idempotency.py` | `IdempotencyCache`, `idempotency_key` | Joins duplicate submissions (for example a webhook sent twice) into one task. |
+| `provider_messages.py` | `ProviderMessages` | Puts a provider's own message (no credit, a rejected key) on the dashboard, and takes it away when the provider works again. |
 | `plan_store.py` | `PlanStore`, `PlanStep` | In-memory checklist for each task, used by the `update_plan` tool. |
 
 ### Durable state and recovery

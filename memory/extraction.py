@@ -1,6 +1,6 @@
 """Extraction pipeline: reads new Ledger entries and appends insights to context documents.
 
-See README Section 5.4.
+See docs/ARCHITECTURE.md Section 5.4.
 """
 
 from __future__ import annotations

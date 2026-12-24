@@ -1,4 +1,4 @@
-"""Models and enums for the Inference Router. See README Section 8."""
+"""Models and enums for the Inference Router. See docs/ARCHITECTURE.md Section 8."""
 
 from __future__ import annotations
 

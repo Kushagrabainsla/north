@@ -1,6 +1,6 @@
 """Inference layer for north - multi-provider chat completion, embeddings, and transcription.
 
-See README Section 8 and `docs/CODING_STYLE.md` Section 6.1.
+See docs/ARCHITECTURE.md Section 8 and `docs/CODING_STYLE.md` Section 6.1.
 """
 
 from inference.base import InferenceRouter

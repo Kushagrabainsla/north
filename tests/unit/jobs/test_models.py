@@ -1,4 +1,4 @@
-"""Tests for jobs models and enums (README Section 11.1)."""
+"""Tests for jobs models and enums (docs/ARCHITECTURE.md Section 11.1)."""
 
 from __future__ import annotations
 

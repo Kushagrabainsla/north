@@ -31,7 +31,7 @@ The page has one row of tabs:
 | **Soul** | north's character and voice. | When you want north to talk in a different way. |
 | **Facts** | Short facts about you, such as your work and your preferences. | When a fact is wrong, old or missing. |
 | **Episodes** | Notes of past tasks. north uses them to recognize a situation that it was in before. | You cannot edit them. |
-| **Learned decisions** | Your approve and reject decisions, which north repeats. | When north must ask you again. |
+| **Learned decisions** | Your approve and reject decisions, which north repeats, and the rules you made from them. | When north must ask you again. |
 | **Safe actions** | The actions that north can do without asking, in safe and autonomous mode. | When you want to allow or stop an action. |
 
 ## Edit a document
@@ -146,7 +146,7 @@ The facts that north finds appear on the **Facts** tab. Correct or delete them t
 
 These two tabs come from your approvals:
 
-- **Learned decisions**: Each time you approve or reject an action, north records your decision. When a matching action comes up, north repeats your decision. To make north ask again, click **Forget**, then **Forget decision**.
+- **Learned decisions**: Each time you approve or reject an action, north records your decision. When the same action comes up in safe or autonomous mode, north repeats your decision. It never repeats a yes to a send or a payment. To make north ask again, click **Forget**, then **Forget decision**. The tab also lists what your answers cover, for example "up to 10 a day". To delete one of these rules, click **Remove**.
 - **Safe actions**: These rules apply only in safe and autonomous mode. To add one, choose a **Kind**, type the **Action** and click **Add rule**. Two things are never on this list: sending something to another person, and spending money.
 
 ## Use the terminal
@@ -167,7 +167,7 @@ north keeps its memory in `~/.north` on your computer. If you set `NORTH_HOME`, 
 
 - `memory.db` holds the documents and your profile.
 - `facts.db` holds your facts. `episodic.db` holds the episodes.
-- `approval_memory.db` holds learned decisions and safe actions.
+- `approval_memory.db` holds learned decisions, rules, safe actions and north's guesses at your answers.
 - `memory_use.db` holds, for each fact, note and profile section, how often a task got it and used it.
 - `backups` holds up to 7 snapshots of the memory files. A snapshot is a copy, so a deleted fact can stay in an older snapshot.
 

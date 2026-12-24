@@ -1,4 +1,4 @@
-"""Models and enums for the persistent job queue. See README Section 11."""
+"""Models and enums for the persistent job queue. See docs/ARCHITECTURE.md Section 11."""
 
 from __future__ import annotations
 

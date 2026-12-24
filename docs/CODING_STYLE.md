@@ -89,7 +89,7 @@ class LinkedInSearchTool(Tool):
 
 ### 2.3 LSP - Liskov Substitution
 
-Any concrete implementation must be fully substitutable for its ABC. Code written against `ContextStore` must work identically with `FileContextStore` or a future `DBContextStore`. Subclasses must not raise on methods the parent supports, narrow argument types, or widen return types.
+Any concrete implementation must be fully substitutable for its ABC. Code written against `ContextStore` must work identically with `SQLiteContextStore` or a fake one in a test. Subclasses must not raise on methods the parent supports, narrow argument types, or widen return types.
 
 ### 2.4 ISP - Interface Segregation
 
@@ -129,7 +129,7 @@ Use these where they fit. Do not invent new structural patterns without a strong
 | **Registry** | `AgentRegistry` and `ToolRegistry` discover members at runtime (filesystem walks and a global tool catalog). Adding a member requires no registry code change. |
 | **Template Method** | The `Agent` ABC fixes the `run()` skeleton (load context → load tools → `_execute()` → format result). Subclasses override `_execute()` only. |
 | **Repository** | `LedgerWriter`, `ContextStore`, `JobProcessor` expose domain methods; the storage engine (SQLite, files) is hidden behind them. |
-| **Factory** | `AgentFactory` builds agents from a folder path. `CardFactory` picks the right card type from an `AgentResult`'s classification flags. |
+| **Factory** | `inference/factory.py:build_router()` builds the router from the connected providers. `Card.new()` and `LedgerEntry.new()` fill in what every card and entry needs. |
 | **Observer** | The Ledger is a passive observer: components fire-and-forget via `spawn(ledger.write(...), name=...)` (`utils/tasks.py`); the extraction pipeline reads new entries on its own loop. No pub/sub framework. |
 
 ---
@@ -138,11 +138,11 @@ Use these where they fit. Do not invent new structural patterns without a strong
 
 ### 4.1 Functions Do One Thing
 
-If you can meaningfully extract another function, the current one is doing too much. The Orchestrator's `process_task()` reads like a sentence: `classify_intent → check_north_star_alignment → build_execution_plan → execute_plan`. No step's logic lives inside the parent.
+If you can meaningfully extract another function, the current one is doing too much. The Orchestrator's `_run_pipeline()` reads like a sentence: handle a settings command, check the goals (`_stage_north_star`), run north (`_run_north`). No step's logic lives inside the parent.
 
 ### 4.2 Names Explain Intent
 
-Never use `handle`, `process`, `manage`, `do`, or `run` alone. Name the specific action: `classify_intent`, `run_agent_for_task`, `extract_context_deltas_from_ledger`.
+Never use `handle`, `process`, `manage`, `do`, or `run` alone. Name the specific action: `classify_error`, `resume_paused_task`, `recover_interrupted_tasks`.
 
 ### 4.3 Functions Are Short
 
@@ -272,7 +272,7 @@ Every Pydantic model is defined once in its module's `models.py`. Other modules 
 
 ### 5.5 Enums Replace All Repeated Strings
 
-Any string that appears in more than one file is an enum, defined once and imported. The canonical example is `LedgerSource` (Section 4.3 of the README) and `LedgerStatus`, both in `ledger/models.py`:
+Any string that appears in more than one file is an enum, defined once and imported. The canonical example is `LedgerSource` (docs/ARCHITECTURE.md Section 4.3) and `LedgerStatus`, both in `ledger/models.py`:
 
 ```python
 class LedgerSource(str, Enum):
@@ -308,8 +308,8 @@ class LedgerStatus(str, Enum):
 These abstract base classes must exist. Every concrete implementation fulfills exactly one of these. No other component depends on a concrete class directly.
 
 ```
-memory/base.py         ContextStore      <- FileContextStore (v1), DBContextStore (future)
-memory/base.py         MemoryGateway     <- LocalMemoryGateway (single gated read path)
+memory/base.py         ContextStore      <- SQLiteContextStore
+memory/base.py         MemoryGateway     <- LocalMemoryGateway (the one door to memory)
 ledger/base.py         LedgerWriter      <- SQLiteLedgerWriter
 inference/base.py      InferenceRouter   <- ModelDispatcher (multi-provider)
 approval/base.py       Notifier          <- TerminalNotifier (default), TelegramNotifier
@@ -320,7 +320,7 @@ jobs/base.py           JobProcessor      <- SQLiteJobProcessor
 
 ### 6.2 Interfaces Are Small and Focused
 
-Each ABC declares only the methods every implementation must support. Optional behavior splits into additional ABCs (ISP, Section 2.4). The `search()` placeholder on `ContextStore` is intentional - it raises in v1's `FileContextStore` and gets a real implementation in `DBContextStore` later. See README Section 5.2 for the canonical definition.
+Each ABC declares only the methods every implementation must support. Optional behavior splits into additional ABCs (ISP, Section 2.4). See docs/ARCHITECTURE.md Section 5.2 for `ContextStore`.
 
 ### 6.3 Dependency Injection at the Boundary
 
@@ -338,9 +338,9 @@ class Dependencies:
 
 def build_production_dependencies() -> Dependencies:
     return Dependencies(
-        context_store=FileContextStore(settings.north_home / "context"),
+        context_store=SQLiteContextStore(settings.north_home / "memory.db"),
         ledger=SQLiteLedgerWriter(settings.north_home / "ledger.db"),
-        inference_router=build_router(openrouter_api_key=settings.openrouter_api_key),
+        inference_router=build_inference_router_from_settings(...),
         notifier=TerminalNotifier(),
         job_processor=SQLiteJobProcessor(settings.north_home / "jobs.db"),
     )
@@ -349,11 +349,11 @@ def build_production_dependencies() -> Dependencies:
 # It builds the same Dependencies with temp-dir stores and a MockInferenceRouter.
 ```
 
-Swapping any backend (e.g. `FileContextStore` → `DBContextStore`) is one line.
+Swapping a backend is one line.
 
 ### 6.4 Agents Are Discovered, Not Registered
 
-The Orchestrator scans `/agents` at startup. A valid agent folder contains `config.yaml` and `agent.py`. Adding an agent = adding a folder. The registry exposes `get(name)`, `all()`, and `for_domain(domain)`. No registry code changes when agents come or go.
+The Orchestrator scans `/agents` at startup. A valid agent folder contains `config.yaml` and `agent.py`. The registry exposes `get(name)`, `all()`, `names()` and `north`.
 
 An agent that is only a prompt is a skill on north. North is the one agent: a specialism is a skill, and coding goes to the installed coding agents.
 
@@ -533,7 +533,7 @@ memory/
   __init__.py
   base.py            <- ContextStore (ABC) + MemoryGateway (ABC)
   models.py          <- ContextDocument, MemoryPrincipal, MemoryContext
-  gateway.py         <- LocalMemoryGateway (single gated read path)
+  gateway.py         <- LocalMemoryGateway (the one door to memory)
   exceptions.py      <- ContextReadError, ContextWriteError
   documents.py       <- FileContextStore
   facts.py           <- atomic fact store (per-fact embeddings)
@@ -780,7 +780,7 @@ Hints are load-bearing, not decoration: CI type-checks `inference/` with mypy, a
 
 | Kind | Convention | Example |
 |------|-----------|---------|
-| Functions and methods | `snake_case` | `classify_intent` |
+| Functions and methods | `snake_case` | `classify_error` |
 | Variables | `snake_case` | `task_id` |
 | Classes | `PascalCase` | `LedgerWriter` |
 | Abstract interfaces | `PascalCase`, no prefix | `ContextStore` not `IContextStore` |
@@ -992,11 +992,11 @@ def _ensure_schema(self) -> None:
 ```
 
 Stores that follow this pattern: `ledger/sqlite_writer.py`, `jobs/sqlite_processor.py`,
-`jobs/cron_store.py`, `context/{fact_store,episodic,embedding_index}.py`.
+`jobs/cron_store.py`, `memory/{facts,episodic,documents}.py`.
 `open_db_connection()` in `utils/db.py` is the single connection helper (WAL pragmas, row
 factory) used by all of them.
 
-If a future change needs cross-store versioned migrations, introduce a real `utils/migrations.py`
+If a future change needs cross-store versioned migrations, introduce a real migrations module
 with a spec update first (§8) - do not invent one ad hoc.
 
 ---
@@ -1783,7 +1783,15 @@ Probes, measurements and their results go in `experiments/`: a runnable harness,
 
 **How to apply:** even an experiment that ends in "do not ship" is committed there, with its numbers.
 
-### 19.5 A User-Facing Change Updates Its Guide
+### 19.5 Docs Say What Is True Now
+
+A doc describes north as it is. When code goes, its text goes in the same change; what used to be is in `CHANGELOG.md` and git. `tests/unit/docs/test_docs.py` fails on a dead link, a missing file, an unknown setting or a package file its README does not name.
+
+**Why:** `ARCHITECTURE.md` still said "there is no web UI" and described a planner months after both had changed.
+
+**How to apply:** search `docs/`, the READMEs and `guides/` for what you changed or removed. Records (`CHANGELOG.md`, `docs/adr/`, `docs/refactor/`, `docs/design/`, `experiments/`) keep what was true on their day.
+
+### 19.6 A User-Facing Change Updates Its Guide
 
 The user guides live in `guides/src/content/docs/guides/` and are published at `/north/guides/`. A change to something a guide describes (a command, a page, a button, a setup step) updates that guide in the same commit.
 
@@ -1874,8 +1882,8 @@ north is public. Every file, every interface, every decision must be understanda
 
 ```
 north/
-  README.md              <- project overview, quickstart, architecture diagram link
-  CONTRIBUTING.md        <- how to add an agent, how to add a tool, how to run tests
+  README.md              <- what north is and how to install it
+  CONTRIBUTING.md        <- how to add a skill, how to add a tool, how to run tests
   LICENSE                <- MIT license
   CHANGELOG.md           <- version history with dates
   CODE_OF_CONDUCT.md     <- standard contributor covenant
@@ -1888,28 +1896,18 @@ north/
 
 ### 21.2 .env.example Is Always Up to Date
 
-Every environment variable must be in `.env.example` with a comment explaining what it does.
+Every environment variable must be in `.env.example` with its default and a comment explaining what it does. `tests/unit/docs/test_docs.py` checks this.
 
 ```bash
 # .env.example
 
-# Required: your OpenRouter API key for LLM access
-# Get one at https://openrouter.ai/keys
-NORTH_OPENROUTER_API_KEY=sk-or-your-key-here
-
-# Optional: directory where north stores all data (default: ~/.north)
-# NORTH_HOME=~/.north
-
-# Optional: development or production (default: development)
-# NORTH_ENV=development
-
-# Optional: how often the job processor polls for new jobs in seconds (default: 5)
+# Seconds between checks for due jobs.
 # NORTH_JOB_POLL_INTERVAL_SECONDS=5
 ```
 
 ### 21.3 CONTRIBUTING.md Covers the Three Key Flows
 
-1. How to add a new agent (folder structure, required files, config schema, how to test)
+1. How to add a specialism (a skill on north, never a new agent)
 2. How to add a new tool (implement `Tool` and drop it in the right organizational `tools/` subdirectory for global auto-discovery)
 3. How to run the full test suite and what passing looks like
 
@@ -1922,7 +1920,7 @@ Never commit API keys, tokens, or the `secret.key` file. The `secret.key` is gen
 `MAJOR.MINOR.PATCH` following semver.org.
 
 - MAJOR: breaking change to the agent interface, tool interface, or Ledger schema
-- MINOR: new feature, new agent, new tool, new API endpoint
+- MINOR: new feature, new skill, new tool, new API endpoint
 - PATCH: bug fix, documentation update, dependency update
 
 **`pyproject.toml` is the only place a version number is written.** `CHANGELOG.md`
@@ -1947,7 +1945,7 @@ Do not add the following unless the spec explicitly requires it. If it feels nec
 - Generic retry middleware (failure handling is specified in the system spec)
 - Third-party logging frameworks (structlog, loguru) - the Ledger is the log
 - Event bus or pub/sub systems - Ledger writes are the observer pattern
-- Plugin lifecycle hooks - agents register via the folder system
+- Plugin lifecycle hooks
 - Health check or metrics endpoints
 - Global mutable state anywhere except `config/dependencies.py`
 - Singletons - use dependency injection
@@ -1983,7 +1981,7 @@ No new library, framework, service, or CLI tool enters north without these four 
 1. **Research** - 2–4 real alternatives, current docs, maintenance status, license.
 2. **Reason** - case-for and case-against per option, ending in the trade-off that drives the recommendation.
 3. **Propose** - present to the user as a question. Do not start coding against the new tech.
-4. **Apply** - on confirmation, update README Section 16, `requirements.in` (its header has the commands), and this file if a new convention is needed. Then start using it.
+4. **Apply** - on confirmation, update docs/ARCHITECTURE.md Section 16, `requirements.in` (its header has the commands), and this file if a new convention is needed. Then start using it.
 
 **Exact versions only.** North installs the versions in `requirements.txt`, which are the ones the tests ran on. Take newer versions on purpose, in a PR of their own (`uv pip compile --upgrade`). An install that takes the newest packages broke every page of north on 2026-12-04.
 

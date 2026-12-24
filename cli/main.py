@@ -25,7 +25,7 @@ Usage:
     north tools confidence [--agent health]
     north config set <key> <value>
 
-See docs/CODING_STYLE.md Section 8 and README Section 10.2.
+See docs/CODING_STYLE.md Section 8 and docs/ARCHITECTURE.md Section 10.2.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Asyncio-native cron scheduler and v1 schedule entries. See README Section 11.3.
+"""Asyncio-native cron scheduler and v1 schedule entries. See docs/ARCHITECTURE.md Section 11.3.
 
 Implements Decision 4 (CHANGELOG): a single asyncio background task computes
 the next firing across all `CronEntry` tuples, sleeps until that moment,

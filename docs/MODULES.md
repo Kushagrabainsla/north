@@ -1,6 +1,6 @@
 # North Module Catalog
 
-The machine-readable source of truth is [`architecture/modules.yaml`](../architecture/modules.yaml). This guide explains its current-state module contracts while paths remain at the repository root.
+The machine-readable source of truth is [`architecture/modules.yaml`](../architecture/modules.yaml). This guide explains its modules. Packages stay at the repository root ([ADR 0004](adr/0004-keep-top-level-packages.md)).
 
 ## How to make a change
 
@@ -19,23 +19,25 @@ Architecture, safety-policy, approval, tool-mutation, and composition-root chang
 | `platform.config` | `config/` | Platform | `NORTH_*`, settings | Standard |
 | `platform.ledger` | `ledger/` | Platform | audit/event persistence | Standard |
 | `platform.common` | `utils/`, `exceptions.py` | Platform | dependency-light utilities | Standard |
-| `platform.runtime_resources` | `resources/` | Platform | bundled prompts and built-in skills | Standard |
+| `platform.runtime_resources` | `resources/` | Platform | bundled prompts, skills, flows and policies | Standard |
 | `intelligence.inference` | `inference/` | Intelligence | inference/providers/routing | Standard |
 | `intelligence.memory` | `memory/` | Intelligence | user context and facts | Standard |
 | `intelligence.workspace_context` | `context/` | Intelligence | repo instructions, code intelligence | Standard |
 | `intelligence.skills` | `skills/` | Intelligence | skill discovery and format | Standard |
-| `intelligence.coding_agents` | `coding_agents/` | Intelligence | delegated coding runs on installed agents | Standard |
-| `application.orchestration` | `orchestrator/` | Application | task lifecycle and plans | Standard |
-| `application.agents` | `agents/` | Application | agents and delegation | Standard |
+| `intelligence.coding_agents` | `coding_agents/` | Intelligence | coding runs on the installed agents | Standard |
+| `intelligence.flows` | `flows/` | Intelligence | flow definitions, runs and validation | Standard |
+| `intelligence.views` | `views/` | Intelligence | panels north makes | Standard |
+| `application.orchestration` | `orchestrator/` | Application | the server and the task lifecycle | Standard |
+| `application.agents` | `agents/` | Application | the agent loop and north, the one agent | Standard |
 | `application.approval` | `approval/` | Application | consent and safe actions | Protected |
 | `application.jobs` | `jobs/`, `bootstrap/` | Application | schedules and onboarding | Standard |
 | `integrations.tools` | `tools/` | Integration | tool/mutation enforcement | Protected |
 | `integrations.gateways` | `gateways/`, `mcp_client/` | Integration | Telegram and MCP | Standard |
 | `interfaces.cli` | `cli/` | Interface | `north` CLI | Standard |
-| `interfaces.web` | `web/` | Interface | cockpit API and browser UI | Standard |
+| `interfaces.web` | `web/` | Interface | dashboard API and browser UI | Standard |
 | `composition.app` | `orchestrator/app.py`, `config/dependencies.py` | Composition | lifecycle and concrete wiring | Protected |
-| `architecture` | `architecture/`, ADRs/refactor docs | Composition | boundaries and decisions | Protected |
-| `safety_policy` | `resources/policies/`, `SECURITY.md` | Composition | binding safety rules | Protected |
+| `architecture` | `architecture/`, `docs/adr/`, `docs/refactor/`, this file | Composition | boundaries and decisions | Protected |
+| `safety_policy` | `resources/policies/safety.md`, `SECURITY.md` | Composition | binding safety rules | Protected |
 
 ## Package READMEs
 
@@ -69,19 +71,14 @@ Each top-level package has a README. It tells what the package is for, its main 
 
 ## Dependency direction
 
-Current imports are transitional. The intended direction is:
+A layer imports only the layers to its left:
 
 ```text
-interfaces ─────┐
-integrations ───┼──> application ──> intelligence / platform
-app ────────────┘          │
-                            └──> integrations through injected ports only
+platform -> intelligence -> application / integrations -> interfaces -> composition
 ```
 
-Temporary exceptions are explicit in `architecture/modules.yaml`, each with a removal stage. New exceptions require an ADR and tests; no permanent exception is created for convenience.
+Only the composition root (`orchestrator/app.py`, `config/dependencies.py`) builds concrete classes. The imports that still break this are listed in `architecture/import-baseline.txt`; a change may remove a line there and never add one. See [`architecture/README.md`](../architecture/README.md).
 
-## Agent permissions
+## Who may change a module
 
-`editable_by` identifies roles eligible to implement an approved change, not blanket authority. In Stage 2, the task's declared module/path scope will be enforced by source-mutating tools. An empty `editable_by` list means user approval is required before any agent can modify that module.
-
-Architect, researcher, and reviewer agents continue to be read-only by tool grant. Coder tasks must still remain inside their assigned scope.
+`editable_by` in the manifest says who may make an approved change: `coding_agent`, the installed coding agents that north hands code to. An empty list means that you must approve the change first. A coding run works in an isolated copy, and its change reaches your folder only after the tests ran and you, or the approval mode you chose, said yes.

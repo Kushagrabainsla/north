@@ -23,15 +23,7 @@
 15. [Open Questions](#15-open-questions)
 16. [Tech Stack](#16-tech-stack)
 
-> **See also:** [docs/TECHNICAL_FEATURES.md](TECHNICAL_FEATURES.md) - deep-dives on the twelve most interesting engineering decisions (ReAct loop, dynamic pool tiering, EMA scoring, context compaction, SLSA attestation, etc.)
-
-> **What changed in 1.3:** asyncio.Event-based approval waiting (§9), JSON mode for all structured-output callers (§8.2), native function calling + token streaming in the ReAct loop (§7.6, §8.7), EMA confidence scoring (§7.5), semantic context search via OpenRouter embeddings (§5.7), episodic memory layer (§5.8), webhook event ingestion (§4.3, §6.8, §11.5), and two new SQLite stores (`embeddings.db`, `episodic.db`, §12.1).
->
-> **What changed since 1.3:** curl installer (`scripts/install.sh`), GHCR image publishing via GitHub Actions, bundled `cli/docker-compose.yml` so install works without cloning the repo, `$HOME` workspace mount in Docker, workspace auto-detection from CWD in `north task` / `north chat`, `~/.north/.env` as the canonical config location, and fixed `north tasks` returning stale historical entries (§6).
->
-> **What changed (modular refactor + inference hardening):** extracted `agents/constants.py`, `agents/schemas.py`, `agents/context_compaction.py`, `inference/constants.py`, and `orchestrator/constants.py` - no module-level code lives inline in its parent module anymore; `duration_ms` and `error_type` columns added to `LedgerEntry` with idempotent SQLite migration (§4.2); `classify_error()` in `failure_handler.py` maps any exception to a stable string tag written to `error_type` (§6.7); CI split into parallel `lint` and `test` jobs with `astral-sh/setup-uv` caching and per-job `timeout-minutes`; Docker workflow updated to multi-platform (`linux/amd64`, `linux/arm64`), GHA layer cache, BuildKit SBOM + provenance, and SLSA attestation via `actions/attest@v4`.
->
-> **What changed (1.3.3 - multi-provider inference):** replaced `OpenRouterInferenceRouter` with `ModelDispatcher` (multi-provider), added `GroqRouter` and `GeminiRouter`, introduced `ModelCapability`/`ModelInfo`/`Provider` protocol, per-model EMA confidence tracking (`inference/dispatcher.py`), `ContextTooLargeError` caught and compacted in `AgenticLLMAgent`.
+> **See also:** [TECHNICAL_FEATURES.md](TECHNICAL_FEATURES.md) explains the most interesting engineering decisions. [MODULES.md](MODULES.md) lists each package, with a link to its README. What changed in each release is in [CHANGELOG.md](../CHANGELOG.md).
 
 ---
 
@@ -47,59 +39,36 @@ north is a personal AI operating system that runs continuously in the background
 
 ## 2. System Overview
 
-north is built from six distinct layers - Perception, Orchestrator, Agent, Approval, plus the shared Ledger and Context layers. Each has one clear job. Together they form a pipeline from raw input to real-world execution on your behalf.
+A request goes from an interface to the orchestrator, which runs it on north, the one agent. Every change north wants to make goes through the approval layer. The ledger records what happened, and memory learns from it.
 
 ```
-+-----------------------------------------------------+
-|                        YOU                          |
-|          Voice (dictation key) · Text prompt        |
-+------------------------+----------------------------+
-                         |
-+------------------------v----------------------------+
-|                 PERCEPTION LAYER                    |
-|          Dictation key (Whisper) · Keyboard input   |
-+------------------------+----------------------------+
-                         |
-                         | direct routing (not through Ledger)
-                         |
-+------------------------v----------------------------+
-|                   ORCHESTRATOR                      |
-|     Plan (classify + plan) -> North star -> Route   |
-+-------+------------------+------------------+-------+
-        |                  |                  |
-+-------v------+  +--------v-----+  +---------v----+  +---------+
-|   Wellness   |  |     Home     |  |     News     |  | General |
-+--------------+  +--------------+  +--------------+  +---------+
-        |                  |                  |              |
-        +------------------+------------------+--------------+
-                           |
-                  Task Context Object (SQLite)
-                           |
-+------------------------v----------------------------+
-|                  APPROVAL LAYER                     |
-|      macOS notifications · Three card types         |
-+------------------------+----------------------------+
-                         |
-+------------------------v----------------------------+
-|               REAL-WORLD EXECUTION                  |
-+-----------------------------------------------------+
-         ^ feedback loop back into context layer
+   Dashboard · Terminal (TUI and CLI) · Telegram · Voice · Schedules · Webhooks
+                                   |
+                                   v
++------------------------------------------------------------------------+
+|  ORCHESTRATOR        goal check, only when the ask acts outside north    |
++------------------------------------------------------------------------+
+                                   |
+                                   v
++------------------------------------------------------------------------+
+|  NORTH               one agent, one ReAct loop                          |
+|    reads: memory, skills          calls: tools, flows, MCP servers,     |
+|                                          Claude Code / Codex for code   |
++------------------------------------------------------------------------+
+                                   |  every call that changes something
+                                   v
++------------------------------------------------------------------------+
+|  APPROVAL LAYER      runs it, refuses it, or shows you a card           |
++------------------------------------------------------------------------+
+                                   |
+                                   v
+                          The change is made
 
-+-----------------------------------------------------+
-|                    THE LEDGER                       |
-|   Every layer writes events here asynchronously     |
-|   Append-only · SQLite · Never blocks the main path |
-+-----------------------------------------------------+
-
-+-----------------------------------------------------+
-|                  CONTEXT LAYER                      |
-|   Built by extraction pipeline reading the Ledger   |
-|   public · private · privacy rules ·                |
-|   judgement rules · north stars                     |
-+-----------------------------------------------------+
+  LEDGER   every step is recorded here, and never blocks the work above
+  MEMORY   facts, task notes and documents, learned from the ledger when a task ends
 ```
 
-**Critical data flow note:** Input goes directly from the Perception Layer to the Orchestrator. The Ledger is not in the request path. Every layer writes to the Ledger asynchronously as a side effect. The Ledger feeds the Context Layer via the extraction pipeline, which runs as a background job. The Orchestrator reads from the Context Layer at the start of each task, not from the Ledger directly.
+**Data flow:** a request goes straight to the orchestrator. The ledger is not in the request path: each part writes to it as a side effect. Memory reads the ledger when a task ends (Section 5.4), and north reads memory at the start of each run.
 
 ### 2.1 Capability entities: tool, skill, flow, policy, agent, schedule
 
@@ -126,51 +95,37 @@ Updating an existing user-authored `SKILL.md` or `FLOW.yaml` requires fresh huma
 
 ## 3. Perception Layer
 
-The Perception Layer is how north receives input. In v1, all input is explicit and user-initiated. Nothing is captured passively or ambiently.
+All input is given on purpose. Nothing is captured in the background.
 
-### 3.1 Voice Input: Dictation Key
+| Input | How |
+|---|---|
+| Dashboard | `north web`, in a session |
+| Terminal | `north` (the TUI), or `north task "..."` |
+| Telegram | A text message or a voice note to your bot |
+| Voice | `north dictate`: hold the hotkey, speak, release |
+| Schedule | A flow whose time has come (Section 11.3) |
+| Webhook | `POST /orchestrator/webhooks/{source}` (Section 11.5) |
 
-A configurable push-to-talk hotkey triggers audio capture. The user speaks, releases the key, and the captured audio is sent to OpenRouter's transcription endpoint (`POST /api/v1/audio/transcriptions`) using the same `NORTH_OPENROUTER_API_KEY` north already uses for LLM inference. The transcribed text is then routed to the Orchestrator via `POST /orchestrator/task`.
+### 3.1 Voice
 
-- Cloud transcription via OpenRouter (Section 8), one provider and one API key for both LLM and STT
-- No wake word, no ambient capture, no continuous mic
-- Every transcription is intentional and user-initiated
-- Transcribed text is treated identically to keyboard input downstream
-- The capture hotkey is configurable and intentionally **not** `Fn`, which is reserved for macOS's built-in Dictation. Default: `Right Option + Space` (configurable in `~/.north/settings.toml`).
+`north dictate` records while the hotkey is held (default `right_alt+space`, set with `--hotkey`) and sends the audio to `POST /orchestrator/transcribe`. A connected provider that can transcribe turns it into text (Section 8.8), and the text runs as a task. There is no wake word and no open microphone. The audio leaves the computer; there is no local transcription yet.
 
-The trade-off is explicit: audio leaves the machine in exchange for sub-second transcription latency. The `Notifier`-style pattern (`docs/CODING_STYLE.md` Section 6.1) keeps a future local fallback (e.g. `mlx-whisper`) cheap to add if local-first ever becomes a requirement again.
+### 3.2 Out of scope
 
-### 3.2 Text Input: Keyboard Prompt
-
-The user types a prompt directly into the CLI or the interactive TUI and submits it. Routes directly to the Orchestrator via the same endpoint.
-
-- Available via CLI: `north task "your prompt here"`
-- Available via the interactive TUI: `north chat`
-- Both paths hit `POST /orchestrator/task`
-
-### 3.3 What Is Out of Scope for v1
-
-- Screen capture
-- Ambient microphone recording
-- Browser extension and DOM parsing
-- Mobile microphone input
-- Wake word detection
-- Native app integrations (Gmail, Canvas, etc.)
-
-These are deliberately deferred. v1 perception is intentional input only.
+Screen capture in the background, ambient recording and wake words. North takes a screenshot or a photo only as a tool call in a task.
 
 ---
 
 ## 4. The Ledger
 
-The Ledger is the system's complete, permanent audit trail. Every event that happens in north (whether triggered by the user, a cron job, an async job, or an agent) writes an entry to the Ledger asynchronously. The Ledger write never blocks the main request path. Nothing is deleted by default.
+The Ledger is the system's complete, permanent audit trail. Every event that happens in north (whether triggered by the user, a schedule or north itself) writes an entry to the Ledger asynchronously. The Ledger write never blocks the main request path. Detailed rows are kept for 365 days; each task's final answer is kept for good.
 
 ### 4.1 Purpose
 
 The Ledger serves three jobs simultaneously:
 
 1. **Audit trail:** complete history of everything north did and why
-2. **Failure recovery:** granular per-agent entries with full structured output allow partial task reconstruction without wasting tokens
+2. **Task history:** the status, cost and final answer of every task
 3. **Context source:** the extraction pipeline reads the Ledger to build and update the Context Layer
 
 ### 4.2 Schema
@@ -182,38 +137,43 @@ CREATE TABLE ledger (
   source          TEXT NOT NULL,
     -- full enum defined in Section 4.3
   task_id         TEXT,              -- links to a task if part of one
+  run_id          TEXT,              -- the agent run that wrote it, with parent_run_id and attempt
+  parent_run_id   TEXT,
+  attempt         INTEGER,
   agent           TEXT,              -- which agent wrote this entry (if applicable)
   input           TEXT,              -- what triggered this event
   action          TEXT,              -- what the system did
-  output          TEXT,              -- human-readable summarized result for UI display
-  agent_output    JSON,              -- full structured agent output for Task Context reconstruction on failure
+  output          TEXT,              -- human-readable result, for display
+  agent_output    JSON,              -- the full structured result
   tools_used      JSON,              -- list of tools called during this event
   model_used      TEXT,              -- which LLM was used
   tokens_in       INTEGER,
   tokens_out      INTEGER,
+  cached_tokens   INTEGER,           -- prompt tokens served from the provider's cache; NULL: not reported
+  cache_missed_tokens INTEGER,
+  cache_miss_count INTEGER,
   cost_usd        REAL,
   duration_ms     INTEGER,           -- wall-clock duration of the event in milliseconds
-  error_type      TEXT,              -- stable tag from classify_error(): rate_limit | context_overflow | timeout | network | parse_error | config_error | logic_error
+  error_type      TEXT,              -- stable tag from classify_error() (Section 6.6)
   status          TEXT,              -- completed | pending | failed | approved | rejected | cancelled | awaiting_input
   created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
 )
 ```
 
-**Two output fields are intentional.** `output` is a human-readable summary shown in the CLI and TUI ledger views. `agent_output` is the full structured JSON the agent produced, used exclusively for reconstructing the Task Context Object during failure recovery. Both are written together when an agent completes its subtask.
+**Two output fields are intentional.** `output` is the readable result that the interfaces show. `agent_output` is the full structured result of the run.
 
 ### 4.3 Source Field: Complete Enum
 
 The `source` field must be exactly one of the following values. All writers across the entire codebase must use these exact strings. No other values are valid.
 
 ```
-prompt              user typed a prompt via CLI or TUI
-mic                 user spoke via dictation key, Whisper transcribed
+prompt              user typed a prompt (dashboard, terminal, Telegram)
+mic                 user spoke, and the audio was transcribed
 cron                job triggered by the cron scheduler
 agent               an agent writing its own completion entry
 async               an async or retry job triggered by the job processor
-system              internal system events (startup, shutdown, config change,
-                    planning and routing decisions, north star checks,
-                    extraction pipeline writes, tool confidence updates)
+system              internal events (startup, shutdown, config changes, goal checks,
+                    task endings, what memory learned, tool confidence)
 manual_injection    user fed context via file, text, or URL
 inference_router    inference cost and model usage logging per API call
 approval            user approved, rejected, or answered a question card
@@ -226,24 +186,22 @@ flow                a flow run that is a task of its own: its name and how it en
 
 ### 4.4 Write Rules
 
-- Every agent writes its own entry immediately upon completing its subtask, not when the whole task completes
-- The Orchestrator writes entries (source: system) for planning decisions, routing decisions, and north star checks
-- The Orchestrator writes entries (source: system) for every inter-agent data request it mediates
-- The job processor writes entries for every cron and async job execution
-- The Approval Layer writes entries (source: approval) for every approval, rejection, and question answered
-- The Inference Router writes entries (source: inference_router) for every inference call
-- Entries are never modified after writing, only new entries are added
-- All Ledger writes are asynchronous and non-blocking
+- North's run writes its own entry when it ends (source: agent).
+- The orchestrator writes the goal check and how the task ended (source: system).
+- Each model call writes one `inference_call` row (source: inference_router). Add up costs and tokens from these rows only: other rows repeat them as a summary.
+- The approval layer writes each approval, rejection and answer (source: approval or clarification).
+- Entries are never changed. Only the nightly cleanup deletes old ones (Section 6.5).
+- Writes never block the work.
 
 ### 4.5 Granularity
 
-One entry per agent per task, not one entry per task. This is critical for failure recovery. If three agents are running and one fails, the two completed agents' full outputs are preserved in `agent_output` in the Ledger and can be reconstructed into a partial Task Context Object without re-running them.
+One entry per agent run, not one per task. A task that was retried, or a flow with several steps, has several runs, told apart by `run_id`, `parent_run_id` and `attempt`.
 
 ---
 
 ## 5. Context Layer
 
-The Context Layer is a structured, persistent model of the user: goals, preferences, constraints, decision patterns, and north stars. Every agent reads from it. It starts empty and grows naturally from usage. No onboarding, no structured intake.
+The Context Layer is a structured, persistent model of the user: goals, preferences, constraints, decision patterns, and north stars. North reads it at the start of every run. It starts empty and grows from use. Setup can also read your own files once, if you start it (`bootstrap/`).
 
 ### 5.1 Storage
 
@@ -292,7 +250,7 @@ class ContextStore(ABC):
     async def delete(self, document: ContextDocument) -> None: ...
 ```
 
-`SQLiteContextStore` is the one implementation. The markdown-file store (`FileContextStore`) and the paragraph search over documents (`ContextStore.search`, `EmbeddingIndex`, `embeddings.db`) had no caller and were deleted.
+`SQLiteContextStore` is the one implementation.
 
 ### 5.3 The Documents
 
@@ -302,22 +260,18 @@ Facts about the user, available to all agents. Goals, preferences, schedule patt
 **The core card.** A task does not get all of `user.md` (9,000-12,000 characters on one install). It gets the core card (`core_card` in `memory/profile.py`): the title, Identity, Preferences, User, North stars and Judgement rules. In 47 judged tasks the sections used were User 8 times, Judgement rules 5, Identity 2, North stars 2 and Jobs 1; Education, Projects, Skills, Schedule, Health and Finances were used 0 times. The other topics reach a task through the search when its prompt matches them, and through the `search_memory` tool. This is the pattern of Letta's core memory blocks and Anthropic's just-in-time context: a small block that is always visible, and a search for the rest. The Memory page still shows all of `user.md`.
 
 #### judgement_rules.md
-A living document that writes itself entirely from watching the user make decisions. Never edited directly by the user or agents. Every approval, rejection, and answered question writes a delta to it. Confidence-scored.
+How you decide, in plain lines. North adds a line when it learns a rule from your own messages and answers, and you can edit the document on the Memory page.
 
 ```
-Finance:
-  - Willing to take higher risk on small cap tech          [confidence: 8/10]
-  - Never approves anything over 50,000 without breakdown  [confidence: 10/10]
-
-Health:
-  - Prefers morning workouts before 9am                    [confidence: 6/10]
-  - Approves high-protein meal plans automatically         [confidence: 7/10]
+- Take a higher risk on small cap tech
+- Never approve anything over 50,000 without a breakdown
+- Prefer morning workouts, before 9am
 ```
 
-Each rule starts at confidence 1/10 (one observation = hypothesis). Confidence rises with each confirmation and decays slightly with each contradiction. The Orchestrator treats rules at 8/10 or above as reliable preferences eligible for auto-approval.
+In autonomous mode the memory decider reads the whole document (Section 9.4). A line is something it weighs. A rule that code enforces is made from your answer to a card, and is kept in the approval layer.
 
 #### north_stars.md
-Goals across every time horizon simultaneously. Every consequential action checks this document before proceeding.
+Your goals, for any time horizon. A task that acts outside north is checked against this document first (Section 6.3).
 
 ```
 Lifetime:   Financial independence, meaningful technical work at scale
@@ -330,22 +284,22 @@ This week:  Finish architecture spec, start Phase 2 of hallucination project
 When two north stars conflict, the Orchestrator surfaces the tension to the user rather than resolving it silently.
 
 #### soul.md
-north's persona: its voice, values, curiosity, and sense of humour. Unlike the other documents - which describe the *user* - `soul.md` describes *north itself*. It is read by `MemoryGateway.read_persona()` and injected as a stable preamble into north's system prompt, so north keeps one consistent character across every task. A shipped default lives in `prompts/soul.md`; editing `~/.north/context/soul.md` (via `north context edit soul`) overrides it.
+north's persona: its voice, values, curiosity, and sense of humour. Unlike the other documents - which describe the *user* - `soul.md` describes *north itself*. It is read by `MemoryGateway.read_persona()` and injected as a stable preamble into north's system prompt, so north keeps one consistent character across every task. A shipped default lives in `resources/prompts/soul.md`. Your own version, from the Memory page or `north context edit soul`, replaces it.
 
 ### 5.4 Extraction Pipeline
 
 When a task ends, the pipeline reads the Ledger from its bookmark to the end and asks one question about each of the user's own messages: what does this tell me that is new, meaningful, and durable about this person? Every such fact in a message is kept, each on its own. It learns only from exchanges that are over. A message whose task is still running stops the read there until that task ends, and a cancelled task's messages are dropped. A task with no ending after a day was cut off, so its messages count. The Memory page shows how many messages are still unread.
 
-Since all Ledger entries in v1 come from intentional user input (not ambient capture), the signal-to-noise ratio is already high. The extraction pipeline uses a cheap fast model (high_volume pool) and writes through the memory gateway: a fact about the user with `add_fact`, a rule or goal with `append_document`. Every write is logged to the Ledger with `source: system`.
+Everything you send north is sent on purpose, so most of it is worth reading. The extraction pipeline uses a cheap, fast model and writes through the memory gateway: a fact about the user with `add_fact`, a rule or goal with `append_document`. Every write is logged to the Ledger with `source: system`.
 
 ```
 New Ledger entry (source: mic):
   "I always prefer window seats, book one for my next trip"
 
 Extraction pipeline:
-  -> meaningful preference detected
+  -> a rule about how the user decides
   -> appends to judgement_rules.md:
-       "Always prefers window seat on flights [confidence: 1/10]"
+       "Always prefer a window seat on flights"
   -> Ledger write: source=system, action="extraction: judgement_rules.md updated"
 ```
 
@@ -374,8 +328,6 @@ The Memory page shows the facts and the context documents, so the user has full 
 Full visibility and control over what north knows.
 
 ### 5.7 Semantic Search
-
-> **Superseded:** this section originally described `FileContextStore.search()` embedding whole context documents. Personal-fact recall is the atomic `FactStore` search below, run on-device. The document search had no caller and was deleted with `FileContextStore` and `embeddings.db`.
 
 **Embedding model:** on-device, no API key. `inference/providers/onnx_encoder.py` drives `BAAI/bge-small-en-v1.5` (384-dim, CLS pooling) from its own ONNX export directly via `onnxruntime` + `tokenizers`, in preference to `fastembed` (pulls in `loguru`, banned by CODING_STYLE §22, plus `pillow`/`tqdm`/`mmh3`) or `sentence-transformers` (~2 GB via `torch`). Of the configured inference providers only Gemini sold embeddings, so a single missing `NORTH_GEMINI_API_KEY` used to disable semantic recall entirely (v1.13.0); moving on-device removed that dependency. A prior on-device attempt used a static `model2vec` model, which is a lookup table averaged over tokens and so matches on literal word overlap - measured on 220 real facts it put the right fact in the injected set 82% of the time and ranked the fact answering "what is my name" 94th. `BAAI/bge-small-en-v1.5` reaches 93% and ranks that fact 1st.
 
@@ -471,7 +423,7 @@ The evidence is in `experiments/memory_recall/README.md` (issues #85, #86, #89, 
 
 ## 6. The Orchestrator
 
-The Orchestrator is the brain of north. It sits between the Perception Layer and the agent. Its job: receive a task, check it against your goals when it acts outside north, run it on north, and handle failure.
+The Orchestrator sits between the interfaces and the agent. It receives a task, checks it against your goals when it acts outside north, runs it on north, and handles failure.
 
 ### 6.1 Request Flow
 
@@ -494,257 +446,206 @@ North runs the task (AgenticLLMAgent's ReAct loop)
   -> Ledger write: agent_completed, then task_completed or task_failed
 ```
 
-### 6.2 Trivial and consequential
+### 6.2 Which tasks are checked
 
-**Trivial:** questions, lookups, summaries, plans. No north star check; the answer is shown when north finishes.
+`task_intent.is_consequential` reads the ask's words, with no model call. Questions, lookups, summaries and plans run straight away. An ask that sends, applies, buys, deletes, or creates north's own flows, skills and tools is checked against your goals first. The changes themselves still go through the approval layer.
 
-**Consequential:** sending, applying, buying, deleting, or creating north's own flows, skills and tools. Checked against your goals first; the changes themselves still ask through the Approval Layer.
+### 6.3 North Star Check
 
-### 6.3 Trivial Task Output Path
+One model call reads `north_stars.md` and says whether the task fits your goals.
 
-Trivial tasks skip the north star check and the Approval card. After north completes:
-- The result is written to the Ledger with `status: completed`
-- An Information card notification is sent to the user
-- The result is shown in the CLI output or the TUI activity feed
-- No user action is required to proceed
+- **It fits:** the task runs.
+- **It conflicts:** north shows a card with the conflict, and nothing runs until you decide.
+- **The check could not run** (no model, an unreadable reply): the task runs, and the ledger records that it was not checked.
 
-### 6.4 North Star Check
-
-A single reasoning pool call that reads `north_stars.md` and evaluates whether the requested task aligns with active goals across all time horizons. Checks bottom-up: this week first, then upward through 3-month, 1-year, 5-year, lifetime.
-
-- Aligns: proceed to routing
-- Conflicts: surface the specific tension to the user before any work is done. Never silently resolve a north star conflict.
-
-Example tension surface notification:
 ```
 "You asked to book a weekend trip. This falls during your north sprint week
-(3-month goal: Ship north v1). Estimated cost is 18,000 against your savings
-target. Do you want to proceed?"
+(3-month goal: Ship north v1). Do you want to proceed?"
   [Proceed anyway]  [Cancel]
 ```
 
-### 6.5 Routing Decision
+### 6.4 One run at a time, and messages in the middle
 
-A single reasoning pool call that reads the agent registry (all folders present in `/agents`) and produces a structured execution plan. The registry is read at runtime. Adding a new agent folder makes it automatically available for routing without any Orchestrator code changes.
+A task is one run of north. A message you send while it runs goes into that run (`agents/inbox.py`), and north reads it before its next step. A message that arrives after north answered gets a new answer in the same task.
 
-```json
-{
-  "task_id": "abc123",
-  "intent": "Help me prep for my first week at LinkedIn",
-  "parallel_groups": [
-    ["job", "university"]
-  ],
-  "dependencies": {},
-  "agents_involved": ["job", "university"]
-}
-```
+At most 10 tasks run at once (`MAX_CONCURRENT_TASKS`). A task that waits for your card does not count.
 
-Groups run in order. Within each group, agents run simultaneously. Dependencies are resolved between groups.
+### 6.5 Task state, recovery and cleanup
 
-**Note on agent selection:** The Orchestrator selects agents strictly based on registered agent domains and task content. It does not invent agents or use agents from outside the registry. If a task involves a domain with no registered agent, the Orchestrator routes to the closest available domain and flags the gap in its output.
+| Store | Holds |
+|---|---|
+| `running_tasks.db` | One row for each task in flight, with its request and a heartbeat |
+| `tasks/tasks.db` | `agent_runs`, `agent_run_events` and `skill_usage`: each run, its checkpoint, its events and the skills it used |
+| `tasks/<task id>/` | The task's working files |
+| `notes/<task id>/` | Notes and plans to keep; never deleted by cleanup |
 
-### 6.6 Task Context Object
+The conversation is saved after every step. A pause or a restart therefore continues the run where it stopped. At startup, `reconcile.py` resumes each interrupted task. It fails a task that is older than 24 hours or was resumed 3 times, and one that already changed something, unless `NORTH_RESUME_SIDE_EFFECTING_TASKS` is on. The watchdog stops a task whose heartbeat has not moved for 24 hours.
 
-The Task Context Object is the shared scratch space for the agents in one task.
-Each agent's result is written here; the Orchestrator reads them back. Agents never
-communicate directly and never block on one another.
+The `nightly-cleanup` flow (03:00) removes what is older than 365 days: runs, events, detailed ledger rows and task files (`NORTH_TASK_CLEANUP_COMPLETED_DAYS`, `NORTH_TASK_CLEANUP_FAILED_DAYS`, `NORTH_HANDOFF_RETENTION_DAYS`; 0 keeps task files for good). Empty task folders go at once, and the folder of a running task is never touched. Each task's final answer and its ending stay in the ledger for good.
 
-```sql
-CREATE TABLE task_state (
-  task_id       TEXT NOT NULL,
-  agent         TEXT NOT NULL,
-  key           TEXT NOT NULL,
-  value         JSON,
-  status        TEXT,           -- pending | completed | failed | awaiting_input
-  written_at    DATETIME,
-  PRIMARY KEY (task_id, agent, key)
-)
-```
+### 6.6 Failure Handling
 
-All tasks share one SQLite file at `~/.north/tasks/tasks.db`, with a `task_id` column
-scoping each task's rows. Earlier versions used one file per task.
+`classify_error()` in `failure_handler.py` gives each failure a stable tag, written to the ledger's `error_type`: `model_unavailable`, `bad_request`, `rate_limit`, `context_overflow`, `timeout`, `network`, `parse_error`, `config_error` or `logic_error`. The tag is a label. What happens next is decided by these rules:
 
-**The interface is write-and-collect, not request-response.**
+| What failed | What north does |
+|---|---|
+| A model or the network is missing (`inference.exceptions.missing_resource`) | The task waits in the queue and continues where it stopped when the model is back. It does not fail. |
+| `config_error`, `bad_request` | Fails at once: a retry would get the same error. |
+| Anything else | Tries again, at most 3 attempts in total, after 2 and then 4 seconds. |
 
-```python
-await task_context.write(task_id, agent="general", key="output", value=..., status="completed")
-await task_context.update_agent_status(task_id, "general", "failed")
-everything = await task_context.get_all(task_id)   # {agent: {key: value}}
-```
+A failed model inside a run is handled lower down: the router moves to the next model (Section 8.5).
 
-There is deliberately **no blocking read**. An earlier design had agents call
-`read(key, timeout=...)` and suspend on a condition variable until a peer wrote
-that key. Nothing ever used it, because the pipeline is sequenced rather than
-concurrent-with-dependencies: `ExecutionPlan.dependencies` orders the *groups*
-(`_compute_parallel_groups`), and each group's results are injected into the next
-group's prompt as text (`_execute_hierarchical_groups`), alongside the handoff
-artifacts each stage writes to `<NORTH_HOME>/tasks/{task_id}/`. That is easier to
-follow and to debug than agents suspended on each other, and it is what actually
-runs. If genuine parallel-with-dependencies execution is ever needed - two agents
-running while a third waits on both - the wait can be rebuilt against this store,
-which already holds the state.
+**The answer is checked too.** `result_audit.py` compares what an answer claims with the tools that succeeded. North gets one chance to do the work or drop the claim, and what stays unproven is marked.
 
-`get_all()` also backs failure recovery: `FailureHandler` reconstructs a partial
-Task Context from the Ledger so a retry never re-runs agents that already
-succeeded (§6.7).
+### 6.7 Orchestrator REST API
 
-Every write is logged to the Ledger with `source: system`.
-
-**Task Context Object cleanup policy:**
-
-Task SQLite files are cleaned up by a daily cron job (`task_context_cleanup`, runs at 3:00 AM) to prevent unbounded accumulation:
-- completed, cancelled, and failed task internals: deleted after 365 days
-- pending or running tasks with no update in more than 24 hours: treated as stale, marked failed, then retained for 365 days
-- agent-run rows, events, and per-run skill usage follow the same 365-day window
-
-**Handoff artifact cleanup policy:**
-
-The same daily job sweeps `<NORTH_HOME>/tasks/<task_id>/` - the research notes,
-specs, implementation notes and QA reports agents write during a run, which the
-web cockpit lists under Artifacts. Nothing removed these before: one directory
-is created per task and only losing best-of-N candidates were cleaned up, so an
-install accumulated one directory for every task it had ever run.
-
-- empty directories: deleted regardless of age (they hold nothing to read)
-- directories with content: deleted after `handoff.retention_days` (default 365)
-- directories for tasks still running: never touched
-
-Age is taken from the newest artifact in the directory, not the directory
-itself, so a long task that writes its QA report late is not aged out on when it
-started. Setting `handoff.retention_days` to 0 keeps everything that has content.
-
-The complete ledger trace follows the same 365-day window. Cleanup permanently
-keeps the newest non-empty `agent_completed` entry and newest terminal task
-marker for every task, so sessions continue to show North's final response and
-accurate status after routing, tool, cost, model, and verification details
-expire. Daily online backups include both `ledger.db` and `web.db`, preserving
-the response and the session-to-task link together.
-
-### 6.7 Failure Handling
-
-`classify_error(exc)` in `failure_handler.py` maps any exception to a stable string tag before any retry or notification logic runs. The tag is written to `LedgerEntry.error_type` so failure patterns are queryable from the Ledger.
-
-```python
-classify_error(RateLimitError())       # -> "rate_limit"
-classify_error(asyncio.TimeoutError()) # -> "timeout"
-classify_error(httpx.RequestError())   # -> "network"
-classify_error(json.JSONDecodeError()) # -> "parse_error"
-```
-
-When an agent fails, the Orchestrator uses the classified error type to determine the appropriate response:
-
-```
-rate_limit    -> auto-queue with cooldown. no notification yet.
-               -> silent retry after cooldown period
-                  (cooldown duration read from Retry-After header in API error response)
-               -> if retry succeeds: continues normally
-               -> if retry fails again: notify user
-
-timeout       -> retry once immediately
-               -> if succeeds: continues normally
-               -> if fails: notify user
-
-network       -> retry once
-               -> if succeeds: continues normally
-               -> if fails: notify user
-
-logic_error   -> notify immediately. do not retry.
-context_overflow -> notify immediately. needs user input to resolve.
-```
-
-**Failure notification card:**
-```
-"Finance agent failed: rate limit resolves in approximately 2 minutes."
-  [Retry Now]  [Queue for Later]  [Cancel Task]
-```
-
-- **Retry Now:** Orchestrator reads `agent_output` from Ledger for all completed agents, reconstructs Task Context Object, retries only the failed agent
-- **Queue for Later:** creates async job in job queue with a `retry_after` timestamp. Silent retry after an exponential backoff cooldown. Sends notification on completion.
-- **Cancel Task:** writes cancellation to Ledger with `status: cancelled`. Task closed.
-
-**Token preservation:** because the Ledger stores `agent_output` (full structured JSON) per agent per task upon completion, a failure in a later agent never wastes work already done. The Orchestrator reconstructs partial Task Context Object state from the Ledger without re-executing completed agents.
-
-### 6.8 Orchestrator REST API
-
-The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. Both the CLI and the TUI are clients of this API. The notification callback server also calls this API when the user taps an action button.
+The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. The CLI, the TUI, Telegram and the dashboard are clients of it.
 
 All endpoints require the shared secret header `X-North-Secret: {secret}` (see Section 9.1), or a dashboard session. Before sending the secret, the CLI asks the server to prove it holds it (`GET /health/proof?nonce=`, answered with an HMAC of the nonce), so nothing else listening on the port receives it. A dashboard session is issued only to a browser signed in here: once, by the one-time link `north web` asks for with the secret (`POST /web/api/pair`), then by the key that sign-in leaves in the browser's cookies. Being on the same machine is not enough.
 
 ```
-POST   /orchestrator/task                -> submit a prompt
-GET    /orchestrator/tasks               -> list all active tasks
-GET    /orchestrator/task/{id}           -> get task status and output
-DELETE /orchestrator/task/{id}           -> cancel a task
+POST   /orchestrator/task                     submit a prompt
+GET    /orchestrator/tasks                    the active tasks
+GET    /orchestrator/task/{id}                a task's status and output
+DELETE /orchestrator/task/{id}                cancel a task
+POST   /orchestrator/task/{id}/pause          pause it; /resume continues it
+POST   /orchestrator/steer                    send a message to a running task
+POST   /orchestrator/cancel/{id}              stop a task or a job; /cancel-all stops everything
+GET    /orchestrator/tasks/{id}/runs          the task's agent runs
+GET    /orchestrator/runs/{id}/events         one run's events
+GET    /orchestrator/stream/{task_id}         live events of one task (SSE); /stream has all of them
 
-GET    /orchestrator/ledger              -> view ledger entries (paginated)
-GET    /orchestrator/ledger?task_id=x    -> filter by task
-GET    /orchestrator/ledger?run_id=x     -> filter by one agent invocation
-GET    /orchestrator/ledger?agent=x      -> filter by agent
-GET    /orchestrator/ledger?source=x     -> filter by source type
-GET    /orchestrator/tasks/{id}/runs     -> inspect the task's agent-run tree
-GET    /orchestrator/runs/{id}/events    -> inspect durable events for one run
+POST   /orchestrator/approval/respond         answer a card
+POST   /orchestrator/approval/overrule        change a decision north made for you
 
-GET    /orchestrator/agents              -> list registered agents
-POST   /orchestrator/agent/run           -> manually trigger an agent
-POST   /orchestrator/agent/create        -> scaffold a new agent
+GET    /orchestrator/ledger                   entries, with filters; /ledger/search is full-text search
+GET    /orchestrator/metrics                  task counts, success rates, costs and times
+GET    /orchestrator/inference/costs          cost summary; also /models and /catalog
+GET    /orchestrator/tools/confidence         tool confidence scores
 
-GET    /orchestrator/context/{doc}       -> read a context document
-PUT    /orchestrator/context/{doc}       -> overwrite a context document
-POST   /orchestrator/context/add         -> manual context injection
+GET/PUT/DELETE /orchestrator/context/{doc}    a context document
+POST   /orchestrator/context/add              give north text, a file or a URL
 
-GET    /orchestrator/jobs                -> list job queue (filterable by status)
-POST   /orchestrator/jobs                -> create a job
-DELETE /orchestrator/jobs/{id}           -> cancel a job
-
-GET    /orchestrator/inference/costs     -> inference cost summary
-GET    /orchestrator/inference/models    -> the models north can reach, by capability
-
-GET    /orchestrator/tools/confidence    -> tool confidence scores per agent
-
-GET    /orchestrator/stream/{task_id}    -> SSE stream for real-time task progress (tokens,
-                                            tool calls, approval cards, completion)
-
-POST   /orchestrator/approval/respond    -> receive approval decision from callback server
-                                            (body: card_id, decision, chosen_option, values)
-                                            `values` are the edited field values for a card
-                                            carrying work; merged against the issued card,
-                                            never trusted as sent
-
-POST   /orchestrator/transcribe          -> transcribe raw audio bytes via OpenRouter Whisper
-                                            body: raw WAV/MP3 bytes
-                                            returns: {text, model_used, cost_usd}
-
-GET    /orchestrator/settings            -> read current user settings (strategy mode, etc.)
-POST   /orchestrator/settings            -> update user settings
-
-GET/POST /web/api/setup                  -> resumable/skippable dashboard setup progress
-GET/POST /web/api/browser/profiles       -> the profiles in user settings, not flow bindings
-POST   /web/api/browser/profiles/discover -> explicit names/directories-only local discovery
-POST   /web/api/browser/profiles/{id}/test -> bounded browser preflight through Tool.execute
-
-POST   /orchestrator/webhooks/{source}   -> receive an external event and submit it as a task
-                                            auth: X-Webhook-Secret header (same shared secret)
-                                            body: {prompt, context?}
-                                            source: any string identifying the origin
-                                                    (e.g. gmail, github, calendar, finance)
-                                            returns: {task_id, status, source}
+GET/POST /orchestrator/cron                   schedules; PATCH and DELETE /cron/{name}
+GET/POST /orchestrator/jobs                   the job queue; DELETE /jobs/{id}
+GET/POST /orchestrator/settings               user settings
+POST   /orchestrator/transcribe               audio to text
+POST   /orchestrator/webhooks/{source}        run a task for an outside service (Section 11.5)
+POST   /orchestrator/coding/gate, /coding/ask used by coding agents; they check the run's own token
+GET    /health                                state of the server and its background loops
 ```
+
+The dashboard's own routes are under `/web/api` (`web/README.md`). FastAPI lists every route at `http://127.0.0.1:8000/docs`.
 
 ---
 
 ## 7. Agent Layer
 
-Dashboard setup is a guided walk over the same components Settings > Connections shows:
-AI providers, coding agents (their own probe: installed, recent enough, logged in), browser
-profiles, and reading the person's files. It does not create another runner, credential
-store, profile router or permission system. Setup detects timezone only if Settings has none.
-Reading personal files (bootstrap) is opt-in: it starts only from Setup's "Read my files";
-startup only resumes a run the person started that paused. Each concept has one page:
-Settings holds preferences and connections, Approvals holds waiting cards, past decisions
-and safe actions, Memory holds documents, facts and episodes, System is read-only health,
-model choice and cost. Artifacts are grouped by the flow, session or task that made them;
-durable notes live in <north home>/notes/<task id>/ (the agent is given the path under
-`## Notes Directory`) so they stay grouped and are never pruned.
+### 7.1 One agent
+
+North does everything: chat, research, writing, smart home, and code, which it hands to the installed Claude Code or Codex (`coding_agents/README.md`). A specialism (news briefing, job applications, smart home control) is a skill on north, never an agent of its own: an agent that is only a prompt is a skill. There is no delegation between agents and no planner.
+
+```
+agents/north/
+  agent.py              <- NorthAgent, a thin AgenticLLMAgent subclass
+  config.yaml           <- agent: north, and the tag of the skills it is offered
+  prompts/system.md     <- north's system prompt
+```
+
+Skills and flows saved before north was the one agent name `agent: general` in their execution contract. North reads none of it, and keeps it as written: an active flow's fingerprint includes it, and changing it would send the flow back to be tested.
+
+### 7.2 Global Tool Catalog
+
+`ToolRegistry` (`tools/registry.py`) walks every tool package directory and registers each
+`Tool` subclass it finds. Directory names organize implementations; they do not create
+allowlists. Every registered tool is available to north.
+
+At task start, north searches the tool-description embedding index using its task, role,
+selected skills, and current plan. The top relevant tools are injected as function schemas.
+Exact names in the task or selected skills and essential loop controls are force-included.
+If the index is unavailable, north exposes the full catalog rather than
+silently losing capabilities.
+
+The built-in `find_tools` control searches the same global catalog and adds matches to the
+next step, so north can recover when its first set missed a capability.
+Tools created or discovered at runtime join the catalog immediately. Confidence is a
+hint about reliability and never hides a tool.
+
+### 7.3 Confidence Scoring
+
+Every tool has a confidence score from 0.0 to 1.0. Scores are updated after every tool use via an **exponential moving average (EMA)** with a base smoothing factor α = 0.10 (it scales up on consecutive failures, see below):
+
+```python
+outcome = 1.0 if was_helpful else 0.0
+new_confidence = clamp(0.10 * outcome + 0.90 * current_confidence, 0.0, 1.0)
+```
+
+The EMA means recent behavior dominates: a tool that failed early but now succeeds reliably recovers its score in ~10 successful uses.  The old fixed-delta approach (`+0.05 / -0.03`) took ~27 successful uses to recover from a low score - far too slow for the system to adapt.  Default prior for unseen tool pairs: 0.50.  Reliable filesystem/shell tools are seeded at 0.80 on startup via `seed_defaults()`.
+
+**Persistence:** confidence scores are stored in `~/.north/tools.db`.
+
+```sql
+CREATE TABLE tool_confidence (
+  agent                TEXT NOT NULL,
+  tool                 TEXT NOT NULL,
+  confidence           REAL NOT NULL DEFAULT 0.5,
+  uses_total           INTEGER NOT NULL DEFAULT 0,
+  uses_helpful         INTEGER NOT NULL DEFAULT 0,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_updated         DATETIME NOT NULL,
+  PRIMARY KEY (agent, tool)
+)
+```
+
+`consecutive_failures` is used to scale the EMA alpha on repeated failures (α doubles per consecutive failure, capped at 0.5), so a tool that keeps failing loses confidence much faster than one that occasionally fails.
+
+On startup, all confidence scores are loaded from `tools.db` into memory. Every tool use updates the in-memory score and writes the update to `tools.db` in a single atomic transaction (`BEGIN IMMEDIATE`) so two concurrent updates for the same (agent, tool) cannot clobber each other. Every confidence update is also logged to the Ledger with `source: system`.
+
+### 7.4 The ReAct Loop
+
+North runs a ReAct loop on the provider's function calling API: the model gets typed tool definitions and returns structured calls. There is no JSON to parse out of text.
+
+```
+messages = [system_prompt, user_message_with_task_and_context]
+tools    = [typed function defs from tool.schema() for each tool]
+           + [request_approval, ask_user, request_secret, find_tools]
+
+loop (at most 120 steps, NORTH_AGENT_MAX_ITERATIONS):
+  read new messages from you
+  compact older tool results when the context is 75% full
+  response = complete_with_tools(messages, tools, token_callback)
+
+  if response.type == "message":
+    stream tokens to SSE; return final answer      # done
+
+  if response.type == "tool_calls":
+    run read-only calls in parallel; run mutating calls one at a time
+      under a per-workspace lock
+    record confidence via ConfidenceTracker
+    emit tool_called + tool_result SSE events
+    append assistant tool-call turn + tool results to messages
+    save a checkpoint
+    continue
+```
+
+**When it stops without an answer.** At 120 steps the run ends as blocked. The same call that gives the same result gets a note at 3 times and ends the run at 6 (`agents/repeated_calls.py`).
+
+**Token streaming (Section 8.7):** when the model produces a text response (the final answer), individual tokens are forwarded to the caller via an async `token_callback`.  `AgenticLLMAgent` passes a callback that emits `token` SSE events, so every open interface shows the answer as it is written.
+
+**Tool schemas:** every `Tool` subclass declares a `parameters_schema` class variable (JSON Schema object).  The base class `schema()` method wraps it in the OpenAI function definition format.  Tools without an explicit schema use `{type: object, additionalProperties: true}` as a safe default.
+
+**`request_approval` tool:** a built-in loop tool, for one thing that takes several calls (fill a form and submit it).  The agent names each call exactly as it will make it; `ToolRegistry.ask_ahead` prepares each as `Tool.execute` would and `Approvals.decide_ahead` decides them together, on one card when the mode asks, so those exact calls then run once each without another card.  A single call needs no `request_approval`: the tool asks.  With `wait: false` it instead leaves finished work for the user and carries on.  One card per requirement (CODING_STYLE §7.3).
+
+### 7.5 The If-Unsure-Ask Rule
+
+1. Check memory first. The answer is probably already there.
+2. Make a reasonable choice, go on, and say so in the answer.
+3. If the choice matters and there is no clear answer: stop and ask, with the `ask_user` tool.
+
+`ask_user` shows a question card and waits for your answer, for as long as it takes. In autonomous mode the memory decider answers when it can (Section 9.4). Your answer goes back to north as the tool result, and to the ledger as `clarification`, so memory can learn from it.
+
+### 7.6 Browser, artifacts and MCP servers
+
 Browser profiles have owner-defined purposes; the agent selects an enabled `profile_id`
 per tool call from task context and asks through the central policy when ambiguous.
 Existing profiles go through TaskWindow (MIT, github.com/clawnify/taskwindow), audited at
@@ -813,138 +714,6 @@ example `{"url": "https://host/mcp", "headers": {"Authorization": "Bearer ..."}}
 A hosted server that signs in with OAuth in a browser is not built in: run it
 through `npx mcp-remote <url>` as a local `command`, which handles the sign-in.
 
-Agents are domain specialists. Each knows one domain and operates only within it. They do not talk to each other directly. All communication goes through the Task Context Object managed by the Orchestrator.
-
-### 7.1 Agent Set
-
-North is the one agent:
-
-| Agent | Responsibilities |
-|-------|-----------------|
-| north | Everything: chat, research, writing, smart home, and code, which it hands to the installed Claude Code / Codex |
-
-A specialism is a skill on north (news briefing, wellness coaching, smart home control, job applications), never an agent of its own: an agent that is only a prompt is a skill. There are no personal agents, no delegation between agents, no multi-agent plans and no result synthesizer.
-
-North subclasses `AgenticLLMAgent` (a ReAct loop with native function calling).
-
-### 7.2 Folder Structure
-
-```
-/agents
-  /north
-    agent.py              <- NorthAgent, a thin AgenticLLMAgent subclass
-    config.yaml           <- agent: north, and the tag of the skills it is offered
-    prompts/
-      system.md           <- north's system prompt
-```
-
-**config.yaml:**
-```yaml
-agent: north
-domain: general            # north is offered skills tagged `general`; `engineering` ones are not
-output_format: structured_json
-version: 1.0.0
-class_name: NorthAgent
-```
-
-Skills and flows saved before north was the one agent name `agent: general` in their execution contract. North reads none of it (it runs every step), and keeps it as written: an active flow's fingerprint includes it, and changing it would send the flow back to be tested.
-
-### 7.4 Global Tool Catalog
-
-`ToolRegistry` (`tools/registry.py`) walks every tool package directory and registers each
-`Tool` subclass it finds. Directory names organize implementations; they do not create
-agent allowlists. Every registered tool is eligible for every agent.
-
-At task start, the agent searches the tool-description embedding index using its task, role,
-selected skills, and current plan. The top relevant tools are injected as function schemas.
-Exact names in the task or selected skills and essential loop controls are force-included.
-If the index is unavailable, north exposes the full catalog rather than
-silently losing capabilities.
-
-The built-in `find_tools` control searches the same global catalog and adds matches to the
-next loop iteration, so an agent can recover when its initial subset missed a capability.
-Tools created or discovered at runtime join the catalog immediately. Confidence remains
-per agent and affects ordering/reliability hints, never eligibility.
-
-### 7.5 Confidence Scoring and Persistence
-
-Every tool edge in the graph carries a confidence score from 0.0 to 1.0. Scores are updated after every tool use via an **exponential moving average (EMA)** with a base smoothing factor α = 0.10 (it scales up on consecutive failures, see below):
-
-```python
-outcome = 1.0 if was_helpful else 0.0
-new_confidence = clamp(0.10 * outcome + 0.90 * current_confidence, 0.0, 1.0)
-```
-
-The EMA means recent behavior dominates: a tool that failed early but now succeeds reliably recovers its score in ~10 successful uses.  The old fixed-delta approach (`+0.05 / -0.03`) took ~27 successful uses to recover from a low score - far too slow for the system to adapt.  Default prior for unseen tool pairs: 0.50.  Reliable filesystem/shell tools are seeded at 0.80 on startup via `seed_defaults()`.
-
-**Persistence:** confidence scores are stored in `~/.north/tools.db`, a dedicated SQLite database. This is separate from the Ledger (event log) and separate from the Task Context Object (per-task scratch space). `tools.db` is the authoritative source for current confidence state.
-
-```sql
-CREATE TABLE tool_confidence (
-  agent                TEXT NOT NULL,
-  tool                 TEXT NOT NULL,
-  confidence           REAL NOT NULL DEFAULT 0.5,
-  uses_total           INTEGER NOT NULL DEFAULT 0,
-  uses_helpful         INTEGER NOT NULL DEFAULT 0,
-  consecutive_failures INTEGER NOT NULL DEFAULT 0,
-  last_updated         DATETIME NOT NULL,
-  PRIMARY KEY (agent, tool)
-)
-```
-
-`consecutive_failures` is used to scale the EMA alpha on repeated failures (α doubles per consecutive failure, capped at 0.5), so a tool that keeps failing loses confidence much faster than one that occasionally fails.
-
-On Orchestrator startup, all confidence scores are loaded from `tools.db` into memory. Every tool use updates the in-memory score and writes the update to `tools.db` in a single atomic transaction (`BEGIN IMMEDIATE`) so two concurrent updates for the same (agent, tool) cannot clobber each other. Every confidence update is also logged to the Ledger with `source: system`.
-
-**New agents:** a new agent starts every tool at the global default confidence.
-
-### 7.6 The AgenticLLMAgent ReAct Loop (Function Calling)
-
-Domain agents that extend `AgenticLLMAgent` run a ReAct loop using the OpenAI-compatible **function calling API** instead of JSON-in-text prompting.  This is the default for all v1 domain agents.
-
-**Why function calling instead of JSON-in-text:**
-
-The previous approach required the model to produce a raw JSON string matching a hand-crafted schema, then parsing it with `json.loads()`.  This failed silently when models wrapped output in markdown fences, produced partial JSON, or hallucinated tool names.  Function calling offloads schema enforcement to the provider: the model receives typed function definitions and returns a structured `tool_calls` object.
-
-**Loop:**
-
-```
-messages = [system_prompt, user_message_with_task_and_context]
-tools    = [typed function defs from tool.schema() for each tool]
-           + [request_approval, ask_user, find_tools]
-
-loop (max iterations, configurable, default 40):
-  compact older tool results in messages to preserve context window
-  response = complete_with_tools(messages, tools, token_callback)
-
-  if response.type == "message":
-    stream tokens to SSE; return final answer      # done
-
-  if response.type == "tool_calls":
-    run read-only calls in parallel; run mutating calls one at a time
-      under a per-workspace lock
-    record confidence via ConfidenceTracker
-    emit tool_called + tool_result SSE events
-    append assistant tool-call turn + tool results to messages
-    continue
-```
-
-**Token streaming (Section 8.7):** when the model produces a text response (the final answer), individual tokens are forwarded to the caller via an async `token_callback`.  `AgenticLLMAgent` passes a callback that emits `token` SSE events, so connected clients (the CLI stream and the TUI) render the response progressively as it arrives.
-
-**Tool schemas:** every `Tool` subclass declares a `parameters_schema` class variable (JSON Schema object).  The base class `schema()` method wraps it in the OpenAI function definition format.  Tools without an explicit schema use `{type: object, additionalProperties: true}` as a safe default.
-
-**`request_approval` tool:** a synthetic tool injected into every agent's tool list, for one thing that takes several calls (fill a form and submit it).  The agent names each call exactly as it will make it; `ToolRegistry.ask_ahead` prepares each as `Tool.execute` would and `Approvals.decide_ahead` decides them together, on one card when the mode asks, so those exact calls then run once each without another card.  A single call needs no `request_approval`: the tool asks.  With `wait: false` it instead leaves finished work for the user and carries on.  One card per requirement (CODING_STYLE §7.3).
-
-### 7.7 The If-Unsure-Ask Rule
-
-Agents follow a clear decision hierarchy when they encounter ambiguity:
-
-1. Check Context Layer and `judgement_rules.md` first. The answer is probably already there.
-2. Make a reasonable default, proceed, and flag it clearly in the output for the user to override via the Approval card.
-3. If the decision is consequential and no clear default exists: stop and ask, by calling the `ask_user` tool that is injected into every agent's tool list (`agents/agentic_llm_agent.py:_ask_user`).
-
-`ask_user` routes through the shared `UserInteraction` mediator: it surfaces a Question card, fires the notifier, and suspends that agent until the user answers or the timeout elapses. The answer is returned to the agent as the tool result, so it continues with the real value rather than an assumption. A learned judgement rule may answer it automatically, and in autonomous mode no card is raised at all - the agent is told to decide with its best judgement and state the assumption. Every answer is written to the Ledger from a *learnable* source (`clarification`), so the extraction pipeline folds it into `judgement_rules.md` and the same question is not asked twice.
-
 ---
 
 ## 8. Inference Router
@@ -957,10 +726,13 @@ Inference is served by a `ModelDispatcher` that fans out across multiple provide
 
 | Provider | Authentication | Notes |
 |---|---|---|
-| OpenRouter | `NORTH_OPENROUTER_API_KEY` | Broadest model catalogue; embeddings; fallback for all tiers. |
-| Groq | `NORTH_GROQ_API_KEY` | Optional. Free-tier fast completions; Whisper transcription. |
-| Gemini | `NORTH_GEMINI_API_KEY` | Optional. Free-tier completions; embeddings. |
-| OpenCode Zen | `NORTH_OPENCODE_ZEN_API_KEY` | Optional. Free and paid completion models. |
+| OpenRouter | `NORTH_OPENROUTER_API_KEY` | The broadest model catalogue; transcription. |
+| Groq | `NORTH_GROQ_API_KEY` | Fast completions with a free tier; transcription. |
+| Gemini | `NORTH_GEMINI_API_KEY` | Completions with a free tier; embeddings. |
+| Anthropic | `NORTH_ANTHROPIC_API_KEY` | Claude models, through the official SDK. |
+| Mistral | `NORTH_MISTRAL_API_KEY` | Completions. |
+| OpenCode Zen | `NORTH_OPENCODE_ZEN_API_KEY` | Free and paid completion models. |
+| Local models | `NORTH_LOCAL_MODELS_URL` | A model server on this computer: `llama-server`, Ollama or LM Studio. |
 | Local embeddings | none | Always present. Serves the EMBEDDING capability on-device (BAAI/bge-small-en-v1.5, the model's own ONNX export driven by onnxruntime in `inference/providers/onnx_encoder.py` - no torch, no network). No chat models, so completion routing is unaffected. |
 | OpenAI Codex | Browser OAuth | Experimental Responses transport; North retains its own tool loop and locally records response/item/request IDs, event types, and rate-limit metadata per agent run. |
 
@@ -968,7 +740,7 @@ All providers share the same `Provider` protocol (`inference/provider.py`) and a
 
 ### 8.2 Model Routing
 
-Selection is driven by fetched facts, not by model names. One router, the chain (`inference/routing/router.py`), picks every model; `NORTH_ROUTING` and the pool router were removed in b28c64d. Each pick is written to `models.db`, and `north routing` shows why each part ran on its model.
+Selection is driven by fetched facts, not by model names. One router, the chain (`inference/routing/router.py`), picks every model. Each pick is written to `models.db`, and `north routing` shows why each part ran on its model.
 
 **The facts layer (`inference/facts/`).** Two catalog sources are merged onto a canonical model identity:
 
@@ -985,11 +757,11 @@ Merge rules: highest rank wins, ties break on recency; a declared value is belie
 
 **Canonical identity (`inference/facts/identity.py`).** `openai/gpt-5.1-codex`, `gpt-5.1-codex` and `anthropic.claude-opus-5` all reduce to one join key. Only *known variant* suffixes are stripped (`:free`, `:batch`, `-preview`, `-free`) - never version or size tokens, so `gpt-5.1-codex` and `gpt-5.1-codex-max` stay distinct. Over-merging silently routes work to a different model than intended, so the rule is deliberately conservative.
 
-**Parts (`inference/routing/parts.py`).** Every LLM call already carries a `component` label; it is now the routing key. The coder is ranked on measured `coding_score`, the architect on `intelligence_score`, the planner on cheapest-above-a-quality-floor, and `coder:compact` - which runs *inside* the coder's own loop - on cheapest, so the coder gets the best model while its own summaries run free. Profiles are data, overridable per install under a `routing` key in `settings.json`. Requirements the profile does not state are derived from the request: a call carrying tools needs tool support, a 47k-token prompt needs a 47k window, `json_mode` needs structured output.
+**Parts (`inference/routing/parts.py`).** Every LLM call already carries a `component` label; it is now the routing key. For example, `approval_decider` is ranked on measured intelligence, and `north:compact`, which runs *inside* north's own loop, on cheapest. So north gets the best model for the work while its own summaries cost little. Profiles are data, overridable per install under a `routing` key in `settings.json`. Requirements the profile does not state are derived from the request: a call carrying tools needs tool support, a 47k-token prompt needs a 47k window, `json_mode` needs structured output.
 
-**Chains (`inference/routing/chain.py`).** A chain is *every* qualifying model for a part, ordered best first, with the free tier as its tail rather than a separate fallback list - two lists is how a reviewer forced off the coder's model silently got it back once the primary ran dry. One ranking axis per part; cost is a filter (`max_price`) and the tie-break, never blended into the score. Ordering is deterministic, so per-task stickiness is redundant. Models with no measured score are ranked by a price-percentile prior derived from the catalog's own score distribution, capped at the measured median so a guess can never lead a chain.
+**Chains (`inference/routing/chain.py`).** A chain is *every* qualifying model for a part, ordered best first, with the free tier as its tail rather than a separate fallback list. One ranking axis per part; cost is a filter (`max_price`) and the tie-break, never blended into the score. Ordering is deterministic, so per-task stickiness is redundant. Models with no measured score are ranked by a price-percentile prior derived from the catalog's own score distribution, capped at the measured median so a guess can never lead a chain.
 
-Chains are rebuilt only when the catalog is, so the hot path never touches SQLite; a call only *narrows* its part's cached chain (~0.2 ms). Context and payload limits are kept distinct - compaction fixes one and is useless against the other - so only a genuine context overflow raises `ContextTooLargeError`. An endpoint whose provider is not currently configured is skipped with a reason rather than failing its model, and an agent's `model_pool` survives as an ordering hint (`fast_cheap` makes a quality-ranked part cost-ranked; `reasoning` does the reverse) without ever changing which quality axis a part uses.
+Chains are rebuilt only when the catalog is, so the hot path never touches SQLite; a call only *narrows* its part's cached chain (~0.2 ms). Context and payload limits are kept distinct - compaction fixes one and is useless against the other - so only a genuine context overflow raises `ContextTooLargeError`. An endpoint whose provider is not currently configured is skipped with a reason rather than failing its model.
 
 **Failure scope (`inference/failure.py`).** Every failure declares what it implicates, decided from the response's own evidence rather than from the exception type, and wider scopes require more evidence:
 
@@ -1032,13 +804,11 @@ A part that needs tools still needs tools at every setting. Under a chosen model
 
 ### 8.4 Parts, not priorities
 
-A request says what it is through its `component` label (`north`, `approval_decider`, `critic`, ...), and the router picks the model from that part's profile (`inference/routing/parts.py`) plus what the request itself needs (tools, JSON, context size). There is no per-call priority: `PoolPriority` and the pool router it steered were removed (b28c64d, #48).
-
-Agents carry no model pool either. An agent's `model_pool` setting, and the pool the orchestrator's tiering gave each task, never reached routing under the chain router; both were removed (#48). An old `config.yaml` that still names one loads as before.
+A request says what it is through its `component` label (`north`, `approval_decider`, `critic`, ...), and the router picks the model from that part's profile (`inference/routing/parts.py`) plus what the request itself needs (tools, JSON, context size). There is no per-call priority, and an agent names no models.
 
 ### 8.5 Automatic Fallback Chain
 
-Every `complete()` and `complete_with_tools()` call walks its part's ordered chain until one model succeeds. Three exception classes handle failures in the chain:
+Every `complete()` and `complete_with_tools()` call walks its part's ordered chain until one model succeeds. These exceptions move it to the next one:
 
 - `ModelRateLimitedError` - raised on HTTP 429. Cools the `(model_id, provider)` pair for the wait the provider named, and advances to the next candidate.
 - `ProviderUnavailableError` - raised on HTTP 502, 503, 504 and a failed connection. Counts one vote toward the provider's breaker, cools the model that saw it, and advances to the provider's next endpoint.
@@ -1053,7 +823,7 @@ Every inference call is logged to the Ledger with `source: inference_router`:
 
 ```
 source:     inference_router
-component:  finance_agent
+component:  north
 model_used: anthropic/claude-sonnet
 tokens_in:  1240
 tokens_out: 380
@@ -1061,19 +831,18 @@ cost_usd:   0.0024
 task_id:    abc123
 ```
 
-`CostTracker` (an `InferenceRouter` decorator) intercepts every `complete()` and `complete_with_tools()` call and accumulates `cost_usd` keyed by `task_id`.  The Orchestrator calls `cost_tracker.pop_task_cost(task_id)` after all agents complete and emits the total in the `task_completed` SSE event.
+`CostTracker` (an `InferenceRouter` decorator) intercepts every `complete()` and `complete_with_tools()` call and accumulates `cost_usd` keyed by `task_id`.  The Orchestrator emits the total in the `task_completed` event.
 
 Cost summary available via the CLI:
 ```bash
 north inference costs --period week
-north inference costs --period month
-north inference costs --agent finance
 north inference models           # the models north can reach, by capability
+north routing --task <id>        # why each part of a task ran on its model
 ```
 
 ### 8.6 JSON Mode
 
-All callers that expect a structured JSON response (north star checker, extraction pipeline, context injection router) pass `json_mode=True` in their `CompletionRequest`.  The router forwards this as `response_format: {type: json_object}` in the OpenRouter request body.
+Callers that expect a structured JSON response (the goal check, the approval decider, the extraction pipeline) pass `json_mode=True` in their `CompletionRequest`.  The router forwards this as `response_format: {type: json_object}`.
 
 This eliminates the entire class of "Failed to parse classifier output as JSON" errors that arose when models wrapped responses in markdown fences or produced partial output.  The model is still instructed to produce JSON via its system prompt; `json_mode` is a belt-and-suspenders guarantee at the provider level.
 
@@ -1101,6 +870,8 @@ async def embed(request: EmbedRequest) -> EmbedResponse:
 
 ### 8.8 Audio Transcription
 
+`InferenceRouter.transcribe()` sends audio to a connected provider with a transcription model, such as OpenRouter or Groq. It has the same fallback as completions. With no such provider, voice input does not work.
+
 ### 8.9 Embeddings
 
 Embeddings back tool selection, the code index and memory recall - all of it high volume, latency sensitive, and about the user's own data. Of the remote providers north talks to, **only Gemini sells embeddings**: OpenRouter's catalog has none, Groq has none, and Codex refuses outright. One empty key therefore used to disable every semantic index at once; north kept working but fell back to keyword overlap and to injecting all tools into every prompt.
@@ -1109,38 +880,29 @@ They are now served on-device by default (`inference/providers/local_embeddings.
 
 **One embedding space per store** (`utils/vector_space.py`). Similarity is only meaningful between vectors from the same model - compare across two and cosine similarity returns a confident, meaningless number. No store recorded which model produced a row, so a change of embedding provider would have silently poisoned every search. Each store is now stamped with its model and clears itself when that changes; every vector north keeps is derived data (tool descriptions, code chunks, document chunks are all still on disk), so a space change discards a cache rather than losing anything. An unstamped store is adopted rather than wiped, so upgrading does not force a full re-index. Because of this invariant, embedding selection is deliberately *not* subject to the usual tie-break: `ModelDispatcher._prefer_local` puts the local model first every time, since alternating between two embedding models would empty and rebuild every index in turn.
 
-The Inference Router also owns audio transcription via OpenRouter's `POST /api/v1/audio/transcriptions` endpoint (see Section 16.6). The same client, the same `NORTH_OPENROUTER_API_KEY`, the same fallback semantics, and the same Ledger logging (`source: inference_router`) apply. Transcription is a separate code path from chat-completion (different endpoint, different request shape) but shares all infrastructure.
-
-Default transcription model: `groq/whisper-large-v3`. The Inference Router exposes a configurable override the same way it exposes LLM model selection.
-
 ---
 
 ## 9. Approval Layer
 
-The Approval Layer is the primary interface between north and the user for consequential outputs. Users do not interact with agents directly. They interact with notifications, the CLI, and the TUI.
+The Approval Layer is the primary interface between north and the user for consequential outputs. You meet it as cards: in the dashboard, the terminal and Telegram.
 
 **One entry point.** Every tool call that changes something reaches this layer through `Tool.execute()` → `Approvals.decide()` (`approval/approvals.py`): the tool describes the call, `ApprovalPolicy` rules on it, and only an ASK becomes a card. No tool gates itself, so none can forget to; an architecture test enforces it (CODING_STYLE §7.3).
 
 ### 9.1 Notifications and Security
 
-The Approval Layer sends notifications with action buttons. The default `Notifier` implementation (`TerminalNotifier`) prints approval cards to stdout/logs and works on any platform. With Telegram set up, `TelegramNotifier` sends each card there instead, and the terminal is its fallback. At runtime the active notifier is wrapped by `BatchingNotifier`, which coalesces prepared work into one alert per batch (§9.8). An open dashboard or TUI does not silence it: connected is not the same as seen. A local callback server runs on `localhost:8001` and receives button taps.
+A card is shown in every open interface, and sent to Telegram when it is set up. `TerminalNotifier` prints it as the fallback. `BatchingNotifier` wraps the notifier and joins finished work into one alert (Section 9.8). An open dashboard or TUI does not silence Telegram: connected is not the same as seen.
 
-**Security:** the notification callback server is secured with a shared secret generated at first startup and stored at `~/.north/secret.key`. Every notification payload embeds this secret in the callback URL or request body. Every callback request to `localhost:8001` must include the `X-North-Secret` header with the correct value. Requests without a valid secret are rejected with HTTP 403. This prevents any other local process from faking an approval action.
-
-The same shared secret is required on all calls to the Orchestrator REST API (Section 6.8).
+**Security:** every API call needs the shared secret in `X-North-Secret`, or a signed-in dashboard session (Section 6.7). The secret is generated at first start and stored in `~/.north/secret.key`, readable only by you. A small callback server on `127.0.0.1:8001` (`NORTH_CALLBACK_PORT`) also takes a button's decision with the same secret, and forwards it to `POST /orchestrator/approval/respond`.
 
 ```
-Agent completes work
--> Approval Layer creates card payload
--> Sends notification (TerminalNotifier: stdout | TelegramNotifier: Telegram, when set up)
-   (callback URL contains the shared secret)
--> User taps action button
--> POST to localhost:8001/callback/decision with secret
--> Callback server validates secret
--> Forwards decision to POST /orchestrator/approval/respond
--> Orchestrator writes to Ledger: source=approval, status=[approved|rejected]
--> judgement_rules.md updated via extraction pipeline
--> System executes approved action or cancels rejected one
+A tool describes the call -> ApprovalPolicy rules on it
+  allowed  -> it runs, and a decided card says who allowed it and why
+  refused  -> north is told why, and a decided card is kept
+  ask      -> a card waits for you
+                -> you answer in any interface
+                -> POST /orchestrator/approval/respond
+                -> the ledger and the approval memory keep your answer
+                -> the action runs, or north is told you said no
 ```
 
 ### 9.2 Three Card Types
@@ -1149,19 +911,18 @@ Agent completes work
 ```
 "Your weekly meal plan is ready."
 "Portfolio summary: up 2.3% this week."
-  [View Detail]
 ```
 
 **Approval cards:** consequential actions requiring explicit sign-off before execution.
 ```
 "Book flight SFO to NRT for 32,000. June 12 to 19."
-  [Approve]  [Reject]  [View Detail]
+  [Approve]  [Reject]
 ```
 
 **Question cards:** genuine ambiguities the agent could not resolve from context.
 ```
 "Do you prefer to stay in Shinjuku or Shibuya for the Japan trip?"
-  [Shinjuku]  [Shibuya]  [View Detail]
+  [Shinjuku]  [Shibuya]
 ```
 
 An Approval card can also carry **work north has already filled in** rather than
@@ -1181,9 +942,9 @@ Values posted back are merged against the issued card, never trusted as sent:
 unknown names are dropped and read-only fields keep what north put there, so an
 approval can only ever approve what was actually shown.
 
-### 9.3 View Detail
+### 9.3 Where Cards Live
 
-For complex outputs that do not fit in a notification (full itineraries, research summaries, meal plans), the [View Detail] action shows the full card in the TUI, and the CLI prints the full detail inline. The user can approve, reject, or answer questions there without interacting with the notification banner.
+The dashboard's **Inbox** has every card: what waits for you, what only informs you, and what was decided. The same cards appear in the session that raised them, in the TUI and in Telegram. A field that can be edited is edited in the dashboard.
 
 ### 9.4 The Decision: `ApprovalPolicy`
 
@@ -1197,17 +958,26 @@ later, softer tier can never overturn an earlier, harder one:
 
 | # | Tier | ask | safe | autonomous | yolo |
 |---|---|---|---|---|---|
-| 1 | Read-only / non-mutating | allow | allow | allow | allow |
-| 1b | File edit in north's own scratch space (handoff, personal notes) | allow | allow | allow | allow |
-| 2 | Yes to everything | – | – | – | **allow** |
-| 3 | Recognised as catastrophic (`rm -rf /`, force-push) | refuse | refuse | (tier 7 decides) | (allowed by 2) |
-| 4 | **Card carries work for review** | **ask** | **ask** | (tier 7 decides) | (allowed by 2) |
-| 5 | Deterministic safe subset: allowlisted command, in-workspace edit, local git | ask | **allow** | **allow** | – |
-| 6 | The user's own prior decision, replayed | ask | **allow / refuse** | **allow / refuse** | – |
-| 7 | The memory decider (a model given the user's memory) | – | – | **allow / refuse** | – |
-| 8 | Anything else | ask | ask | ask, only if tier 7 could not decide | – |
+| 1 | Read-only | allow | allow | allow | allow |
+| 2 | North's own notes, a command that wrote only to its task's folders with no network, or an edit in a coding run's isolated copy | allow | allow | allow | allow |
+| 3 | An edit by north's own tools inside a git repository (that is `coding_agent`'s work) | refuse | refuse | refuse | refuse |
+| 4 | Yes to everything | - | - | - | **allow** |
+| 5 | A change to north's own settings | ask | ask | ask | (allowed by 4) |
+| 6 | Recognised as catastrophic (`rm -rf /`, a fork bomb) | refuse | refuse | (tier 11 decides) | - |
+| 7 | **The card carries work for review** | **ask** | **ask** | (tier 11 decides) | - |
+| 8 | A rule you made from an answer (`approval/coverage.py`) | - | **refuse**, for "never" only | **allow / refuse** | - |
+| 9 | The safe list: a listed command, an edit in the workspace | - | **allow** | **allow** | - |
+| 10 | Your own answer to this exact action, replayed | - | **allow / refuse** | **allow / refuse** | - |
+| 11 | The memory decider (a model given your memory) | - | - | **allow / refuse** | - |
+| 12 | Anything else | ask | ask | ask, when tier 11 could not decide | - |
 
-Tier 7 is `approval/decider.py`. In autonomous it reads the facts about you that
+A yes is never replayed for a send, a payment or a change to north (tier 10). The safe list never holds a send or a payment (tier 9). Two checks come before the table, in `approvals.py`: a send or payment this task or flow already made is not made twice, and a path you said no to stays closed for the task.
+
+**What your answer covers (tier 8).** An answer covers the one action you gave it to. After you answer a card that sends, spends or leaves the sandbox, north asks once for each kind of action what the answer covers: only that one, more like it up to a number each day, or never. The reply is a rule that code checks before any model. It holds in the flow you gave it in, and a payment's rule stops at its amount. "Never" holds everywhere.
+
+**How well north knows you.** In ask and safe, `approval/readiness.py` has north guess your answer to each card and compares the two. A page opened from Settings shows the result for each area of work. It only informs you: no code reads it to allow anything.
+
+Tier 11 is `approval/decider.py`. In autonomous it reads the facts about you that
 match the request, your profile, `judgement_rules.md` and your past decisions, and
 returns a decision with a one-line reason and the memory items it used. The past
 decisions are the ones that match the request, whatever their age: your approvals
@@ -1223,13 +993,15 @@ the approval layer, north asks the model again each minute, and the message of
 the provider on the dashboard says why (`approval/model_wait.py`,
 `orchestrator/provider_messages.py`, issue #131). The request is ruled on
 again under the mode of that moment, so a change to Ask or Safe puts the card to
-you. Prepared work (tier 4) skips tiers 5 and 6 and goes straight to it,
-because neither reads the fields.
+you. Prepared work (tier 7) skips tiers 8 to 10 and goes straight to it,
+because none of them reads the fields. An action that sends, spends, destroys or
+leaves the sandbox is approved only when something you stated covers it; an old yes
+to a similar payment or to an action of the same kind does not.
 
 Questions follow the same modes through `ApprovalPolicy.answer()`: yolo gives
 the yes answer, autonomous asks the memory decider, ask and safe always ask you.
 
-Tier 4 is why a card carrying prepared work is never auto-decided in ask or
+Tier 7 is why a card carrying prepared work is never auto-decided in ask or
 safe: the fields exist precisely because a human is meant to read them.
 It is a property of the card, not a list of agent names - a list only protects
 what somebody remembered to add to it.
@@ -1242,52 +1014,30 @@ did unasked has to be visible afterwards. You can overrule any of them
 learns yours, and nothing re-runs.
 
 **Authority never comes from the model's arguments.** "Inside the workspace"
-(tier 5) is measured against `granted_workspace` - the task's folder as the
+(tier 9) is measured against `granted_workspace` - the task's folder as the
 server granted it, carried on `AgentPayload` and `ToolInput` beside `params`,
-never inside them. Delegation can only narrow it (`utils.edit_scope.narrow_workspace`),
-and a worktree run is granted its worktree. The model's `workspace` argument
+never inside them. A run can only narrow it (`utils.edit_scope.narrow_workspace`),
+and a coding run is granted its copy. The model's `workspace` argument
 still sets where a tool runs; it no longer decides whether an edit is asked about.
 
-**A replayed decision (tier 6) is keyed by the action, not the card's text.** A
+**A replayed decision (tier 10) is keyed by the action, not the card's text.** A
 card carries `action_key` (`Action.describe()`), and the answer is recorded
-under it - the same key the policy recalls by. From 64789a2 until this fix they differed, so
-nothing was ever replayed.
+under it - the same key the policy recalls by.
 
-### 9.5 Trust Thresholds
+### 9.5 No Floor in Autonomous and Yolo
 
-Configurable per action category in `judgement_rules.md`:
+In ask and safe, work that north prepared always comes to you, and the few catastrophic shapes are refused. In autonomous the memory decider judges both, and in yolo everything is yes, also what you said never to do. Choosing one of those modes is choosing to make it the only authority. Two limits stay in autonomous: a change to north's settings asks you, and a send or payment needs something you stated.
 
-```
-low_stakes_repeatable:    auto-approve  # grocery list, meal plan, article summary
-medium_stakes:            notify        # calendar changes, research outputs
-high_stakes_irreversible: always ask    # money movement, bookings, commitments
-```
+### 9.6 Learning From Your Answers
 
-High-stakes-irreversible actions always surface an Approval card regardless of judgement rule confidence. This is a hard override that cannot be bypassed by learned rules - tier 4 of §9.4 sits above every learned tier, so nothing north has learned can answer on your behalf for work it prepared.
-
-The one mode where it does not hold is `autonomous`, and deliberately: that mode
-allows everything, including the patterns other modes refuse outright. Choosing
-it is choosing to make the mode the only authority. There is no hard-danger
-floor beneath it.
-
-### 9.6 Feedback Loop
-
-Every approval, rejection, and answered question is processed by the extraction pipeline and appended to `judgement_rules.md`. The system learns from every interaction and asks less over time.
+Each approval, rejection and answer is kept in `approval_memory.db`, with your reason and what you edited. It is used in three ways: an exact repeat is replayed (tier 10), a rule you make is enforced (tier 8), and the memory decider reads the answers that match. Your answers to questions also go to the ledger, where memory can learn a judgement rule from them. You can withdraw an answer or a rule on the Memory page.
 
 ### 9.7 Event-Based Approval Waiting
 
 When a coroutine needs to wait for a user decision (north star conflict approval, mid-task `request_approval` tool call), it calls `approval_store.wait_for_decision(card_id)` rather than polling in a loop.
 
 ```python
-# Before (polling - held the event loop busy for up to 1 s per tick):
-for _ in range(300):
-    await asyncio.sleep(1)
-    card = approval_store.get(card_id)
-    if card and card.status != "pending":
-        break
-
-# After (event-based - wakes exactly when the user clicks):
-card = await approval_store.wait_for_decision(card_id)
+card = await approval_store.wait_for_decision(card_id)   # wakes when you answer
 ```
 
 `ApprovalStore` allocates an `asyncio.Event` for each card on `add()`.  `resolve()` calls `event.set()`.  `wait_for_decision()` awaits the event with no timeout: a card waits until it is answered (CODING_STYLE §13.5). A task waiting on a card holds no concurrency slot, the stuck-task watchdog and the scheduled-run deadline skip it, and the built-in `waiting-cards-reminder` flow lists waiting cards each morning.  Under load with many concurrent pending approvals, zero CPU is consumed while waiting - each coroutine is simply suspended until its specific event fires.
@@ -1326,118 +1076,52 @@ on it.
 
 ## 10. Interface Model
 
-north has two primary interfaces. Both talk to the same Orchestrator REST API. The CLI gives direct, scriptable access. The TUI is an interactive terminal dashboard. There is no web UI.
+Every interface is a client of the same local API, and shows the same tasks, cards, memory and settings.
 
-### 10.1 TUI: Interactive Dashboard
+| Interface | Start it with | For |
+|---|---|---|
+| **Dashboard** | `north web` | Everything: sessions, the Inbox, tasks, flows, files, memory, skills, tools, views, system state and settings |
+| **Terminal (TUI)** | `north` | Chat with streamed answers, cards, and slash commands (`/help`) |
+| **Commands (CLI)** | `north <command>` | Scripts and quick checks |
+| **Telegram** | A bot you connect | Tasks, voice notes and cards on your phone |
 
-A Textual terminal app (`cli/tui.py`), launched with `north chat`. It subscribes to the Orchestrator's SSE stream and renders north's activity live in the terminal. No browser, no separate frontend process, and no build step.
+### 10.1 Dashboard
 
-**Three views:**
+A React app in `web/src`, built into `web/dist` and served by north at `/app`. `north web` opens it with a one-time link that signs the browser in. Its pages and rules are in `web/README.md`, and every page is drawn from one UI kit (CODING_STYLE §5.1).
 
-**Live Activity Feed**
-Real-time stream of Orchestrator activity via SSE (`GET /orchestrator/stream/{task_id}`, plus a global subscription used by the TUI). Every agent action, tool call, Ledger write, and job execution appears as it happens. Includes `token` events - individual text tokens streamed from the model's final answer as they arrive, enabling progressive rendering of the agent's response as it generates.
+### 10.2 Live events
 
-Representative SSE event types (the planning call emits the classify and route events together):
+`GET /orchestrator/stream/{task_id}` sends a task's events as they happen, and `GET /orchestrator/stream` sends all of them. A client that connects late first gets the recent ones again. The main events:
+
 ```
-classifying          Planning started (classify + plan)
-classified           Trivial/consequential decision + domain
-north_star_checking  North star check started
-north_star_conflict  Conflict detected - approval card incoming
-north_star_aligned   Check passed
-routed               Agents selected + parallel groups
-executing            Execution started
-agent_started        One agent beginning its ReAct loop
-agent_skipped        Agent skipped (failed dependency)
-tool_called          Agent called a tool (includes tool name + params)
-tool_result          Tool completed (includes success flag)
-token                One text token from the final answer (streaming)
-approval_required    An approval card needs user action
-approval_responded   User made a decision
-agent_completed      Agent produced its final answer
-task_synthesis       Multi-agent outputs merged into one response
-task_completed       Full task done (includes cost_usd)
-task_rejected        Task rejected at a gate (includes reason)
-task_cancelled       Task cancelled (includes reason)
-task_failed          Unrecoverable error
+north_star_checking / _aligned / _conflict   the goal check
+executing                                    north started
+agent_started, agent_completed, agent_failed a run of north
+agent_cooldown                               waiting before another attempt
+model, model_response, inference_call        the model in use, what it decided, what it cost
+reasoning, token                             text as it is written
+stream_reset                                 the text so far is being replaced
+tool_called, tool_result, tool_timing        a tool call
+plan_updated                                 north's checklist
+memory_recalled, memory_used                 what memory the run got and used
+compaction                                   the history was shortened
+approval_required, approval_responded        a card
+task_completed, task_failed, task_cancelled, task_rejected, task_needs_attention   how it ended
 ```
 
-**Approval Surface**
-Full card rendering for complex approvals and questions. Approve, reject, and answer questions inline without opening a notification banner. Cards that have been sent as notifications are also shown here.
+### 10.3 Commands
 
-**Control actions**
-- Submit prompts to the Orchestrator
-- Watch ledger and job activity stream by
-- View inference cost and task completion summaries
-
-Context documents, agents, the job queue, and cost breakdowns are managed through the CLI (Section 10.2).
-
-### 10.2 CLI: Control Plane
-
-Direct terminal access to the Orchestrator. Every command maps to a REST API call.
-
-```bash
-# Lifecycle
-north                                    # open TUI (auto-starts server if not running)
-north start                              # start server + TUI (local uvicorn by default)
-north start --reload                     # local with auto-reload on file changes
-north start --no-chat                    # start server only, skip TUI
-north start --docker                     # start via Docker Compose (server/headless deployments)
-north stop                               # stop (kills the server process or docker compose down)
-
-# Task management
-north task "Plan my week"
-north task "What assignments are due this week?"
-north tasks                              # list active tasks
-north cancel {id}
-
-# Voice input (push-to-talk)
-north dictate                            # hold hotkey, speak, release to submit
-
-# Context management
-north context show public
-north context show north_stars
-north context edit judgement_rules       # opens in $EDITOR
-north context add --file resume.pdf
-north context add --text "I prefer mornings for deep work"
-north context add --url "https://example.com/article"
-
-# Agent management
-north agents
-north agent create
-
-# Ledger
-north ledger                             # recent entries
-north ledger --task {id}
-north ledger --agent finance
-north ledger --source manual_injection
-
-# Job queue
-north jobs                               # list all jobs
-north jobs --status pending
-north job cancel {id}
-
-# Inference
-north inference costs --period week
-north inference costs --agent finance
-north inference models                   # models by capability + active providers
-
-# Metrics
-north metrics                            # per-agent task counts, success rates, costs, p50/p95 durations
-
-# Tools
-north tools confidence --agent health
-
-# Debug
-north stream {task_id}                   # stream raw SSE events for a task
-```
+Every command, with its options, is on the [landing page](https://kushagrabainsla.github.io/north/#commands), and a test keeps that list equal to the code. `north --help` shows the same. The groups are in `cli/README.md`.
 
 ---
 
 ## 11. Cron and Async Jobs
 
-north executes work autonomously on a schedule and in response to events. All jobs, regardless of how they were created, flow through a single persistent SQLite job queue.
+North runs work on a schedule and for events. Every job goes through one SQLite queue. The details are in `jobs/README.md`.
 
-### 11.1 Job Queue Schema
+### 11.1 Job Queue
+
+`~/.north/jobs.db`, table `job_queue`. Times are Unix epochs.
 
 ```sql
 CREATE TABLE job_queue (
@@ -1446,50 +1130,41 @@ CREATE TABLE job_queue (
   agent           TEXT NOT NULL,
   task            TEXT NOT NULL,
   payload         JSON,
-  status          TEXT NOT NULL,    -- pending | running | completed | failed | cancelled
-  priority        INTEGER,          -- 1 (high) | 2 (medium) | 3 (low)
-  scheduled_at    DATETIME,         -- when to run
-  started_at      DATETIME,
-  completed_at    DATETIME,
+  status          TEXT NOT NULL,    -- pending | running | completed | failed | cancelled | needs_attention
+  priority        INTEGER NOT NULL, -- 1 (high) | 2 (medium) | 3 (low)
+  scheduled_epoch REAL NOT NULL,
+  started_epoch   REAL,
+  completed_epoch REAL,
   retry_count     INTEGER DEFAULT 0,
   max_retries     INTEGER DEFAULT 3,
-  retry_after     DATETIME,         -- for rate limit cooldown periods
-  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+  retry_epoch     REAL,
+  created_epoch   REAL NOT NULL
 )
 ```
 
-The queue persists in SQLite at `~/.north/jobs.db`. If the Orchestrator goes down, it reads pending jobs on restart and resumes exactly where it left off. No jobs are lost.
+`needs_attention` means that only a person can decide what comes next, so the job is never run again by itself.
 
 ### 11.2 Job Processor
 
-Runs continuously as part of the Orchestrator. Polls `jobs.db` every 5 seconds (configurable via `north config set jobs.poll_interval_seconds`).
-
-```
-Job processor loop:
--> SELECT * FROM job_queue
-   WHERE status = 'pending'
-   AND scheduled_at <= now
-   AND (retry_after IS NULL OR retry_after <= now)
-   ORDER BY priority ASC, scheduled_at ASC
--> for each eligible job:
-     -> UPDATE status = 'running', started_at = now
-     -> spin up declared agent with job payload
-     -> on completion: UPDATE status = 'completed', write to Ledger
-     -> on failure: classify failure, update retry_after or surface failure card
-```
+It checks for due jobs every 5 seconds (`NORTH_JOB_POLL_INTERVAL_SECONDS`) and runs a job's flow, or starts its task. A failed job is tried again after 30 seconds, doubled each time, at most an hour. A job that a stopped north left running goes back in the queue. After a start, a schedule missed in the last 24 hours runs once, and says how late it is.
 
 ### 11.3 Cron Jobs: System Built-in + Provisioned + User-Defined
 
-The `CronScheduler` runs as a single asyncio background task. It combines
-schedule sources and re-evaluates them every 60 seconds so newly added schedules
-take effect within a minute.
+The `CronScheduler` runs as a single asyncio background task. It sleeps until the
+next schedule is due, at most 60 seconds, so a new schedule takes effect within a minute.
 
 **System built-ins** (`jobs/scheduler.py` - `SYSTEM_CRON_ENTRIES`, exposed as
 `V1_CRON_ENTRIES`):
-```
-task_context_cleanup           -> daily 3:00 AM
-nightly_check                  -> daily 3:30 AM
-```
+
+| Schedule | Runs | When |
+|---|---|---|
+| `task_context_cleanup` | `nightly-cleanup` | 03:00 |
+| `nightly_check` | `nightly-check`: asks each provider and connection if it still works | 03:30 |
+| `fact_upkeep` | `fact-upkeep`: retires facts whose last day has passed | 00:05 |
+| `rules_to_confirm` | `rules-to-confirm`: offers rules for what autonomous mode decided | 08:00 |
+| `waiting_cards_reminder` | `waiting-cards-reminder` | 09:00 |
+| `episode_memory` | `episode-memory`: writes a note about each finished task | each hour |
+| `skill_learning` | `skill-learning`: makes skills from tasks that worked | each hour |
 
 These are the housekeeping schedules north runs on *itself*. They ship as code
 constants, are layered under any stored override by `merge_entries`, are
@@ -1515,7 +1190,7 @@ user-defined schedule below, and it runs identically.
 
 **User-defined schedules** - stored in the `user_cron_entries` table in `~/.north/jobs.db`,
 re-read by the scheduler every 60 s, so one added mid-conversation fires without a restart.
-Full CRUD, in three interchangeable surfaces:
+You can manage them in the conversation, in the terminal, on the Flows page or through the API:
 
 | | conversation | CLI | API |
 |---|---|---|---|
@@ -1546,157 +1221,106 @@ and displayed in local time (`utils/time.py`, CODING_STYLE 5.2.1).
 
 A job enqueued with a future `scheduled_at` will sit as `pending` until the job processor clock catches up. Created two ways:
 1. Natural language: "remind me tomorrow at 5pm to call the doctor"
-   → agent calls `create_flow` action `schedule` with `message` and `run_at` (local time)
+   → north calls `create_flow` action `schedule` with `message` and `run_at` (local time)
 2. API: `POST /orchestrator/jobs` with `scheduled_at` field
 
 ### 11.5 Event-Driven Jobs
 
-Triggered by signals rather than time.  v1 now supports two event sources:
-
 **Webhook ingestion** - external services send `POST /orchestrator/webhooks/{source}` with an `X-Webhook-Secret` header and a JSON body containing a `prompt` and optional `context` field.  The Orchestrator submits this as a task with `source: webhook` and the prompt prefixed with `[webhook:{source}]` so north knows where it came from.
 
 ```bash
-# A Gmail push notification triggers the job agent:
 curl -X POST http://localhost:8000/orchestrator/webhooks/gmail \
   -H "X-Webhook-Secret: $NORTH_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "Recruiter from Stripe replied to your application", "context": "sender: recruiter@stripe.com"}'
 ```
 
-**Internal threshold events** - agents can schedule immediate threshold-triggered jobs via `create_flow` action `schedule` with `run_at: now`.  Infrastructure examples:
-
-```
-expense logged above monthly threshold -> finance agent budget check
-canvas deadline in 48 hours            -> university agent reminder
-```
-
-All event-triggered tasks enter the main pipeline (classify → north star → route → execute) identically to user-initiated prompts.  Ledger entries use `source: webhook` (external) or `source: cron` (internal threshold jobs).
-
-### 11.6 Async Jobs
-
-Created mid-task by the failure handling flow (Queue for Later) or by agents that spawn background work.
-
-```
-Finance agent fails (rate limit)
--> user selects "Queue for Later"
--> job created: type=retry, retry_after=now + exponential backoff cooldown
--> job processor picks it up after the cooldown
--> Orchestrator reads agent_output from Ledger for completed agents
--> reconstructs Task Context Object
--> retries only the failed agent
--> if succeeds: Information card sent
--> if fails again: failure card surfaced
-```
+A webhook sent twice within 60 seconds becomes one task (`NORTH_IDEMPOTENCY_WINDOW_SECONDS`).
 
 ---
 
 ## 12. Storage Model
 
-All storage is local SQLite and markdown files. Nothing proprietary, battle-tested concurrency via WAL mode.
+Everything is in north's home: `~/.north`, or the folder in `NORTH_HOME`. It is SQLite in WAL mode, JSON and plain files.
 
 ### 12.1 File Layout
 
 ```
 ~/.north/
-  ledger.db              <- all ledger entries (append-only)
-  jobs.db                <- persistent job queue + user cron entries
-  tools.db               <- tool confidence scores per agent (EMA-updated)
-  episodic.db            <- per-task summaries with embeddings for episodic retrieval
-  tool_index.db          <- per-tool embedding vectors for semantic tool selection
-  facts.db               <- per-fact embedding vectors for semantic context retrieval
-  approvals.db           <- approval cards, so prepared work waiting on you survives a restart
-  approval_memory.db     <- how you decided past actions, replayed in `safe` mode
-  settings.json          <- user settings (inference strategy, etc.)
-  secret.key             <- shared secret for notification callbacks and REST API auth
-  tasks/
-    tasks.db             <- shared Task Context Object store (task_id column per task)
-                            cleaned up per Section 6.6 cleanup policy
-    {task_id}/           <- per-task handoff directory (internal agent scratch)
-      news/              <-   news-briefing skill: {date}.md (and any other declared artifact)
-  notes/{task_id}/       <- durable notes and plans, one folder per task (never pruned)
-  context/
-    user.md
-    judgement_rules.md
-    north_stars.md
-    soul.md              <- north's persona (shipped default in prompts/soul.md)
+  ledger.db              <- everything that happened (append-only)
+  memory.db              <- the context documents: user, judgement rules, north stars, soul
+  facts.db               <- facts about you, with embeddings
+  episodic.db            <- a note about each finished task, with embeddings
+  memory_use.db          <- how often each memory item was given to a task and used
+  approvals.db           <- cards
+  approval_memory.db     <- your decisions and rules, the safe list, north's guesses
+  notices.db             <- what north told you
+  jobs.db                <- the job queue and schedules
+  flow_runs.db           <- flow runs and their steps
+  running_tasks.db       <- tasks in flight
+  tasks/tasks.db         <- agent runs, their events and checkpoints, skill usage
+  tasks/{task_id}/       <- a task's working files
+  notes/{task_id}/       <- notes and plans to keep, never deleted by cleanup
+  models.db              <- model facts, endpoints and routing decisions
+  tools.db               <- tool and model confidence, readings of MCP tools
+  tool_index.db          <- tool descriptions with embeddings
+  web.db, web_access.db  <- dashboard sessions, and the browsers signed in
+  telegram_outbox.db     <- messages waiting to be sent
+  browser/               <- browser profiles, accounts and the extension
+  skills/  flows/  views/  learned/tools/   <- what you and north made
+  mutations/             <- earlier versions of files north changed
+  backups/               <- the last 7 daily copies of the memory, ledger and session databases
+  settings.json          <- your settings
+  .env                   <- provider keys and system settings
+  secrets.json           <- keys and passwords for tools
+  mcp.json               <- MCP servers you added
+  secret.key             <- the shared secret
+  run/server.json        <- where the running server listens
+  north.log
 ```
 
 ### 12.2 Data Locality
 
-north stores everything locally under `~/.north/`: context documents, ledger, jobs, and embeddings. Nothing is synced or sent off the machine except inference requests to the configured providers (and voice audio in transit to transcription). There is no separate "private" tier - north is a single trusted assistant, so all context it holds is usable by its own agents, and all of it stays on the user's machine.
+north stores everything locally under `~/.north/`: context documents, ledger, jobs, and embeddings. Nothing is synced or sent off the machine except model calls to the providers you connected, voice audio to be transcribed, and what a tool sends when you allow it. There is no separate "private" tier - north is a single trusted assistant, so everything it knows is usable in any task.
 
 ### 12.3 Embedding Storage
 
 `facts.db` and `episodic.db` are SQLite databases using WAL mode, with one embedding per row. Episodic rows are pruned on write by age only: rows older than 365 days are deleted; the row count is uncapped for now.
 
-The stores sit behind `MemoryGateway`, so a store can move to a proper vector database (e.g. sqlite-vec) with no change to callers.
+Similarity runs in SQLite with `sqlite-vec`. The stores sit behind `MemoryGateway`, so one can change with no change to callers.
 
 ---
 
 ## 13. End-to-End Data Flow
 
-Tracing a complete example. User says: "Help me prep for my first week at LinkedIn."
+You write in the dashboard: "Email Priya the notes from today and book a follow-up for Friday."
 
 ```
-1. User presses the dictation hotkey (default Right Option + Space) and speaks the prompt.
-   OpenRouter transcribes the audio.
-   Text sent to POST /orchestrator/task (with X-North-Secret header).
-   Ledger write (async): source=mic, input="Help me prep for my first week at LinkedIn"
+1. The dashboard posts the message. It becomes a task.
+   Ledger: source=prompt, status=pending
 
-2. Planning (plan_all, reasoning pool):
-   "internship prep" -> consequential, and the execution plan is built in the same call
-   Ledger write (async): source=system, action="classified: consequential"
-   Proceed to north star check.
+2. The ask sends something, so it is checked against your goals (north_stars.md).
+   It fits. Ledger: north_star_check_aligned
 
-3. North Star Check (reasoning pool):
-   Reads north_stars.md via ContextStore.
-   "Crush LinkedIn internship" is a 1-year north star. Full alignment.
-   Ledger write (async): source=system, action="north_star_check: aligned"
-   Proceed to routing.
+3. North starts. It gets the core card of your profile, the facts and task notes that
+   match, the list of skills, and a first set of tools.
 
-4. Routing (same plan_all call):
-   Reads agent registry and user.md.
-   Decides: job agent + university agent (check for schedule conflicts).
-   parallel_groups: [["job", "university"]], no dependencies.
-   Task Context Object rows created in ~/.north/tasks/tasks.db (task_id=abc123)
-   Ledger write (async): source=system, action="routed", agents=["job","university"]
+4. The model calls read-only tools to find the notes. They run at once, with no card.
 
-5. Job agent spins up (reasoning pool, high priority):
-   Selects relevant tools from the global catalog: web_search [0.9], bash [0.7], create_flow [0.6]
-   Loads those tool definitions into context (wire order is stable by name).
-   Reads user.md: LinkedIn internship, distributed systems team, June 2nd start.
-   Reads judgement_rules.md: prefers mornings for deep work.
-   Produces first-week prep plan: onboarding checklist, team research, tool setup.
-   Writes to task_abc123: job.prep_plan = { full structured JSON }
-   Ledger write (async): source=agent, agent=job, agent_output={full JSON}, output="prep plan created"
-   Inference Router logs (async): source=inference_router, model=claude-sonnet, cost_usd=0.0031
+5. The model calls the mail tool. The tool states that this sends something to a person.
+   In ask and safe, a card shows the exact message. It waits as long as you need.
+   In autonomous, a rule of yours or something you stated must cover it; if not, a card waits.
 
-6. University agent spins up simultaneously (fast_cheap pool, medium priority):
-   Reads user.md: SJSU schedule, current courses.
-   Checks calendar for June conflicts. Finds none.
-   Writes to task_abc123: university.schedule_conflicts = []
-   Ledger write (async): source=agent, agent=university, agent_output={full JSON}, output="no conflicts found"
+6. You change a line and approve. The mail is sent with your change.
+   Approval memory keeps your answer. North asks once what it covers.
 
-7. Orchestrator reads task_abc123. Both agents completed. No conflicts, no questions raised.
-   Task is consequential -> routes to Approval Layer as Approval card.
+7. The same happens for the calendar event. A "no" with a reason goes back to north,
+   which can try another way.
 
-8. Approval Layer sends macOS notification:
-   "LinkedIn first week prep plan is ready."
-   [Approve]  [View Detail]
+8. North answers. The answer is compared with what the tools did.
+   Ledger: agent_completed, then task_completed, with the cost.
 
-9. User taps View Detail.
-   The TUI renders the full prep plan.
-   The user reads it and approves in the TUI (or via the notification button).
-
-10. The TUI (or the notification callback server) calls POST /orchestrator/approval/respond (with X-North-Secret header).
-    Orchestrator validates secret.
-    Ledger write (async): source=approval, status=approved
-    Extraction pipeline appends to judgement_rules.md:
-      "Approves detailed onboarding checklists [confidence: 1/10]"
-    task_abc123 status set to completed.
-    Information card sent: "LinkedIn prep plan approved."
-
-Total effort from user: one voice sentence, one tap.
+9. In the background, memory learns from your message and writes a note about the task.
 ```
 
 ---
@@ -1712,29 +1336,32 @@ surfaces, and required validation for every production path live in
 north/
   architecture/
     modules.yaml          <- current-state module contracts and temporary exceptions
-  agents/                 <- agent runtime, configs, prompts, delegation
-  approval/               <- approval cards, consent, unattended policy
-  bootstrap/              <- onboarding and user-profile bootstrap workflow
+  agents/                 <- the agent loop and north, the one agent
+  approval/               <- cards, the one place that decides, rules and the safe list
+  bootstrap/              <- reads your files once, during setup
   cli/                    <- Typer commands and Textual TUI
-  config/                 <- settings and transitional dependency wiring
-  context/                <- workspace instructions, code index, LSP support
-  gateways/               <- Telegram integration
+  coding_agents/          <- hands code to Claude Code and Codex
+  config/                 <- settings, secrets and dependency wiring
+  context/                <- repository instructions and the repository map
+  evals/                  <- the coding scoreboard
+  experiments/            <- measurements behind decisions, with their results
+  flows/                  <- flow definitions, runs and validation
+  gateways/               <- Telegram
+  guides/                 <- the user guides (Astro)
   inference/              <- providers, routing, facts, rate limits, auth
   jobs/                   <- queue, scheduling, cron persistence
   ledger/                 <- audit models and SQLite writer
   mcp_client/             <- MCP servers north starts or reaches (over the official SDK)
   memory/                 <- documents, facts, episodes, embeddings
   orchestrator/           <- task lifecycle, API routes, execution pipeline
-  policies/               <- binding safety and code-quality policy
-  prompts/                <- shared model prompts
-  skills/                 <- skill registry, lifecycle, built-in skill content
+  policies/               <- the self-edit rule for learned files
+  resources/              <- prompts, built-in skills and flows, the safety policy, the browser extension
+  site/                   <- the landing page
+  skills/                 <- skill discovery, checks and learned skills
   tools/                  <- tool contracts, discovery, and the global tool catalog
-  utils/                  <- transitional shared helpers (to become dependency-light)
-  web/
-    api.py                <- cockpit HTTP adapter
-    conversations.py      <- cockpit conversation persistence
-    src/                  <- React/Vite frontend source
-    dist/                 <- shipped frontend build
+  utils/                  <- shared helpers
+  views/                  <- panels north makes
+  web/                    <- dashboard routes (*.py), its source (src/) and its build (dist/)
   docs/
     adr/                  <- durable architecture decision records
     refactor/             <- long-running refactor plan and status ledger
@@ -1742,19 +1369,13 @@ north/
   tests/
     unit/
     integration/
-  .github/workflows/
-    ci.yml                <- lint, type, web, packaging, and test gates
+    live/                 <- tests with the installed coding agents
+  .github/workflows/      <- CI, the Docker image and the site
   pyproject.toml          <- Python distribution and tool configuration
   MANIFEST.in             <- source-distribution exclusions
 ```
 
-### Migration direction
-
-Current root-level package paths remain stable while module boundaries are
-introduced and enforced. Only after dependency direction is clean will modules
-move incrementally beneath `src/north/`; the React client will then become a
-separate `frontend/` project. See ADR 0003 for the compatibility-first migration
-policy.
+Packages stay at the repository root by decision ([ADR 0004](adr/0004-keep-top-level-packages.md)).
 
 ---
 
@@ -1762,14 +1383,8 @@ policy.
 
 The following are deliberately deferred. No coding agent should make decisions on these without explicit spec updates.
 
-**Native Integrations**
-Canvas, Gmail, Google Calendar APIs. Deferred for v1. The job processor and webhook infrastructure (`POST /orchestrator/webhooks/{source}`) are ready to receive events when real integrations are added.
-
-**Mobile App**
-Approval surface on mobile. Post v1. Because every interface is a client of the local REST API and SSE stream, a mobile surface would be a new client against that API rather than a change to the core. The deferral stands.
-
-**Proactive Orchestration**
-The Monday morning briefing: Orchestrator waking itself on a schedule to summarize the week ahead without any user prompt. The cron job infrastructure is ready. The specific content format is not yet defined.
+**Mobile app**
+Telegram covers tasks and cards on a phone today. A mobile app would be one more client of the API.
 
 **Multi-device Context Sync**
 How `judgement_rules.md`, `north_stars.md`, and `episodic.db` stay consistent across multiple machines. Deferred until the system is stable on a single machine.
@@ -1781,19 +1396,13 @@ How `judgement_rules.md`, `north_stars.md`, and `episodic.db` stay consistent ac
 Embeddings moved on-device (`BAAI/bge-small-en-v1.5`, 384-dim, see Section 5.7) so there is no external model catalog to track. If a better on-device model appears, the store needs the same `ensure_vector_space_reembed` migration path used for the model2vec swap: clear the embedding column, not the rows, and re-embed as a background task. Not yet needed, but the path exists and is exercised.
 
 **Task-Level Fact Recall Gating**
-Fact-topic gating (Section 5.8) scopes recall by the *calling agent's domain*, decided once when the agent is registered. It does not decide, per task, whether personal facts are wanted at all - `general` and any other domain absent from `_FACT_TOPICS_BY_DOMAIN` recall against the raw prompt text unconditionally. The meaning floor (Section 5.7) now gives small talk ("hey", "thanks") no facts. It cannot do the whole job: measured on a real store, an unrelated task prompt ("deploy to production") and a genuine personal question score in fully overlapping ranges, so such a prompt still gets up to 10 facts. A fix needs a task-intent signal upstream of the similarity search - not yet designed.
-
-**Error Recovery and Context Correction**
-Manual override of specific judgement rules, rollback of bad context deltas, reprocessing Ledger entries with a corrected extraction prompt. Mechanism not yet designed.  (Versioning infrastructure is the recommended first step.)
-
-**Confidence Decay**
-Judgement rules learned a long time ago may become stale as preferences change. The EMA scoring already gives more weight to recent observations, but a time-based decay model for very old rules is not yet designed.
+Fact-topic gating (Section 5.8) scopes recall by the *caller's domain*. It does not decide, per task, whether personal facts are wanted at all - `general` and any other domain absent from `_FACT_TOPICS_BY_DOMAIN` recall against the raw prompt text unconditionally. The meaning floor (Section 5.7) now gives small talk ("hey", "thanks") no facts. It cannot do the whole job: measured on a real store, an unrelated task prompt ("deploy to production") and a genuine personal question score in fully overlapping ranges, so such a prompt still gets up to 10 facts. A fix needs a task-intent signal upstream of the similarity search - not yet designed.
 
 **Persona Layer**
 Loading mental models of specific thinkers as advisory lenses on Orchestrator decisions. Deliberately post v1.
 
 **Offline Transcription Fallback**
-Voice input depends on OpenRouter being reachable. A local Whisper variant (`mlx-whisper`) behind the same `InferenceRouter` interface would close this gap, but the switching policy is not yet defined.
+Voice input depends on a connected provider. A local Whisper variant (`mlx-whisper`) behind the same `InferenceRouter` interface would close this gap, but the switching policy is not yet defined.
 
 ---
 
@@ -1804,7 +1413,7 @@ Every technology choice here is a firm decision, not a suggestion. Coding agents
 ### 16.1 Language and Runtime
 
 **Python 3.12+**
-The entire backend (Orchestrator, agents, job processor, inference router, ledger, approval layer) is written in Python. No other backend language is used.
+The entire backend is written in Python. The dashboard is TypeScript.
 
 **Package manager: uv**
 All dependencies are managed with `uv`. Do not use pip, poetry, or conda. `uv` is significantly faster and produces a locked `uv.lock` file for reproducible installs.
@@ -1827,7 +1436,7 @@ pydantic>=2.0.0
 ```
 
 FastAPI handles:
-- All REST endpoints defined in Section 6.8
+- All REST endpoints (Section 6.7) and the dashboard's routes
 - SSE stream via a custom `EventStreamManager` in `orchestrator/stream.py` using FastAPI's built-in `StreamingResponse` - no external SSE library
 - Request and response validation via Pydantic models
 - Automatic OpenAPI docs at `localhost:8000/docs` (available in development)
@@ -1835,9 +1444,9 @@ FastAPI handles:
 Uvicorn handles:
 - ASGI server
 - Single process, single worker (localhost only, no load balancing needed)
-- Async event loop for parallel agent coroutines
+- One asyncio event loop
 
-The notification callback server (Section 9.1) runs as a second FastAPI app on `localhost:8001` within the same Uvicorn process using `Mount`.
+The callback server (Section 9.1) is a second small FastAPI app on `127.0.0.1:8001`, in the same process.
 
 ### 16.3 Database
 
@@ -1850,94 +1459,35 @@ conn.execute("PRAGMA journal_mode=WAL")
 conn.execute("PRAGMA synchronous=NORMAL")
 ```
 
-Six SQLite databases:
-```
-~/.north/ledger.db       <- ledger entries (append-only)
-~/.north/jobs.db         <- job queue + user cron entries
-~/.north/tools.db        <- tool confidence scores (EMA-updated, consecutive_failures)
-~/.north/episodic.db     <- per-task episode summaries with embeddings
-~/.north/tool_index.db   <- per-tool embedding vectors for semantic tool selection
-~/.north/facts.db        <- per-fact embedding vectors for semantic context retrieval
-~/.north/tasks/          <- shared tasks.db (Task Context Object, task_id column)
-```
-
-`tasks.db` also contains `agent_runs`, `agent_run_events`, and `skill_usage`.
-These tables distinguish repeated, delegated, parallel, and retried executions
-with `run_id`, `parent_run_id`, and `attempt`; the ledger remains the detailed
-append-only audit trail.
+The databases are listed in Section 12.1. Each store creates and changes its own tables (CODING_STYLE §11.4).
 
 ### 16.4 Async
 
 **asyncio (standard library)**
-All concurrency uses Python's built-in `asyncio`. No threading, no multiprocessing, no Celery, no Redis. Parallel agent execution uses `asyncio.gather()`. The job processor runs as an asyncio background task inside the same event loop as the FastAPI server.
-
-```python
-# Parallel agent execution
-results = await asyncio.gather(
-    run_agent("job", task_id),
-    run_agent("university", task_id)
-)
-```
+Concurrency uses Python's built-in `asyncio`. No Celery, no Redis. Blocking work, such as SQLite and files, runs in a thread with `asyncio.to_thread`. The job processor and the other loops run in the server's event loop.
 
 ### 16.5 LLM and Inference
 
-**OpenRouter via httpx**
-All LLM API calls go through OpenRouter. HTTP calls use `httpx` with async support.
-
-```
-httpx>=0.27.0
-```
-
-No LLM framework (LangChain, LlamaIndex, etc.). Direct API calls only. The `ModelDispatcher` in `inference/dispatcher.py` (assembled by `inference/factory.py:build_router()`) manages everything (pool building, model selection, fallback, cost logging).
+**Direct provider APIs, over httpx**
+North calls each provider's own API (Section 8.1). Only Anthropic uses its SDK, because its API is not OpenAI-compatible. There is no LLM framework (LangChain, LlamaIndex). `ModelDispatcher`, built by `inference/factory.py:build_router()`, does selection, fallback and logging. Embeddings run on this computer (Section 8.9).
 
 ### 16.6 Voice Transcription
 
-**OpenRouter Audio API**
-Transcription runs through OpenRouter's `POST /api/v1/audio/transcriptions` endpoint (announced May 2026) using the same `NORTH_OPENROUTER_API_KEY` north already uses for LLM inference. One provider, one key, one billing surface.
-
-The Inference Router (Section 8) owns the transcription call exactly as it owns LLM calls. The same fallback and cost-logging path applies: every transcription writes a Ledger entry with `source: inference_router`.
-
-Default transcription model: `groq/whisper-large-v3` (sub-second latency). Alternatives selectable via the Inference Router without code change:
-
-- `openai/whisper-1` - lowest cost
-- `openai/gpt-4o-transcribe` - highest accuracy on technical speech
-- `google/chirp-3` - strong on accented English
-
-No additional Python dependency. The existing `httpx` client handles the request.
+Audio goes through the same router to a provider with a transcription model (Section 8.8). There is no extra dependency on the server; `sounddevice` and `pynput` capture the audio on macOS.
 
 ### 16.7 Context Injection: File Parsing
 
-Document parsing for manual context injection (`north context add --file`):
+`pypdf` reads PDFs, `python-docx` reads Word files and `beautifulsoup4` reads web pages, for `north context add` and for tools that read documents.
 
-```
-pypdf>=4.0.0          <- PDF text extraction
-python-docx>=1.0.0    <- Word document extraction
-httpx>=0.27.0         <- URL fetching (already listed above)
-beautifulsoup4>=4.12  <- HTML parsing for URL ingestion
-```
+### 16.8 Interfaces
 
-### 16.8 Frontend
-
-**Textual TUI**
-north has no web frontend. The interactive interface is a Textual terminal app (`cli/tui.py`), launched with `north chat`. It is a client of the Orchestrator REST API and SSE stream, so it needs no templates, no build step, and no separate process.
-
-```
-textual>=0.80.0   <- terminal UI framework for the interactive dashboard
-```
-
-The TUI subscribes to `GET /orchestrator/stream` (Section 6.8), renders the live activity feed, and presents approval and question cards inline. It authenticates with the same `X-North-Secret` header read from `~/.north/secret.key`. There is no cookie and no browser session.
+- **Dashboard:** React and TypeScript, built with Vite, tested with Vitest. The build in `web/dist` is committed and shipped, so an install needs no Node.
+- **Terminal:** Textual (`cli/tui.py`).
+- **Telegram:** aiogram.
 
 ### 16.9 CLI
 
-**Typer**
-The CLI is built with Typer, which is built on top of Click and integrates naturally with FastAPI's Pydantic models.
-
-```
-typer>=0.12.0
-rich>=13.0.0     <- terminal formatting for ledger output, agent status, cost tables
-```
-
-Every CLI command is a thin wrapper over the Orchestrator REST API via `httpx`. The CLI reads `~/.north/secret.key` directly from the filesystem to populate the `X-North-Secret` header.
+Typer and Rich. Commands are clients of the API over `httpx`. The CLI reads `~/.north/secret.key`, and sends it only to a server that first proved it holds the same secret (Section 6.7).
 
 ### 16.10 Notifications
 
@@ -1949,201 +1499,23 @@ Sends each card to Telegram through the outbox (`approval/telegram.py`). `Batchi
 
 ### 16.11 Environment and Configuration
 
-**Environment variables** for secrets and configuration that cannot be in the repo:
+System settings are environment variables, or lines in `~/.north/.env`. Each one, with its default, is in [`.env.example`](../.env.example), and `config/settings.py` is the source. Most have the prefix `NORTH_`. `NORTH_HOME`, `NORTH_SECRET` and `NORTH_ENV` are read under those names.
 
-```bash
-# Inference providers - set in ~/.north/.env
-NORTH_OPENROUTER_API_KEY=sk-or-...          # required - broadest model catalogue
-NORTH_GROQ_API_KEY=gsk_...                  # optional - fast free-tier completions + Whisper transcription
-NORTH_GEMINI_API_KEY=AIza...                # optional - Gemini free-tier completions + embeddings
-
-# System
-NORTH_HOME=~/.north                         # optional, override data directory (e.g. /data in Docker)
-NORTH_SECRET=your-secret                    # optional, override secret.key file (preferred in Docker)
-NORTH_ENV=development                       # development | production | test
-
-# Tuning (all optional, defaults shown)
-NORTH_JOB_POLL_INTERVAL_SECONDS=5          # how often the job processor wakes
-NORTH_AGENT_READ_TIMEOUT_SECONDS=30        # timeout waiting for a key in Task Context Object
-NORTH_TASK_CLEANUP_COMPLETED_DAYS=365      # retain completed task internals for N days
-NORTH_TASK_CLEANUP_FAILED_DAYS=365         # retain failed task internals for N days
-NORTH_HANDOFF_RETENTION_DAYS=365           # retain generated task artifacts for N days
-NORTH_INFERENCE_POOL_REFRESH_INTERVAL_HOURS=6  # how often the model registry is refreshed
-NORTH_AGENT_MAX_ITERATIONS=40              # ReAct loop iteration cap per agent
-NORTH_EXTRACTION_POLL_INTERVAL_SECONDS=120 # extraction pipeline check frequency
-NORTH_EXTRACTION_MAX_DAILY_COST_USD=0.10   # daily spend cap for the extraction pipeline
-```
-
-`NORTH_HOME`, `NORTH_SECRET`, and `NORTH_ENV` are read directly from the environment (no doubled `NORTH_` prefix). All other tuning variables follow pydantic-settings' `NORTH_` prefix convention. The historical `NORTH_NORTH_ENV` spelling remains accepted for compatibility.
+What you change while north runs (models, approval mode, time zone, browser profiles) is in `~/.north/settings.json`, set on the Settings page.
 
 **`~/.north/secret.key`** is generated automatically on first `north start` if it does not exist. It is never committed to the repository. When `NORTH_SECRET` is set, the file is not consulted.
 
 **`requirements.txt`** has the exact version of each package that north installs. The tests use the same versions. `uv pip compile` makes it from `requirements.in`, which names the packages north uses directly and has the commands.
 
-**`pyproject.toml`** is the single source of truth for scripts and tool configuration:
-
-```toml
-[project]
-name = "north"
-version = "..."                # the single source of truth; read at runtime via utils/version.py
-requires-python = ">=3.12"
-
-[project.scripts]
-north = "cli.main:app"         # makes `north` available as a CLI command after install
-
-[dependency-groups]
-dev = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0",
-    "pytest-cov>=5.0.0",
-    "ruff>=0.4.0",
-]
-```
+**`pyproject.toml`** holds the version (read at runtime through `utils/version.py`), the `north` command, and the tool configuration.
 
 ### 16.12 Getting Started
 
-north runs on any platform (Linux, macOS, Windows via Docker). All deployments use `TerminalNotifier` by default (see Section 16.10).
+To install and use north, follow the [Quickstart](https://kushagrabainsla.github.io/north/guides/quickstart/). North is built for macOS, and most of it runs on Linux.
 
-#### Recommended: curl installer
+`north start` and `north web` run the server on this computer. `north start --docker` runs it in Docker instead, for a server: it needs Docker with the Compose plugin and uses `cli/docker-compose.yml`, which publishes the port on `127.0.0.1` only and mounts one workspace folder. To build the image from the source, use `docker compose -f docker-compose.dev.yml up --build`.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Kushagrabainsla/north/main/scripts/install.sh | bash
-north start
-```
-
-`scripts/install.sh` checks for Docker, installs `uv` if needed, installs the `north` CLI from GitHub, prompts for your OpenRouter API key, and saves it to `~/.north/.env`. After that `north start` is the only remaining step from any directory.
-
-On first `north start`:
-- `~/.north/` is created with all SQLite databases and `secret.key`
-- The bundled `cli/docker-compose.yml` (which pulls `ghcr.io/kushagrabainsla/north:latest`) is copied to `~/.north/docker-compose.yml`
-- Docker pulls the image and starts the container
-- Your home directory is mounted inside the container so agents can access your files
-
-```
-★ north  Mode         → Docker Compose
-         Server       → http://127.0.0.1:8000
-         Workspace    → /Users/you
-```
-
-#### Manual install (alternative)
-
-**Prerequisites:** Docker with the Compose plugin, Python 3.12+, `uv`.
-
-```bash
-uv tool install git+https://github.com/Kushagrabainsla/north
-echo "NORTH_OPENROUTER_API_KEY=sk-or-your-key" >> ~/.north/.env
-north start
-```
-
-#### Workspace
-
-Agents can read and write files within a configured workspace. In Docker mode, the workspace defaults to `$HOME` (your entire home directory is mounted inside the container). Per-request workspace is resolved automatically:
-
-```bash
-cd ~/myproject
-north task "review my code"   # workspace auto-detected as git root of ~/myproject
-north chat                    # same - scoped to ~/myproject
-north chat --workspace ~/other-project   # explicit override
-```
-
-`north start --workspace /some/path` overrides the default for the server session.
-
-#### Verify from the CLI
-
-In a second terminal while north is running:
-
-```bash
-north tasks          # list active tasks (empty when nothing is running)
-north ledger         # recent ledger entries
-north inference models  # models by capability
-```
-
-#### Stop
-
-```bash
-north stop           # docker compose down (if Docker) or kills port 8000
-```
-
-#### Update
-
-```bash
-uv tool install git+https://github.com/Kushagrabainsla/north --force-reinstall
-```
-
-The Docker image is updated automatically on the next `north start` (it always pulls `latest`).
-
-#### For developers (editable install with dev tools)
-
-```bash
-git clone https://github.com/Kushagrabainsla/north
-cd north
-
-# Install all dependencies including dev group (pytest, etc.)
-uv sync
-
-# Configure
-cp .env.example .env
-# Edit .env: NORTH_OPENROUTER_API_KEY=sk-or-...
-
-# Run (auto-reload on file changes)
-uv run north start --reload --local
-
-# Run tests
-uv run pytest tests/unit/
-
-# Lint and format
-uv run ruff check .
-uv run ruff format .
-```
-
-Developers running from the cloned repo get Docker mode with a local build (`build: .` in the root `docker-compose.yml`) rather than the GHCR image.
-
-### 16.13 Complete Dependency List
-
-```toml
-[project.dependencies]
-# Server
-fastapi = ">=0.110.0"
-uvicorn = ">=0.28.0"
-pydantic = ">=2.0.0"
-pydantic-settings = ">=2.2.0"   # Settings class, NORTH_* env var binding
-python-multipart = ">=0.0.29"   # FastAPI file upload (UploadFile)
-
-# HTTP client
-httpx = ">=0.27.0"
-
-# CLI and TUI
-typer = ">=0.9.0"
-rich = ">=13.0.0"               # terminal formatting for ledger output, agent status, cost tables
-textual = ">=0.80.0"            # interactive terminal UI (north chat)
-
-# Config
-pyyaml = ">=6.0"                # agent config.yaml and other declarative configuration
-
-# Document parsing
-pypdf = ">=4.0.0"
-python-docx = ">=1.0.0"
-beautifulsoup4 = ">=4.12.0"
-
-# Web search
-ddgs = ">=1.0.0"                # DuckDuckGo search (no API key required)
-
-# Smart home
-packaging = ">=24.0"            # reads the pinned packages a tool north writes names
-
-# Voice input
-sounddevice = ">=0.4.6"         # push-to-talk audio capture
-pynput = ">=1.7.6"              # keyboard listener for push-to-talk hotkey
-numpy = ">=1.26.0"              # sounddevice returns numpy arrays; cosine similarity
-                                #   in FactStore and EpisodicStore
-
-# System
-psutil = ">=5.9.0"              # cross-platform process and port management (north start/stop)
-ripgrep = ">=15.0.0"           # bundled fast file search on macOS arm64 / linux x86_64;
-                                #   falls back to pure-Python or system rg elsewhere
-```
-
-Scheduling has no external dependency: cron entries are `(hour, minute, weekday)` tuples and `jobs/scheduler.py` is a single asyncio background task (see Section 11.3).
+To work on north itself, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ---
 

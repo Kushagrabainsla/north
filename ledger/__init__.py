@@ -1,4 +1,4 @@
-"""Append-only audit trail for north. See README Section 4."""
+"""Append-only audit trail for north. See docs/ARCHITECTURE.md Section 4."""
 
 from ledger.base import LedgerFilters, LedgerWriter, SearchResult
 from ledger.exceptions import LedgerError, LedgerReadError, LedgerWriteError

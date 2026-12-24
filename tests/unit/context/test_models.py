@@ -1,4 +1,4 @@
-"""Tests for context models and enums (README Section 5.1)."""
+"""Tests for context models and enums (docs/ARCHITECTURE.md Section 5.1)."""
 
 from __future__ import annotations
 

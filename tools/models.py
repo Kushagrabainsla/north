@@ -1,4 +1,4 @@
-"""Models for the tool layer. See README Section 7."""
+"""Models for the tool layer. See docs/ARCHITECTURE.md Section 7."""
 
 from __future__ import annotations
 

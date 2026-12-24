@@ -11,6 +11,7 @@ layers type against tools, plans and sessions without an import of those package
 |---|---|---|
 | `db.py` | `open_db_connection`, `close_all_pools` | The one SQLite helper. Keeps one connection per thread and file, with WAL, `synchronous=NORMAL`, `busy_timeout`, foreign keys and `sqlite3.Row`. Loads `sqlite_vec` if it is installed. A nested call uses a `SAVEPOINT`. |
 | `time.py`, `weekdays.py` | `utcnow`, `now_epoch`, `to_epoch`, `epoch_to_local`, `format_local`, `parse_local`, `configure_timezone`, `awake_seconds`; `parse_weekdays`, `normalise_weekdays` | Epoch storage and display in north's configured zone. Reads a weekday selection (number, name, group word or list) into one form. |
+| `money.py` | `Money`, `read_amount`, `without_amounts` | The one clear amount in a text, or none. A payment rule compares it with its limit. |
 | `ids.py` | `generate_id`, `generate_task_id` | Random hex ids, and task ids with a `task_` prefix. |
 | `tasks.py` | `spawn`, `drain` | Starts a background coroutine, keeps a strong reference to it and logs its exception. |
 | `logging.py` | `configure_structured_logging`, `bind_task_id` | JSON log lines that carry the active `task_id`. Takes secrets out of each line. |

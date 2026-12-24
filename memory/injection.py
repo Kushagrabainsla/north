@@ -1,4 +1,4 @@
-"""Manual context injection. See README Section 5.5."""
+"""Manual context injection. See docs/ARCHITECTURE.md Section 5.5."""
 
 from __future__ import annotations
 
