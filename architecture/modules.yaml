@@ -39,7 +39,7 @@ modules:
     layer: platform
     owner: platform
     editable_by: [coding_agent]
-    public_contracts: [LedgerWriter, LedgerEntry, SQLite persistence]
+    public_contracts: [LedgerWriter, LedgerEntry, RunStore (the one run record), TaskStatus, SQLite persistence]
     validation: [tests/unit/ledger]
 
   platform.common:
@@ -121,7 +121,7 @@ modules:
     layer: application
     owner: runtime
     editable_by: [coding_agent]
-    public_contracts: [task lifecycle, execution plans, event stream]
+    public_contracts: [run lifecycle (chat tasks and flow runs), execution plans, event stream]
     validation: [tests/unit/orchestrator, tests/integration/test_orchestrator.py]
 
   application.agents:

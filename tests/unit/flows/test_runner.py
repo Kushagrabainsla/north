@@ -1009,22 +1009,78 @@ async def test_a_missing_model_makes_the_run_wait_not_pause(tmp_path):
     assert run.error.startswith("Waiting for a model: No model could serve general")
 
 
-async def test_a_waiting_run_resumes_by_itself_once_it_has_waited(tmp_path):
+async def test_a_queued_run_starts_again_where_it_stopped_and_never_twice_at_once(tmp_path):
+    """`start_again` is what the one queue calls for a flow run once a model is back.
+
+    When it is called, and how long a run waits first, is the queue's
+    (tests/unit/orchestrator/test_one_way_to_run.py): the runner has no wait loop of its own.
+    """
     import asyncio
 
     runner, store, agent = _waiting_runner(tmp_path)
     run = await runner.run("demo")
 
-    assert runner.resume_waiting(min_wait_seconds=3600) == [], "too soon to try again"
-
     agent.models_back = True
-    assert runner.resume_waiting(min_wait_seconds=0) == [run.run_id]
-    assert runner.resume_waiting(min_wait_seconds=0) == [], "never started twice"
-    for _ in range(20):
-        await asyncio.sleep(0)
+    first = asyncio.create_task(runner.start_again(run.run_id))
+    await asyncio.sleep(0)
+    await runner.start_again(run.run_id)  # never started twice
+    await first
 
     done = store.get(run.run_id)
     assert done.status == "completed"
+    first_step = agent.payloads[0].prompt.splitlines()[0]
+    assert sum(payload.prompt.startswith(first_step) for payload in agent.payloads) == 2
+    assert "running again after it stopped with: Waiting for a model" in agent.payloads[1].prompt
+
+
+class _AgentRuns:
+    """What the record of agent runs says about a stopped step: whether its run kept a checkpoint."""
+
+    def __init__(self, *, checkpoint: bool) -> None:
+        self.checkpoint = checkpoint
+        self.asked: list[tuple[str, str, str]] = []
+
+    async def continuable_run(self, task_id: str, agent: str, prompt: str):
+        self.asked.append((task_id, agent, prompt))
+        return "run-1" if self.checkpoint else None
+
+    async def list_for_task(self, task_id: str):
+        """One earlier attempt at the step, which made a tool call: the step had begun its work."""
+        header = "Execute flow 'demo', step 'gather'"
+        return [SimpleNamespace(run_id="run-1", prompt=header, started_at=datetime.now(UTC))]
+
+    async def list_events(self, run_id: str):
+        return [{"event": "tool_called"}]
+
+
+async def test_a_stopped_step_whose_agent_kept_a_checkpoint_goes_on_from_it(tmp_path):
+    """The one resume rule (CODING_STYLE §15.5): the agent finds the run to continue by its prompt.
+
+    So the step gets the prompt it had. A note that it runs again would make it a new run, which redid every read.
+    """
+    runner, store, agent = _waiting_runner(tmp_path)
+    runner._agent_runs = _AgentRuns(checkpoint=True)
+    run = await runner.run("demo")
+    agent.models_back = True
+
+    await runner.start_again(run.run_id)
+
+    assert store.get(run.run_id).status == "completed"
+    assert agent.payloads[1].prompt == agent.payloads[0].prompt
+    assert runner._agent_runs.asked[0] == (f"flow:{run.run_id}", "north", agent.payloads[0].prompt)
+
+
+async def test_a_stopped_step_with_no_checkpoint_runs_again_and_is_told_so(tmp_path):
+    """The flow step's own policy where no run can continue: run the stopped step again, saying why."""
+    runner, store, agent = _waiting_runner(tmp_path)
+    runner._agent_runs = _AgentRuns(checkpoint=False)
+    run = await runner.run("demo")
+    agent.models_back = True
+
+    await runner.start_again(run.run_id)
+
+    assert store.get(run.run_id).status == "completed"
+    assert agent.payloads[1].prompt.startswith(agent.payloads[0].prompt.splitlines()[0])
     assert "running again after it stopped with: Waiting for a model" in agent.payloads[1].prompt
 
 
@@ -1105,7 +1161,7 @@ async def test_stopped_scheduled_runs_and_their_cards_do_not_pile_up(tmp_path):
     withdrawn: list[str] = []
     runner._interaction = SimpleNamespace(withdraw=lambda task_id, source: withdrawn.append(task_id))
 
-    replaced = runner.replace_waiting("demo")
+    replaced = await runner.replace_waiting("demo")
 
     assert sorted(run.run_id for run in replaced) == ["asked", "unasked"]
     assert sorted(withdrawn) == ["task-asked", "task-unasked"], "their cards go with them"
@@ -1120,9 +1176,9 @@ async def test_a_run_that_stops_again_says_how_many_runs_in_a_row_stopped(tmp_pa
     runner, store, _ = _waiting_runner(tmp_path)
     runner._interaction = UserInteraction(ApprovalStore())
     _stopped_by_schedule(store, "first")
-    runner.replace_waiting("demo")
+    await runner.replace_waiting("demo")
     _stopped_by_schedule(store, "second")
-    runner.replace_waiting("demo")
+    await runner.replace_waiting("demo")
     _stopped_by_schedule(store, "third")
 
     await runner._deliver(store.get("third"))
@@ -1177,7 +1233,9 @@ async def test_every_paused_run_has_its_card_the_ones_a_shutdown_cut_off_too(tmp
         task_id="task-asked", agent="flow", source=STOPPED_RUN_SOURCE, title="demo stopped", message="stopped",
         options=["Resume", "Discard"], rejecting=["Discard"],
     )  # fmt: skip
-    store.pause_interrupted()
+    # What the restart rule does with a run that cannot go on by itself (orchestrator/reconcile.py).
+    why = "North stopped during this step, too long ago to go on unasked."
+    store.update("cut", status="paused", current_step=0, outputs=[], error=why)
 
     assert await runner.ask_about_unasked_stops() == 1
     assert await runner.ask_about_unasked_stops() == 0  # each run is asked about once
@@ -1253,11 +1311,13 @@ async def test_a_run_resumed_by_hand_is_not_replaced_when_its_schedule_fires(tmp
     assert store.get(run_id).status == "completed"
 
 
-async def test_the_retry_loop_does_not_start_a_run_already_running_again(tmp_path):
-    runner, _, agent, _, resumed = await _resumed_by_hand(tmp_path)
+async def test_the_queue_does_not_start_a_run_already_running_again(tmp_path):
+    runner, _, agent, run_id, resumed = await _resumed_by_hand(tmp_path)
+    calls = len(agent.payloads)
 
-    assert runner.resume_waiting(min_wait_seconds=0) == []
+    await runner.start_again(run_id)
 
+    assert len(agent.payloads) == calls
     agent.gate.set()
     await resumed
 
@@ -1268,11 +1328,11 @@ async def test_a_waiting_run_being_tried_again_is_left_to_finish(tmp_path):
     runner, store, agent = _waiting_runner(tmp_path)
     run = await runner.run("demo")
     agent.models_back = True
-    runner.resume_waiting(min_wait_seconds=0)  # the retry has started, though the store still says waiting
+    retry = asyncio.create_task(runner.start_again(run.run_id))  # the queue starts it again
+    await asyncio.sleep(0)
 
     await RunFlowTool(runner).run_scheduled("demo", "job-1")
-    for _ in range(20):
-        await asyncio.sleep(0)
+    await retry
 
     assert store.get(run.run_id).status == "completed"
 
@@ -1447,7 +1507,7 @@ async def test_a_run_handled_on_the_flows_page_closes_its_card(tmp_path):
     agent._fail = False
 
     await runner.run("demo", run_id=first.run_id, task_id="job1", trigger="schedule")  # Resume on the page
-    runner.discard(second.run_id)  # Discard on the page
+    await runner.discard(second.run_id)  # Discard on the page
     await continuations.drain()
 
     assert approvals.pending() == []
@@ -1526,25 +1586,31 @@ async def test_a_step_that_fails_its_checks_is_told_what_failed_and_fixes_it(tmp
 
 async def test_a_step_that_runs_again_says_why_so_the_task_page_can_show_it(tmp_path):
     """The second run of a step looked like the same work done twice: nothing said its checks had failed."""
-    told: list[tuple[str, str, list[str]]] = []
+    rows = []
 
-    async def on_rerun(run, step, problems, agent_run_id):
-        told.append((run.flow_name, step, problems))
+    async def note(row):
+        rows.append(row)
 
     runner = FlowRunner(
         _flow(tmp_path, _ONE_STEP),
         FakeAgents(SavingAgent(tmp_path / "2026-10-17.md", saves_on=2)),
         _checked_skill(_skills(tmp_path)),
         FlowRunStore(tmp_path / "r.db"),
-        on_rerun=on_rerun,
+        lifecycle=SimpleNamespace(note=note, run_agent_step=lambda agent, payload: agent.run(payload)),
     )
 
-    assert (await runner.run("demo")).status == "completed"
-    assert told == [("demo", "brief", [f"the file at {tmp_path / '2026-10-17.md'} was not saved, or is empty"])]
+    # A step of task t1: the row is the flow's own note, written to that task through the one journal.
+    assert (await runner.run("demo", task_id="t1")).status == "completed"
+    [row] = rows
+    assert (row.task_id, row.action, row.input, row.source.value) == ("t1", "step_checks_failed", "brief", "flow")
+    assert row.output == (
+        "brief failed 1 check, so it runs again:\n"
+        f"- the file at {tmp_path / '2026-10-17.md'} was not saved, or is empty"
+    )
 
 
 async def test_a_record_that_fails_does_not_stop_the_step(tmp_path):
-    async def on_rerun(run, step, problems, agent_run_id):
+    async def note(row):
         raise RuntimeError("ledger is gone")
 
     runner = FlowRunner(
@@ -1552,10 +1618,10 @@ async def test_a_record_that_fails_does_not_stop_the_step(tmp_path):
         FakeAgents(SavingAgent(tmp_path / "2026-10-17.md", saves_on=2)),
         _checked_skill(_skills(tmp_path)),
         FlowRunStore(tmp_path / "r.db"),
-        on_rerun=on_rerun,
+        lifecycle=SimpleNamespace(note=note, run_agent_step=lambda agent, payload: agent.run(payload)),
     )
 
-    assert (await runner.run("demo")).status == "completed"
+    assert (await runner.run("demo", task_id="t1")).status == "completed"
 
 
 async def test_a_step_that_fails_its_checks_twice_stops_with_the_reason(tmp_path):
@@ -1662,7 +1728,7 @@ steps:
         await running
     assert store.latest_for_task("job1").status == "running"  # stopping it wrote nothing
 
-    runner.cancel_running("job1")
+    await runner.cancel_running("job1")
 
     run = store.latest_for_task("job1")
     assert run.status == "cancelled"
@@ -1771,7 +1837,7 @@ async def test_the_stop_of_a_replaced_run_does_not_record_it_as_cancelled_by_you
     await jobs.fire("job-1")
     await jobs.fire("job-2")
 
-    assert runner.cancel_running("job-1") is None
+    assert await runner.cancel_running("job-1") is None
 
     assert store.latest_for_task("job-1").error.startswith("Replaced by a newer run")
     await jobs.end()
@@ -1888,7 +1954,7 @@ async def test_a_run_you_cancel_while_it_waits_on_your_answer_takes_its_card_wit
     await jobs.fire("job-1")
     await jobs.end()
 
-    runner.cancel_running("job-1")
+    await runner.cancel_running("job-1")
 
     assert interaction._store.pending() == []
     assert store.latest_for_task("job-1").error == "Cancelled while it ran."

@@ -31,7 +31,7 @@ Both use one SQLite file, `jobs.db`, in north's home.
 
 - `config/dependencies.py` builds `SQLiteJobProcessor` and `UserCronStore` on `~/.north/jobs.db`.
 - `orchestrator/app.py` builds `CronScheduler(processor, V1_CRON_ENTRIES, cron_store)` and starts it and `job_processor.run(on_job=_dispatch_job)` as background loops.
-- `_dispatch_job` in `orchestrator/app.py` runs the job's flow through the `run_flow` tool, or starts a scheduled task. It raises `JobNeverStarted` or `JobNeedsAttention` when a flow fails.
+- `_dispatch_job` in `orchestrator/app.py` runs the job's flow through the `run_flow` tool, or starts a scheduled task. It raises `JobNeverStarted` or `JobNeedsAttention` when a flow fails. The job only starts the run. The run's lifecycle is the orchestrator's, as for every run, and the job id is the run's task id.
 - `orchestrator/app.py` calls `provision_default_schedules` before the scheduler starts, and gives `SeenStore` to the agents as `offered_store` and to `tools/universal/offered_before.py`.
 - `orchestrator/api/jobs.py` and `orchestrator/api/cron.py` serve the queue and the schedules over REST. `orchestrator/api/health.py` reports `broken_schedules`.
 - `tools/universal/_schedules.py`, `tools/universal/flow_schedules.py` and `web/extensions.py` read and write schedules and jobs.

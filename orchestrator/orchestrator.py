@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 from agents import Agent, AgentPayload, AgentResult
@@ -28,6 +28,7 @@ from config.strategy import NorthSettings, StrategyMode, describe
 from inference.cost_tracker import CostTracker
 from inference.exceptions import missing_resource
 from ledger import (
+    CHAT,
     LIFECYCLE_ACTIONS,
     TASK_ENDINGS,
     LedgerEntry,
@@ -35,6 +36,7 @@ from ledger import (
     LedgerSource,
     LedgerStatus,
     LedgerWriter,
+    RunOutcome,
     TaskStatus,
     status_of,
 )
@@ -65,7 +67,7 @@ from orchestrator.models import (
 )
 from orchestrator.north_star import NorthStarChecker
 from orchestrator.result_audit import ResultAuditor
-from orchestrator.running_tasks import RunningTaskStore
+from orchestrator.running_tasks import RunningTask, RunningTaskStore
 from orchestrator.stream import EventStreamManager
 from orchestrator.task_intent import execution_profile, is_consequential
 from utils.edit_scope import EditAuthorizer
@@ -153,8 +155,13 @@ class Orchestrator:
         self._tracked_router = tracked_router
         # Tasks north ended blocked, so the task's ending row says so (see _finish_task).
         self._blocked_tasks: set[str] = set()
-        # What else ends when you cancel a task: the runs it started, such as a flow's test run.
-        self._on_cancelled: list[Callable[[str], object]] = []
+        # How a run that is not a chat request starts again, by its kind: after a wait for a model,
+        # a pause or a restart. The kind's own code is given by whoever owns it (a flow's steps).
+        self._resumers: dict[str, Callable[[str], Awaitable[object]]] = {}
+        # Runs of such a kind that the queue is starting again right now.
+        self._restarting: set[str] = set()
+        # Runs that wait for your answer on a card that does not carry their task id (`waiting_on_you`).
+        self._asking_you: dict[str, int] = {}
         # Closes what a task's tools opened (a browser window, say) when the task ends.
         self._tool_registry = tool_registry
         # Task-scoped plan store: north's checklist for the task, cleared when it ends.
@@ -298,8 +305,9 @@ class Orchestrator:
                     continue
 
                 now = utcnow()
+                starting = 0  # runs started in this pass that are not counted as working yet
                 for rt in queued_tasks:
-                    if self._working_tasks() >= MAX_CONCURRENT_TASKS:
+                    if self._working_tasks() + starting >= MAX_CONCURRENT_TASKS:
                         break
                     # If not explicitly woken by model recovery, enforce exponential backoff to prevent burning retries
                     if not wake_signaled and rt.attempt > 0:
@@ -307,20 +315,15 @@ class Orchestrator:
                         elapsed = (now - rt.heartbeat_at).total_seconds()
                         if elapsed < min_delay:
                             continue
+                    if rt.kind != CHAT:
+                        # Its kind starts it again, and comes back through `run_work`, which claims it.
+                        starting += int(self.start_again(rt))
+                        continue
                     async with self._submit_lock:
                         if rt.task_id in self._active_tasks:
                             continue
-                        claimed = await self._running_task_store.mark_retrying_from_queued(rt.task_id)
-                        if not claimed:
+                        if not await self._claim_queued(rt.task_id, rt.request.prompt, rt.attempt):
                             continue
-                        logger.info("Resuming queued task %s (attempt %d)", rt.task_id, rt.attempt)
-                        await self._journal.record(
-                            rt.task_id,
-                            "task_retrying",
-                            status=LedgerStatus.PENDING,
-                            input=rt.request.prompt,
-                            payload={"attempt": rt.attempt},
-                        )
                         task = asyncio.create_task(self._process_task(rt.task_id, rt.request))
                         self._active_tasks[rt.task_id] = task
                         task.add_done_callback(lambda _, tid=rt.task_id: self._active_tasks.pop(tid, None))
@@ -329,6 +332,156 @@ class Orchestrator:
             except Exception:
                 logger.error("Error in task queue drainer loop", exc_info=True)
                 await asyncio.sleep(poll_interval)
+
+    async def _claim_queued(self, task_id: str, name: str, attempt: int) -> bool:
+        """Take a queued run out of the queue to run it again, and say so; False when it is not queued."""
+        if self._running_task_store is None or not await self._running_task_store.mark_retrying_from_queued(task_id):
+            return False
+        logger.info("Resuming queued task %s (attempt %d)", task_id, attempt)
+        await self._journal.record(
+            task_id, "task_retrying", status=LedgerStatus.PENDING, input=name, payload={"attempt": attempt}
+        )
+        return True
+
+    def register_kind(self, kind: str, start_again: Callable[[str], Awaitable[object]]) -> None:
+        """Say how a run of *kind* starts again, given its run id: the kind runs it through `run_work`."""
+        self._resumers[kind] = start_again
+
+    def start_again(self, task: RunningTask) -> bool:
+        """Start a run that is not a chat request again, in the background; False when it cannot be now."""
+        resume = self._resumers.get(task.kind)
+        if resume is None or task.task_id in self._active_tasks or task.task_id in self._restarting:
+            return False
+        self._restarting.add(task.task_id)
+
+        async def run() -> None:
+            try:
+                await resume(task.run_id)
+            except Exception:
+                logger.warning("Could not start %s run %s again", task.kind, task.run_id, exc_info=True)
+            finally:
+                self._restarting.discard(task.task_id)
+
+        spawn(run(), name=f"start_again:{task.task_id}")
+        return True
+
+    async def run_work(
+        self,
+        task_id: str,
+        work: Callable[[], Awaitable[RunOutcome]],
+        *,
+        name: str,
+        details: dict[str, Any] | None = None,
+        quiet: bool = False,
+    ) -> None:
+        """Run *work* as the task *task_id* under the lifecycle every run has; return when it stops or ends.
+
+        A chat request is one kind of work, and `submit_task` starts it. This starts
+        any other kind: a flow run's steps. Its record is already written (`RunStore`).
+        The work says how it stopped (`RunOutcome`). Everything else is done here, the
+        same way as for a chat task: the task limit, the start and ending rows, the
+        stream events, the wait for a model, pause and cancel, the inbox for your
+        messages, the cleanup, the cost and the learning.
+
+        *name* is what the Tasks page calls the task. A *quiet* run (north's own
+        upkeep) leaves no task rows unless it stops.
+
+        At the task limit the run waits in the queue for room, and this returns: its
+        record is written, so it is not dropped. Raises TaskCapacityError at the limit
+        only for work with no record, and RuntimeError when the task runs already.
+        """
+        async with self._submit_lock:
+            if task_id in self._active_tasks:
+                raise RuntimeError(f"Task {task_id} is running already")
+            store = self._running_task_store
+            stored = await store.get(task_id) if store is not None else None
+            # The start row, and a step's notes, are the task's only rows with this source.
+            rows = await self._ledger.query_summaries(
+                LedgerFilters(task_id=task_id, source=LedgerSource.FLOW, limit=_START_SCAN)
+            )
+            started = any(row.action == "task_received" for row in rows)
+            start = LedgerEntry.new(
+                source=LedgerSource.FLOW,
+                task_id=task_id,
+                input=name,
+                action="task_received",
+                agent_output=details or {},
+                status=LedgerStatus.PENDING,
+            )
+            if (working := self._working_tasks()) >= MAX_CONCURRENT_TASKS:
+                if store is None or stored is None:
+                    raise TaskCapacityError(
+                        f"Too many concurrent tasks ({working} working, max {MAX_CONCURRENT_TASKS}). "
+                        "Try again once a task finishes."
+                    )
+                if not started:
+                    await self._journal.write(start)
+                if stored.status != TaskStatus.QUEUED.value:
+                    await store.mark_queued(task_id, attempt=stored.attempt, reason=_NO_ROOM)
+                    await self._journal.record(
+                        task_id,
+                        "task_queued",
+                        status=LedgerStatus.PENDING,
+                        input=name,
+                        output=_NO_ROOM,
+                        payload={"reason": _NO_ROOM, "attempt": stored.attempt},
+                    )
+                return
+            if not started:
+                if quiet:
+                    self._journal.hold(start)
+                else:
+                    await self._journal.write(start)
+            if stored is not None and stored.status == TaskStatus.QUEUED.value:
+                if started:
+                    await self._claim_queued(task_id, name, stored.attempt)
+                else:  # it waited since before north kept task rows for it
+                    await store.mark_retrying_from_queued(task_id)
+            elif store is not None and (started or stored is not None):
+                # Paused, or cut off by a restart: running again, where it stopped.
+                await store.mark_running_from_paused(task_id)
+                if started:
+                    await self._journal.write(
+                        LedgerEntry.new(
+                            source=LedgerSource.SYSTEM,
+                            task_id=task_id,
+                            input=name,
+                            action="task_resumed",
+                            status=LedgerStatus.PENDING,
+                        )
+                    )
+            task = asyncio.create_task(self._process(task_id, work))
+            self._active_tasks[task_id] = task
+            task.add_done_callback(lambda _: self._active_tasks.pop(task_id, None))
+        try:
+            await task
+        except asyncio.CancelledError:
+            # You paused or cancelled the work, and its record says so: the caller reads it there.
+            # A cancel of the caller itself (north stopping, a stopped job) goes on up.
+            current = asyncio.current_task()
+            if not task.cancelled() or (current is not None and current.cancelling()):
+                raise
+
+    async def pause_for_you(self, task_id: str, reason: str) -> bool:
+        """Pause a run that cannot go on by itself. It keeps its place and waits for you (CODING_STYLE §13.5)."""
+        if self._running_task_store is None:
+            return False
+        if not await self._running_task_store.mark_paused(task_id, reason, stopped_too=True):
+            return False
+        if self._tracked_router:
+            self._tracked_router.pop_task_cost(task_id)
+        await self._journal.record(task_id, "task_paused", status=LedgerStatus.PENDING, output=reason)
+        await self._stream_manager.emit_done(task_id)
+        return True
+
+    async def run_agent_step(self, agent: Agent, payload: AgentPayload) -> AgentResult:
+        """Run one agent step with the one retry rule, for any kind of run (`_run_agent_with_retry`)."""
+        await self._heartbeat(payload.task_id)
+        return await self._run_agent_with_retry(agent, payload)
+
+    async def note(self, entry: LedgerEntry) -> None:
+        """Write a row a run's kind has about its task, such as a flow step that failed its checks."""
+        await self._journal.write(entry)
 
     async def get_task(self, task_id: str) -> TaskResponse | None:
         """Return the current status of a task, as one of `TaskStatus`.
@@ -356,31 +509,23 @@ class Orchestrator:
             task_id=task_id, status=status_of(entries).value, created_at=format_timestamp(latest.timestamp)
         )
 
-    def when_cancelled(self, callback: Callable[[str], object]) -> None:
-        """Call *callback* with a task's id when you cancel it, to end what the task started."""
-        self._on_cancelled.append(callback)
-
     def when_task_ends(self, callback: Callable[[str], object]) -> None:
         """Call *callback* with a task's id once its ending row is written, however it ended."""
         self._journal.when_ended(callback)
 
-    async def cancel_task(self, task_id: str) -> bool:
-        """Cancel a running task: stop its pipeline and write a terminal ledger entry.
+    async def cancel_task(self, task_id: str, reason: str = "") -> bool:
+        """Cancel a task, running or stopped: stop its work and write a terminal ledger entry.
 
         Returns False when the task is not in flight (unknown id or already
         finished) - writing a CANCELLED entry then would rewrite the history
         of a completed task, since get_task() reads the most recent entry.
         Runs the task started end with it: a cancelled task's flow test runs
         read "running now" on the Flows page for good (issue #76, finding M16).
+        *reason* is kept in the run's record and its ending row: a stopped flow run you discard says so.
         """
-        if not await self._stop_task(task_id):
+        if not await self._stop_task(task_id, reason=reason):
             return False
-        for end_what_it_started in self._on_cancelled:
-            try:
-                end_what_it_started(task_id)
-            except Exception:
-                logger.warning("Could not end what task %s started", task_id, exc_info=True)
-        await self._journal.record(task_id, "task_cancelled", status=LedgerStatus.CANCELLED)
+        await self._journal.record(task_id, "task_cancelled", status=LedgerStatus.CANCELLED, output=reason)
         await self._stream_manager.emit_done(task_id)
         return True
 
@@ -408,6 +553,10 @@ class Orchestrator:
             running.cancel()
         cost = self._tracked_router.pop_task_cost(task_id) if self._tracked_router else None
         await self._record_end(task_id, status, reason=reason, cost_usd=cost)
+        if self._running_task_store is not None:
+            # What the task started ends with it: a flow's test run, say.
+            with contextlib.suppress(Exception):
+                await self._running_task_store.end_what_it_started(task_id, "Cancelled while it ran.")
         self._inbox.close(task_id)
         self._requests.pop(task_id, None)
         self._release_pending_cards(task_id)
@@ -452,12 +601,12 @@ class Orchestrator:
         # Persist this state before cancellation so _process_task's finally block
         # can never race ahead and delete the recovery row.
         if self._running_task_store is not None:
-            await self._running_task_store.mark_paused(task_id)
+            await self._running_task_store.mark_paused(task_id, _PAUSED_BY_YOU)
         if not running.done():
             running.cancel()
         if self._tracked_router:
             self._tracked_router.pop_task_cost(task_id)
-        await self._journal.record(task_id, "task_paused", status=LedgerStatus.PENDING)
+        await self._journal.record(task_id, "task_paused", status=LedgerStatus.PENDING, output=_PAUSED_BY_YOU)
         await self._stream_manager.emit_done(task_id)
         return True
 
@@ -472,6 +621,10 @@ class Orchestrator:
                 return False
             if self._running_task_store is None:
                 return False
+            paused = await self._running_task_store.get(task_id)
+            if paused is not None and paused.kind != CHAT:
+                # Its kind runs it again, through `run_work`, which records the resume.
+                return paused.status == TaskStatus.PAUSED.value and self.start_again(paused)
             if not await self._running_task_store.mark_running_from_paused(task_id):
                 return False
             # Reconstruct the request from the store.
@@ -758,7 +911,25 @@ class Orchestrator:
         waiting = set(self._approval_store.tasks_waiting_on_you()) if self._approval_store is not None else set()
         if self._interaction is not None:
             waiting |= self._interaction.tasks_waiting_for_model()
-        return waiting
+        return waiting | set(self._asking_you)
+
+    @contextlib.contextmanager
+    def waiting_on_you(self, task_id: str) -> Iterator[None]:
+        """Say that *task_id* waits for your answer while the block runs: it is not working and not stuck.
+
+        For a wait whose card does not carry the task's id: the approval of a step of a run
+        started on the Flows page. Without it the watchdog stopped a run that waited a day for you,
+        and a card never times out (CODING_STYLE §13.5).
+        """
+        self._asking_you[task_id] = self._asking_you.get(task_id, 0) + 1
+        try:
+            yield
+        finally:
+            left = self._asking_you.get(task_id, 1) - 1
+            if left > 0:
+                self._asking_you[task_id] = left
+            else:
+                self._asking_you.pop(task_id, None)
 
     @property
     def running_task_store(self) -> RunningTaskStore | None:
@@ -770,8 +941,48 @@ class Orchestrator:
         """Age past which an interrupted/stalled task is failed rather than resumed."""
         return self._stuck_task_max_age_seconds
 
+    async def resume_interrupted(self, task: RunningTask) -> bool:
+        """Run a run that a restart cut off again, where it stopped, counting the attempt; False at the task limit."""
+        if task.kind == CHAT:
+            return await self.resume_task(task.task_id, task.request, attempt=task.attempt + 1)
+        if self._working_tasks() >= MAX_CONCURRENT_TASKS:
+            return False
+        if self._running_task_store is not None:
+            await self._running_task_store.count_resume(task.task_id)
+        return self.start_again(task)
+
+    async def cannot_go_on(self, task: RunningTask, reason: str, *, error_type: str = "interrupted") -> None:
+        """Stop a run that must not run again by itself. The one policy for what that means, by kind.
+
+        A chat task ends failed, with the reason: you send it again if you want it re-run.
+        A run with ordered steps keeps its place and pauses for you (CODING_STYLE §13.5).
+        """
+        if task.kind != CHAT:
+            await self.pause_for_you(task.task_id, reason)
+            return
+        await self._record_end(task.task_id, TaskStatus.FAILED.value, reason=reason)
+        await self._journal.write(
+            LedgerEntry.new(
+                source=LedgerSource.SYSTEM,
+                task_id=task.task_id,
+                action="task_failed",
+                output=reason,
+                status=LedgerStatus.FAILED,
+                error_type=error_type,
+            )
+        )
+
     async def cancel_stuck_task(self, task_id: str) -> bool:
-        """Fail a task the watchdog found stalled: record why, then cancel it."""
+        """Stop a task the watchdog found stalled, and record why: a chat task fails, a flow run pauses."""
+        stored = await self._running_task_store.get(task_id) if self._running_task_store is not None else None
+        if stored is not None and stored.kind != CHAT:
+            running = self._active_tasks.pop(task_id, None)
+            reason = f"No progress for over {self._stuck_task_max_age_seconds}s, so north stopped the step (watchdog)."
+            # The record first: the work's own unwinding must find it paused, not in flight.
+            paused = await self.pause_for_you(task_id, reason)
+            if running is not None and not running.done():
+                running.cancel()
+            return paused
         if not await self._stop_task(task_id, status=TaskStatus.FAILED.value, reason="stuck_timeout"):
             return False
         await self._journal.record(
@@ -879,7 +1090,20 @@ class Orchestrator:
         return True
 
     async def _process_task(self, task_id: str, request: TaskRequest) -> None:
-        """Full pipeline: the goal check when the ask acts outside north, then north itself."""
+        """A chat request's work: the goal check when the ask acts outside north, then north itself."""
+        self._requests[task_id] = request
+
+        async def work() -> None:
+            await self._run_pipeline(task_id, request)
+
+        await self._process(task_id, work)
+
+    async def _process(self, task_id: str, work: Callable[[], Awaitable[RunOutcome | None]]) -> None:
+        """The one lifecycle of a run: set it up, run its *work*, record how it stopped, release what it held.
+
+        A chat request ends itself inside its work (`_finish_task`) and returns None.
+        Any other kind returns how it stopped, and `_settle` ends it the same way.
+        """
         bind_task_id(task_id)  # attach correlation ID to every log line in this context
         # Agents are told this directory exists before they are asked to use it.
         # Creating it lazily, wherever a write happened to land first, meant a
@@ -887,22 +1111,42 @@ class Orchestrator:
         await asyncio.to_thread(ensure_handoff_dir, task_id)
         task_start = time.monotonic()
         self.last_task_started = task_start
-        self._requests[task_id] = request
         await self._open_inbox(task_id)
         # Running again after a pause: its stream was closed, and what it streamed before is replaced.
         if self._stream_manager.reopen(task_id):
             await self._stream_manager.emit(task_id, "stream_reset", {})
+        cut_off = False
         try:
-            await self._run_pipeline(task_id, request)
+            outcome = await work()
+            if outcome is not None:
+                await self._settle(task_id, outcome)
         except asyncio.CancelledError:
-            # cancel_task() already wrote the ledger entry and emitted events.
+            # cancel_task() or pause_task() already wrote the record, the ledger entry and the events.
+            # North stopping writes nothing: the record stays "running", and the next start decides.
+            cut_off = True
             raise
         except NorthStarConflictError as e:
             await self._reject_conflicting_task(task_id, task_start, e)
         except Exception as e:
             await self._report_task_failure(task_id, task_start, e)
         finally:
-            await self._release_finished_task(task_id)
+            await self._release_finished_task(task_id, cut_off=cut_off)
+
+    async def _settle(self, task_id: str, outcome: RunOutcome) -> None:
+        """End or stop a run as its work said it stopped, by the paths a chat task takes."""
+        if outcome.status == TaskStatus.COMPLETED.value:
+            await self._finish_task(task_id, note=outcome.reason)
+        elif outcome.status == TaskStatus.QUEUED.value:
+            failure = AgentFailure(
+                outcome.reason, outcome.error_type or "model_unavailable", waits_for=outcome.waits_for or "a model"
+            )
+            await self._finish_task(task_id, failure=failure)
+        elif outcome.status == TaskStatus.PAUSED.value:
+            # A run with ordered steps keeps its place and waits for you; it does not fail (CODING_STYLE §13.5).
+            await self.pause_for_you(task_id, outcome.reason)
+        else:
+            failure = AgentFailure(outcome.reason, outcome.error_type or outcome.status)
+            await self._finish_task(task_id, failure=failure, ended_as=outcome.status)
 
     async def _open_inbox(self, task_id: str) -> None:
         """Take messages for the task; one starting over opens with those you sent before."""
@@ -1033,7 +1277,10 @@ class Orchestrator:
             attempt,
             error,
         )
-        if not await self._running_task_store.mark_queued(task_id, attempt=attempt):
+        resource = missing_resource(error) or "a model"
+        said = str(error)
+        reason = said if said.startswith("Waiting for ") else f"Waiting for {resource}: {said}"
+        if not await self._running_task_store.mark_queued(task_id, attempt=attempt, reason=reason):
             return False
         await self._journal.record(
             task_id,
@@ -1053,12 +1300,20 @@ class Orchestrator:
         stored_task = await self._running_task_store.get(task_id)
         return stored_task.attempt if stored_task is not None else 0
 
-    async def _release_finished_task(self, task_id: str) -> None:
-        """Drop everything a task holds once it can no longer act, whatever ended it."""
+    async def _release_finished_task(self, task_id: str, *, cut_off: bool = False) -> None:
+        """Drop everything a task holds once it can no longer act, whatever ended it.
+
+        *cut_off*: its work was cancelled. If you did that, its record already says how it
+        ended. If north is stopping, the record stays in flight for the next start to decide.
+        """
         stored_task = None
         if self._running_task_store is not None:
-            with contextlib.suppress(Exception, asyncio.CancelledError):
+            try:
                 stored_task = await asyncio.shield(self._running_task_store.get(task_id))
+            except (Exception, asyncio.CancelledError):
+                # North is stopping, and how the run stands could not be read. Its record is left as
+                # it is: closing it here ended a run that had just been queued to wait for a model.
+                cut_off = True
         is_resumable = stored_task is not None and stored_task.status in {"queued", "paused"}
         if is_resumable:
             return
@@ -1085,7 +1340,7 @@ class Orchestrator:
         if self._failure_handler is not None and hasattr(self._failure_handler, "clear_all"):
             self._failure_handler.clear_all(task_id)
         # The task has reached a terminal state, so it is no longer in-flight.
-        if self._running_task_store is not None:
+        if self._running_task_store is not None and not cut_off:
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(self._running_task_store.clear(task_id))
 
@@ -1224,11 +1479,15 @@ class Orchestrator:
         failure = await self._run_agent(task_id, prompt, workspace, context, profile, edit_scope)
         await self._finish_task(task_id, failure=failure)
 
-    async def _finish_task(self, task_id: str, *, failure: AgentFailure | None = None) -> None:
-        """Write the terminal ledger entry and emit done events.
+    async def _finish_task(
+        self, task_id: str, *, failure: AgentFailure | None = None, note: str = "", ended_as: str = ""
+    ) -> None:
+        """The one "the run ended": the record, the terminal ledger entry with the cost, the events, the learning.
 
         A missing resource (a model, the network) queues the task to run again; any
-        other failure ends it FAILED, with the reason.
+        other failure ends it FAILED, with the reason. *note* is what a run that
+        completed still has to say (a flow step its judge did not find done), and
+        *ended_as* the record's status when it is more exact than the row's ("rejected").
         """
         request = self._requests.get(task_id)
         waits_for = failure.waits_for if failure is not None else ""
@@ -1255,15 +1514,14 @@ class Orchestrator:
         if task_id in self._blocked_tasks and err is None:
             err = "blocked"
         self._blocked_tasks.discard(task_id)
-        await self._record_end(
-            task_id, TASK_ENDINGS[action], reason=failure.reason if failure is not None else "", cost_usd=task_cost_usd
-        )
+        said = failure.reason if failure is not None else note
+        await self._record_end(task_id, ended_as or TASK_ENDINGS[action], reason=said, cost_usd=task_cost_usd)
         await self._journal.write(
             LedgerEntry.new(
                 source=LedgerSource.SYSTEM,
                 task_id=task_id,
                 action=action,
-                output=failure.reason if failure is not None else None,
+                output=said or None,
                 status=status,
                 error_type=err,
                 cost_usd=task_cost_usd,
@@ -1499,6 +1757,11 @@ class Orchestrator:
 
 # The ledger action that carries north's answer to the task.
 _ANSWER_ACTIONS = frozenset({"agent_completed"})
+# Why a run you paused is stopped, in its record and its row.
+_PAUSED_BY_YOU = "You paused it."
+_NO_ROOM = "Waiting for room: north is working on as many tasks as it runs at once."
+# Rows read to see whether a task's start row is written.
+_START_SCAN = 500
 _DECISIONS = frozenset(ApprovalDecision)
 _PLAIN_YES_NO = frozenset(APPROVAL_DEFAULT_OPTIONS)
 

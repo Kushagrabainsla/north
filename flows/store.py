@@ -179,22 +179,6 @@ class FlowRunStore:
         """
         return self._runs.remove_definition(FLOW, flow_name)
 
-    def pause_interrupted(self) -> int:
-        """Pause runs still recorded as running, at the step they were on; returns how many.
-
-        Run at startup: nothing can be running before the process that would
-        run it exists, so a "running" run was cut off by the last shutdown -
-        perhaps while a step waited on a card, which does not survive a restart.
-        It pauses like any other interrupted step (CODING_STYLE §13.5), so it can
-        be resumed there rather than read as failed or as in progress forever.
-        """
-        running = self._runs.list_runs(kind=FLOW, statuses=WORKING)
-        for run in running:
-            self._runs.set_status(
-                run.run_id, "paused", reason="North stopped during this step. Resume to run it again."
-            )
-        return len(running)
-
     def latest_for_task(self, task_id: str) -> FlowRun | None:
         """The latest run started for *task_id*, the id a card about the run carries."""
         if not task_id:

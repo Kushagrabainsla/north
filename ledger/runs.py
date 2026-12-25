@@ -124,6 +124,22 @@ class Run:
         return self.task_id or f"flow:{self.run_id}"
 
 
+@dataclass(frozen=True)
+class RunOutcome:
+    """How a run's work stopped, as its kind tells the one lifecycle.
+
+    The kind (a flow's steps) says what happened. The lifecycle writes the status,
+    the ledger rows and the events, and does the waiting, the cleanup and the learning.
+    """
+
+    # completed, queued (a missing model, network or credit), paused (it needs you), rejected or failed.
+    status: str
+    reason: str = ""
+    # The missing resource, when the status is queued.
+    waits_for: str = ""
+    error_type: str = ""
+
+
 class RunStore:
     """SQLite-backed record of every run. Methods are synchronous; callers off-load them."""
 

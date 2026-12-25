@@ -110,9 +110,40 @@ class RunningTaskStore:
 
         return await asyncio.to_thread(move)
 
-    async def mark_paused(self, task_id: str, reason: str = "") -> bool:
-        """Pause an initial run or an active recovery attempt."""
-        return await self._move(task_id, TaskStatus.PAUSED, _WORKING, reason=reason)
+    async def mark_paused(self, task_id: str, reason: str = "", *, stopped_too: bool = False) -> bool:
+        """Pause an initial run or an active recovery attempt; with *stopped_too*, one that is queued as well."""
+        return await self._move(task_id, TaskStatus.PAUSED, _LIVE if stopped_too else _WORKING, reason=reason)
+
+    async def count_resume(self, task_id: str) -> None:
+        """Count one more attempt to run a cut-off task again, so one that keeps stopping north is not run forever."""
+
+        def count() -> None:
+            run = self._runs.task_run(task_id)
+            if run is not None:
+                self._runs.set_status(run.run_id, run.status, attempt=run.attempt + 1)
+
+        await asyncio.to_thread(count)
+
+    async def end_what_it_started(self, task_id: str, reason: str) -> int:
+        """Cancel the runs still working under *task_id*, such as a flow's test run; returns how many."""
+        ended = await asyncio.to_thread(
+            lambda: self._runs.end_for_task(task_id, TaskStatus.CANCELLED.value, reason, only_working=True)
+        )
+        return len(ended)
+
+    async def pause_cut_off_steps(self, reason: str) -> int:
+        """Pause runs that are a step of another task and were working when north stopped; returns how many.
+
+        Their task is resumed or paused by the restart rule. The run itself can be resumed where it stopped.
+        """
+
+        def pause() -> int:
+            cut_off = [run for run in self._runs.list_runs(statuses=_WORKING) if not run.owns_task]
+            for run in cut_off:
+                self._runs.set_status(run.run_id, TaskStatus.PAUSED.value, reason=reason)
+            return len(cut_off)
+
+        return await asyncio.to_thread(pause)
 
     async def mark_running_from_paused(self, task_id: str) -> bool:
         """Transition a paused task back to running. Returns True if found and paused."""

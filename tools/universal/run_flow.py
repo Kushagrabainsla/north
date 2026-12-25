@@ -75,13 +75,17 @@ class RunFlowTool(Tool):
         (issue #133).
 
         The job's own run is another matter. A job comes back only after north
-        was stopped, and its run continues at the step it stopped on: starting
-        over repeated the finished steps and left the old run paused for good.
+        was stopped, and its run is not started over: that repeated the finished
+        steps. Under the one lifecycle the restart rule every run has decides
+        whether it goes on by itself (`orchestrator/reconcile.py`).
         """
         own = self._runner.run_of_firing(job_id)
-        if own is not None and own.status == "completed":
-            return ToolOutput(success=True, data=_view(own))
-        self._runner.replace_waiting(name, keeping=own.run_id if own else "")
+        if own is not None and (own.status == "completed" or self._runner.restart_decides(own)):
+            # The job came back after north was stopped, and its run is on record. Whether a run
+            # that was cut off goes on is the one restart rule's to say, not the job's: a run that
+            # had begun to change something waits for you instead of running its step again.
+            return ToolOutput(success=own.status not in _NEEDS_YOU, data=_view(own))
+        await self._runner.replace_waiting(name, keeping=own.run_id if own else "")
         await self._runner.replace_asking(name, keeping=own.run_id if own else "")
         return await self._start(
             name, run_id=own.run_id if own else None, task_id=job_id, inputs=inputs, trigger=_SCHEDULED

@@ -75,11 +75,10 @@ from orchestrator.coding_workspaces import GitWorkspaces
 from orchestrator.constants import WATCHDOG_POLL_INTERVAL_SECONDS
 from orchestrator.exceptions import TaskCapacityError
 from orchestrator.failure_handler import FailureHandler
-from orchestrator.flow_tasks import FlowTaskRecord
 from orchestrator.idle_update import IdleUpdate
 from orchestrator.north_star import NorthStarChecker
 from orchestrator.orchestrator import Orchestrator
-from orchestrator.reconcile import recover_interrupted_tasks
+from orchestrator.reconcile import pause_cut_off_runs, recover_interrupted_tasks
 from orchestrator.verify_command import detect_verify_command
 from orchestrator.watchdog import watch_stuck_tasks
 from policies.self_edit import SelfEditPolicy
@@ -119,7 +118,7 @@ from tools.universal.use_flow import UseFlowTool
 from tools.universal.use_skill import UseSkillTool
 from utils.logging import LOG_TO_HOME_ENV, configure_structured_logging
 from utils.runtime_resources import builtin_skills_dir, web_dist_dir
-from utils.tasks import drain, spawn
+from utils.tasks import drain
 from utils.time import format_local, localnow, utcnow
 from utils.version import NORTH_VERSION
 from web.api import configure as configure_web
@@ -518,17 +517,6 @@ async def _guarded(coro, name: str) -> None:
         logger.exception("background task %r failed", name)
 
 
-async def _resume_waiting_flows_loop(flow_runner: FlowRunner, poll_seconds: float = 30.0) -> None:
-    """Resume flow runs waiting on a model or the network, once they have waited long enough (#34)."""
-    while True:
-        await asyncio.sleep(poll_seconds)
-        try:
-            if started := flow_runner.resume_waiting():
-                logger.info("Resuming %d flow run(s) that were waiting on a resource", len(started))
-        except Exception:
-            logger.warning("Could not resume waiting flow runs", exc_info=True)
-
-
 _OLD_STOPPED_RUN = datetime.timedelta(days=14)
 
 
@@ -785,7 +773,7 @@ def _launch_background_tasks(
             result = await tool_registry.get("run_flow").run_scheduled(flow, job.job_id, inputs)
         except asyncio.CancelledError:
             if flow_runner is not None and await cancelled_by_you():
-                flow_runner.cancel_running(job.job_id)
+                await flow_runner.cancel_running(job.job_id)
             raise
         if not result.success:
             problem = result.error or f"scheduled flow '{flow}' failed"
@@ -813,11 +801,6 @@ def _launch_background_tasks(
             "pool_refresh",
             lambda: _pool_refresh_loop(deps, orchestrator),
         ),
-        *(
-            [loops.start("flow_resume", lambda: _resume_waiting_flows_loop(flow_runner))]
-            if flow_runner is not None
-            else []
-        ),
         loops.start("task_queue_drainer", orchestrator.drain_queued_tasks_loop),
         loops.start(
             "stuck_task_watchdog",
@@ -844,12 +827,6 @@ async def _serve_mcp(manager: McpManager, tool_registry: ToolRegistry, tool_inde
         logger.info("Registered %d MCP tool(s)", registered)
         if tool_index is not None:
             await _populate_tool_index(tool_index, tool_registry)
-
-
-async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore, agent_runs: AgentRunStore | None) -> None:
-    """Write the task rows that flow runs on record lack, and say how many."""
-    if written := await record.fill_missing(store, agent_runs):
-        logger.info("Wrote %d missing task row(s) for flow runs on record", written)
 
 
 async def _close_runs_cut_off(store: AgentRunStore, *, before: datetime.datetime) -> int:
@@ -1010,11 +987,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         workspace_root=None,
         readings=ToolReadings(settings.north_home / "tools.db", deps.cost_tracker),
     )
-    # Each run that is a task of its own gets its name and its ending on the Tasks page.
-    flow_tasks = FlowTaskRecord(deps.ledger, flow_registry.is_builtin)
-    flow_store = FlowRunStore(deps.running_task_store.runs, on_change=flow_tasks.changed)
-    if cut_off := flow_store.pause_interrupted():
-        logger.info("Paused %d flow run(s) cut off by the last shutdown; they can be resumed", cut_off)
+    # The flow runs in the one run record. What was in flight at the last stop is decided once, by
+    # the restart rule every run has (`recover_interrupted_tasks`, below).
+    flow_store = FlowRunStore(deps.running_task_store.runs)
 
     _step("refreshing inference pools")
     await deps.inference_router.refresh_catalog()
@@ -1043,7 +1018,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         stop_job=deps.job_processor.cancel,
         judge_router=deps.cost_tracker,
         agent_runs=deps.agent_run_store,
-        on_rerun=flow_tasks.step_rerun,
     )
     tool_registry.register(
         CreateFlowTool(
@@ -1074,12 +1048,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             flow_runner.decide_stopped_run,
             describes=f"{RESUME_OPTION} runs the step the run stopped on again; {DISCARD_OPTION} ends the run.",
         )
-    # Every paused run has its Resume/Discard card, the ones the last shutdown cut off included.
-    try:
-        if asked := await flow_runner.ask_about_unasked_stops():
-            logger.info("Left a Resume/Discard card for %d paused flow run(s) that had none", asked)
-    except Exception:
-        logger.warning("Could not leave cards for paused flow runs", exc_info=True)
     tool_registry.register(RunFlowTool(flow_runner))
     # A view checks the tools it reads and the flows its buttons run against these live registries.
     tool_registry.register(CreateViewTool(tool_registry=tool_registry, flow_registry=flow_registry))
@@ -1095,12 +1063,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     orchestrator = _build_orchestrator(
         deps, agent_registry, tool_registry, extraction_pipeline, approvals.interaction, approval_memory
     )
-    orchestrator.when_cancelled(flow_runner.cancel_running)
+    # One way to run work: a flow run that is a task of its own runs under the orchestrator's
+    # lifecycle, as a chat task does. The runner keeps the steps; the orchestrator keeps the rest.
+    flow_runner.use_lifecycle(orchestrator)
     context_injector = _build_context_injector(deps)
     _step("closing agent runs the last stop cut off")
     await _close_runs_cut_off(deps.agent_run_store, before=started_at)
-    # Runs on record from before their rows were written, or whose write was lost, get them now.
-    spawn(_fill_flow_tasks(flow_tasks, flow_store, deps.agent_run_store), name="flow_task_fill")
 
     if settings.autonomous_background_tasks_active:
         if getattr(deps, "coding_recorder", None) is not None:
@@ -1115,6 +1083,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     else:
         _step("skipping startup recovery in test mode")
+        await pause_cut_off_runs(deps, orchestrator)
+    # Every paused run has its Resume/Discard card, the ones the last shutdown cut off included.
+    try:
+        if asked := await flow_runner.ask_about_unasked_stops():
+            logger.info("Left a Resume/Discard card for %d paused flow run(s) that had none", asked)
+    except Exception:
+        logger.warning("Could not leave cards for paused flow runs", exc_info=True)
 
     _step("configuring API router")
     _configure_routers(

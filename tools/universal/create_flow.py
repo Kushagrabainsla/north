@@ -315,7 +315,7 @@ class CreateFlowTool(Tool):
             await asyncio.to_thread(_write_flow, directory, path, previous)
             self._registry.reload()
             if run.status in {"paused", "queued"}:
-                self._runner.discard(run.run_id)
+                await self._runner.discard(run.run_id)
             kept = "The previous version is live again."
         else:
             kept = "The new flow stays a draft."

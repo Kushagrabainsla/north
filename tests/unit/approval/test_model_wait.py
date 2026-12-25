@@ -183,6 +183,7 @@ async def test_a_task_that_waits_for_the_approval_model_holds_no_slot_and_is_not
     orchestrator._approval_store = ApprovalStore()
     orchestrator._interaction = UserInteraction(orchestrator._approval_store, policy=policy)
     orchestrator._active_tasks = {"t1": object(), "t2": object()}
+    orchestrator._asking_you = {}  # no run waits on a card without its task id
     ruling = asyncio.create_task(policy.rule(_deploy(), "t1"))
     await _until(lambda: "t1" in policy.model_wait.tasks())
 

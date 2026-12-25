@@ -41,12 +41,15 @@ north is a personal AI operating system that runs continuously in the background
 
 A request goes from an interface to the orchestrator, which runs it on north, the one agent. Every change north wants to make goes through the approval layer. The ledger records what happened, and memory learns from it.
 
+Work runs in one way. A chat request is a run with one free agent step. A flow is a run with ordered steps. A schedule's firing and a webhook make the same kind of run. The orchestrator owns the lifecycle of every run (Section 6.5).
+
 ```
         Dashboard · Terminal (TUI and CLI) · Voice · Schedules · Webhooks
                                    |
                                    v
 +------------------------------------------------------------------------+
-|  ORCHESTRATOR        goal check, only when the ask acts outside north    |
+|  ORCHESTRATOR        one lifecycle for every run: chat task or flow run  |
+|                      goal check, only when the ask acts outside north    |
 +------------------------------------------------------------------------+
                                    |
                                    v
@@ -178,9 +181,9 @@ inference_router    inference cost and model usage logging per API call
 approval            user approved, rejected, or answered a question card
 clarification       the user's answer to an ask_user question (learnable)
 webhook             task triggered by an external service via POST /orchestrator/webhooks/{source}
-flow                a flow run that is a task of its own: its name and how it ended, and
-                    a step that failed its checks and runs again
-                    (orchestrator/flow_tasks.py); task notes and learning ignore it
+flow                the start of a flow run that is a task of its own (its name), and
+                    a step that failed its checks and runs again. Its other lifecycle
+                    rows have source system, as a chat task's do. Task notes ignore it
 ```
 
 ### 4.4 Write Rules
@@ -422,7 +425,7 @@ The evidence is in `experiments/memory_recall/README.md` (issues #85, #86, #89, 
 
 ## 6. The Orchestrator
 
-The Orchestrator sits between the interfaces and the agent. It receives a task, checks it against your goals when it acts outside north, runs it on north, and handles failure.
+The Orchestrator sits between the interfaces and the agent. It receives a task, checks it against your goals when it acts outside north, runs it on north, and handles failure. It is also the one lifecycle of every run, a flow run included (Section 6.5).
 
 ### 6.1 Request Flow
 
@@ -467,7 +470,7 @@ One model call reads `north_stars.md` and says whether the task fits your goals.
 
 A task is one run of north. A message you send while it runs goes into that run (`agents/inbox.py`), and north reads it before its next step. A message that arrives after north answered gets a new answer in the same task.
 
-At most 10 tasks run at once (`MAX_CONCURRENT_TASKS`). A task that waits for your card does not count.
+At most 10 runs work at once (`MAX_CONCURRENT_TASKS`), chat tasks and flow runs together. A run that waits for your card does not count. At the limit a new request is refused at once. A flow run, which has its record already, waits in the queue for room.
 
 ### 6.5 Task state, recovery and cleanup
 
@@ -478,7 +481,26 @@ At most 10 tasks run at once (`MAX_CONCURRENT_TASKS`). A task that waits for you
 | `tasks/<task id>/` | The task's working files |
 | `notes/<task id>/` | Notes and plans to keep; never deleted by cleanup |
 
-The conversation is saved after every step. A pause or a restart therefore continues the run where it stopped. At startup, `reconcile.py` resumes each interrupted task. It fails a task that is older than 24 hours or was resumed 3 times, and one that already changed something, unless `NORTH_RESUME_SIDE_EFFECTING_TASKS` is on. The watchdog stops a task whose heartbeat has not moved for 24 hours.
+**One way to run work.** `Orchestrator._process` is the lifecycle of every run. A kind of run supplies only its work: a chat request is one free agent step, and a flow run is its ordered steps (`FlowRunner._steps`, started through `Orchestrator.run_work`). The work says how it stopped, and the lifecycle does the rest.
+
+| Concern | The one rule |
+|---|---|
+| Record | `runs.db` has the run's row before any work starts, and keeps it when the run ends. |
+| Status | One set of values (`ledger.TaskStatus`), read from the ledger rows by one function (`status_of`). |
+| Missing model, network or credit | The run waits in the one queue and goes on where it stopped. It never fails for it. |
+| Pause, resume, cancel | The same three calls for every run. A card never times out. |
+| Retry | At most 3 attempts in total. Never after the run began to change something, and never for a missing resource. |
+| No progress | The one watchdog stops a run whose heartbeat has not moved for 24 hours. |
+| Restart | See below. |
+| The run ended | One place closes what its tools opened, releases its cards, writes the total cost and the ending row, sends the ending stream event, and starts learning. |
+
+Two things differ by kind. A chat task that cannot go on by itself ends failed, and you send it again. A flow run keeps its place, pauses and asks you (Resume or Discard). And north's own scheduled upkeep is quiet: it leaves no task rows unless it stops.
+
+The goal check, the result audit and the answer to a late message belong to the chat request. Step order, inputs, the skill contract, step checks, the judge and the notice for a scheduled result belong to the flow. A flow run that is a step of another task (a test run an agent starts) only keeps its own record, because its task's lifecycle covers it. A coding run is a child run of its task (Section 6.5 table, `agent_runs`), not a run of its own kind.
+
+**Restart.** The conversation is saved after every step. A pause or a restart therefore continues the run where it stopped. At startup, `reconcile.py` applies one rule to every run that was in flight. A paused run and a queued run are left as they are. A run that had not begun to change anything runs again where it stopped, by itself. A run that already changed something does not, unless `NORTH_RESUME_SIDE_EFFECTING_TASKS` is on. Nor does a run that is older than 24 hours or was resumed 3 times. Such a chat task fails; such a flow run pauses at its step and asks you.
+
+A resumed flow step continues from its agent's checkpoint when that agent run can continue. When it cannot, the stopped step runs again and is told so.
 
 The `nightly-cleanup` flow (03:00) removes what is older than 365 days: runs, events, detailed ledger rows and task files (`NORTH_TASK_CLEANUP_COMPLETED_DAYS`, `NORTH_TASK_CLEANUP_FAILED_DAYS`, `NORTH_HANDOFF_RETENTION_DAYS`; 0 keeps task files for good). Empty task folders go at once, and the folder of a running task is never touched. Each task's final answer and its ending stay in the ledger for good.
 
@@ -488,9 +510,11 @@ The `nightly-cleanup` flow (03:00) removes what is older than 365 days: runs, ev
 
 | What failed | What north does |
 |---|---|
-| A model or the network is missing (`inference.exceptions.missing_resource`) | The task waits in the queue and continues where it stopped when the model is back. It does not fail. |
+| A model or the network is missing (`inference.exceptions.missing_resource`) | The run waits in the queue and continues where it stopped when the model is back. It does not fail. |
 | `config_error`, `bad_request` | Fails at once: a retry would get the same error. |
-| Anything else | Tries again, at most 3 attempts in total, after 2 and then 4 seconds. |
+| Anything else | Tries again, at most 3 attempts in total, after 2 and then 4 seconds. Never after the run began to change something. |
+
+These rules hold for a flow step as for a chat task. When they end in a failure, a chat task fails and a flow run pauses at that step.
 
 A failed model inside a run is handled lower down: the router moves to the next model (Section 8.5).
 
@@ -1145,6 +1169,8 @@ CREATE TABLE job_queue (
 ### 11.2 Job Processor
 
 It checks for due jobs every 5 seconds (`NORTH_JOB_POLL_INTERVAL_SECONDS`) and runs a job's flow, or starts its task. A failed job is tried again after 30 seconds, doubled each time, at most an hour. A job that a stopped north left running goes back in the queue. After a start, a schedule missed in the last 24 hours runs once, and says how late it is.
+
+A job's flow run is a run like any other: the job id is its task id, and the orchestrator's lifecycle runs it (Section 6.5). The job only starts it. Up to 8 jobs are dispatched at once, and the limit of 10 working runs counts them with the chat tasks. A job that comes back after a restart does not run its flow again by itself: the restart rule has already decided what its run does. A firing replaces an earlier run of the same flow that still waits for a model or for your answer, as before.
 
 ### 11.3 Cron Jobs: System Built-in + Provisioned + User-Defined
 

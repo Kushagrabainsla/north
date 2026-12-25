@@ -1,20 +1,28 @@
 """Unit tests for startup recovery (orchestrator/reconcile.py).
 
-Drives recover_interrupted_tasks with a stub RunningTaskStore/ledger/orchestrator
-so the resume/fail decision logic is exercised in isolation: interrupted tasks
-resume (attempt incremented), the poison-pill cap and max-age fail, and
-active tasks are skipped.
+Drives recover_interrupted_tasks with a stub RunningTaskStore and ledger, and the
+real Orchestrator with only `resume_task` recorded, so the resume/fail decision
+is exercised in isolation: interrupted tasks resume (attempt incremented), the
+poison-pill cap and max-age fail, and active tasks are skipped.
+
+What "it does not go on by itself" does is the orchestrator's (`cannot_go_on`):
+a chat task ends failed, as these tests pin. A flow run pauses instead
+(tests/unit/orchestrator/test_one_way_to_run.py).
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from approval.interaction import UserInteraction
+from approval.store import ApprovalStore
 from ledger.models import LedgerSource
 from orchestrator.constants import MAX_RESUME_ATTEMPTS
 from orchestrator.models import TaskRequest
+from orchestrator.orchestrator import Orchestrator
 from orchestrator.reconcile import recover_interrupted_tasks
 from orchestrator.running_tasks import RunningTask
 
@@ -52,8 +60,13 @@ class _StubStore:
     async def list_all(self) -> list[RunningTask]:
         return list(self._tasks)
 
-    async def clear(self, task_id: str) -> None:
+    async def end(self, task_id: str, status: str, **_fields) -> bool:
+        """The task is no longer in flight: its record says how it ended."""
         self.cleared.append(task_id)
+        return True
+
+    async def pause_cut_off_steps(self, reason: str) -> int:
+        return 0
 
     async def mark_queued(self, task_id: str, *, attempt: int = 0) -> bool:
         self.queued.append((task_id, attempt))
@@ -89,8 +102,26 @@ def _failed_ids(ledger: _StubLedger) -> list[str]:
     return [e.task_id for e in ledger.writes if getattr(e, "action", None) == "task_failed"]
 
 
-async def _run(deps: _StubDeps, orch: _StubOrchestrator) -> None:
-    await recover_interrupted_tasks(deps, orch, max_age_seconds=_MAX_AGE)
+async def _run(deps: _StubDeps, orch: _StubOrchestrator, **options) -> None:
+    """Run the sweep with the real orchestrator, whose `resume_task` is *orch*'s recorder."""
+    stream = MagicMock()
+    stream.emit = AsyncMock()
+    stream.emit_done = AsyncMock()
+    approvals = ApprovalStore()
+    real = Orchestrator(
+        ledger=deps.ledger,
+        agent=MagicMock(),
+        north_star_checker=MagicMock(),
+        failure_handler=MagicMock(),
+        interaction=UserInteraction(approvals, notifier=MagicMock(), stream_manager=stream),
+        stream_manager=stream,
+        approval_store=approvals,
+        running_task_store=deps.running_task_store,
+    )
+    real.resume_task = orch.resume_task
+    for task_id in orch.active_task_ids:
+        real._active_tasks[task_id] = MagicMock()
+    await recover_interrupted_tasks(deps, real, max_age_seconds=_MAX_AGE, **options)
 
 
 async def test_resumes_interrupted_task_with_incremented_attempt() -> None:
@@ -181,7 +212,7 @@ async def test_side_effecting_task_not_resumed_by_default() -> None:
     store = _StubStore([_running_task("t1", has_side_effects=True)])
     ledger, orch = _StubLedger(), _StubOrchestrator()
 
-    await recover_interrupted_tasks(_StubDeps(ledger, store), orch, max_age_seconds=_MAX_AGE)
+    await _run(_StubDeps(ledger, store), orch)
 
     assert orch.resumed == []  # not blindly re-run
     assert _failed_ids(ledger) == ["t1"]
@@ -192,9 +223,7 @@ async def test_side_effecting_task_resumed_when_opted_in() -> None:
     store = _StubStore([_running_task("t1", has_side_effects=True)])
     ledger, orch = _StubLedger(), _StubOrchestrator()
 
-    await recover_interrupted_tasks(
-        _StubDeps(ledger, store), orch, max_age_seconds=_MAX_AGE, resume_side_effecting=True
-    )
+    await _run(_StubDeps(ledger, store), orch, resume_side_effecting=True)
 
     assert [tid for tid, _, _ in orch.resumed] == ["t1"]
     assert _failed_ids(ledger) == []

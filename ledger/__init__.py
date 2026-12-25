@@ -3,7 +3,7 @@
 from ledger.base import LedgerFilters, LedgerWriter, SearchResult
 from ledger.exceptions import LedgerError, LedgerReadError, LedgerWriteError
 from ledger.models import INFERENCE_CALL, TASK_ENDINGS, LedgerEntry, LedgerSource, LedgerStatus, LedgerSummary
-from ledger.runs import CHAT, FLOW, Run, RunStore, owns_task
+from ledger.runs import CHAT, FLOW, Run, RunOutcome, RunStore, owns_task
 from ledger.sqlite_writer import SQLiteLedgerWriter
 from ledger.status import LIFECYCLE_ACTIONS, TaskStatus, status_of
 
@@ -22,6 +22,7 @@ __all__ = [
     "LedgerWriter",
     "LedgerWriteError",
     "Run",
+    "RunOutcome",
     "RunStore",
     "SearchResult",
     "SQLiteLedgerWriter",

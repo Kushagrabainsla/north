@@ -889,15 +889,7 @@ def _drive_in_background(runner, store, name: str, **run: Any) -> None:
         try:
             await runner.run(name, **run)
         except Exception as exc:
-            current = store.get(run_id)
-            if current is not None and current.status == "running":
-                store.update(
-                    run_id,
-                    status="paused",
-                    current_step=current.current_step,
-                    outputs=current.outputs,
-                    error=str(exc),
-                )
+            await runner.could_not_run(run_id, str(exc))
             raise
 
     spawn(_drive(), name=f"flow_run:{run_id}")
@@ -947,7 +939,7 @@ async def discard_flow_run(run_id: str) -> dict[str, Any]:
     """End a paused run without finishing it; the steps it finished stay on record, and its stop card closes."""
     runner = current_services().require("flow_runner")
     try:
-        run = runner.discard(run_id)
+        run = await runner.discard(run_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="No flow run with that id") from None
     except ValueError as exc:
@@ -1097,7 +1089,7 @@ async def delete_flow(name: str) -> None:
         runner = services.require("flow_runner")
         for run in runs:
             if run.status in STOPPED:
-                runner.discard(run.run_id)  # closes the card its stop left
+                await runner.discard(run.run_id)  # closes the card its stop left
         services.flow_store.remove_flow(name)
     if services.approval_memory is not None:
         services.approval_memory.forget_cards_titled(step_approval_title(name))

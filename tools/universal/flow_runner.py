@@ -1,4 +1,17 @@
-"""Safe sequential execution of skill-based declarative flows."""
+"""Safe sequential execution of skill-based declarative flows.
+
+`FlowRunner` holds what is a flow's own: the order of the steps, their inputs,
+each step's skill contract, the checks and the judge, test mode, and the
+fingerprint a run was started under. It runs the steps and says how they
+stopped (`ledger.RunOutcome`).
+
+It owns no lifecycle. A run that is a task of its own is run by the one
+lifecycle every run has (`Orchestrator.run_work`): the record's status, the
+ledger rows, the wait for a model, pause, cancel, retries, the watchdog, the
+restart rule, the cleanup and the learning are there, and exist once. A run
+that is a step of another task (a test run an agent starts) only keeps its own
+record; its task's lifecycle covers it.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +21,9 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from contextlib import nullcontext
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,26 +34,24 @@ from approval.continuation import CardOutcome
 from approval.interaction import UserInteraction
 from flows.models import flow_fingerprint
 from flows.registry import FlowRegistry
-from flows.store import FlowRun, FlowRunStore, task_of
+from flows.store import STOPPED, WORKING, FlowRun, FlowRunStore, owns_its_task, task_of
 from flows.validation import (
     schema_errors,
     step_tools,
     validate_flow_capabilities,
 )
 from inference.exceptions import missing_resource
+from ledger import LedgerEntry, LedgerSource, LedgerStatus, RunOutcome
 from skills.checks import run_checks
 from tools.universal.flow_judge import judge_step
 from utils.handoff import ensure_handoff_dir, missing_artifact_paths
-from utils.tasks import spawn
 from utils.time import format_local, localnow
 
 logger = logging.getLogger(__name__)
 
-# A run stopped at a step: ``paused`` needs you (an error to look at), ``waiting``
-# needs a resource and resumes by itself.
-STOPPED = frozenset({"paused", "queued"})
-# How long a waiting run waits before it is tried again. Cooldowns usually end within a minute.
-WAITING_RETRY_SECONDS = 60.0
+# A run stopped at a step is ``paused`` (it needs you: an error to look at) or ``queued``
+# (it needs a model or the network, and the one queue starts it again): `flows.store.STOPPED`.
+__all__ = ["STOPPED", "FlowRunner"]
 # A scheduled run that stops on an error leaves a card with these options. It
 # waits, and the 09:00 reminder repeats it, until you choose one or handle the run
 # on the Flows page. A one-off message saying "no rush" was all four failed
@@ -50,8 +63,35 @@ DISCARD_OPTION = "Discard"
 REPLACED_REASON = "Replaced by a newer run while it waited"
 DISCARDED_REASON = "Discarded while paused"
 
-# A step's result failed its checks and it runs once more: the run, the step, what failed, the failed agent run.
-StepRerun = Callable[[FlowRun, str, list[str], str], Awaitable[None]]
+# Not a lifecycle row: the task goes on, with the step's second run.
+STEP_RERUN = "step_checks_failed"
+_TRIGGER_WORDS = {"schedule": "scheduled flow run", "test": "test of a flow", "manual": "flow run"}
+# What a run cut off by the caller's own stop is told; the lifecycle says the rest.
+_CANCELLED_WHILE_RUNNING = "Cancelled while it ran."
+
+
+def task_name(run: FlowRun) -> str:
+    """How the Tasks page names a run: its flow, and what started it."""
+    return f"{run.flow_name}: {_TRIGGER_WORDS.get(run.trigger, 'flow run')}"
+
+
+def rerun_row(task: str, step: str, problems: list[str], agent_run_id: str) -> LedgerEntry:
+    """The row that says *step*'s result failed its checks and the step runs once more.
+
+    It carries the failed agent run's id, so the task page shows it at the end of that run.
+    Without it the second run looked like the same work done twice.
+    """
+    checks = "check" if len(problems) == 1 else "checks"
+    return LedgerEntry.new(
+        source=LedgerSource.FLOW,
+        task_id=task,
+        run_id=agent_run_id or None,
+        agent="flow",
+        action=STEP_RERUN,
+        status=LedgerStatus.FAILED,
+        input=step,
+        output="\n".join([f"{step} failed {len(problems)} {checks}, so it runs again:"] + [f"- {p}" for p in problems]),
+    )
 
 
 def step_approval_title(flow_name: str) -> str:
@@ -61,10 +101,6 @@ def step_approval_title(flow_name: str) -> str:
     can find and forget them; the cards themselves are trimmed from history.
     """
     return f"Flow approval: {flow_name}"
-
-
-def _status_for(exc: BaseException) -> str:
-    return "queued" if missing_resource(exc) else "paused"
 
 
 def _waiting_note(exc: BaseException) -> str:
@@ -87,8 +123,12 @@ class FlowRunner:
     this run. Only a decision of yours ends a run early (``rejected``).
 
     A step stopped by a missing resource - no model, no network - is not an
-    error to look at: the run ``waiting`` resumes by itself once the resource
-    is back (`resume_waiting`, #34).
+    error to look at: the run is ``queued``, and the queue every run waits in
+    starts it again once the resource is back (#34).
+
+    *lifecycle* is the one lifecycle (`Orchestrator`). Without it the runner
+    only runs steps and records how they stopped, as it does for a run that is
+    a step of another task.
     """
 
     def __init__(
@@ -104,11 +144,12 @@ class FlowRunner:
         stop_job: Callable[[str], Awaitable[None]] | None = None,
         judge_router=None,
         agent_runs=None,
-        on_rerun: StepRerun | None = None,
+        lifecycle=None,
     ) -> None:
         self._actions: dict[str, Callable[[dict[str, Any]], Awaitable[str]]] = {}
-        # Told when a step's result fails its checks and the step runs once more (`FlowTaskRecord.step_rerun`).
-        self._on_rerun = on_rerun
+        # The one lifecycle every run has (`Orchestrator`): `run_work`, `cancel_task`, `pause_for_you`,
+        # `run_agent_step`, `note`, `waiting_on_you`. Given after both exist (`use_lifecycle`).
+        self._lifecycle = lifecycle
         # The record of each agent run and its events (`AgentRunStore`): it tells whether the
         # stopped attempts at a step made any tool call. None: north cannot tell, so it assumes they did.
         self._agent_runs = agent_runs
@@ -125,14 +166,47 @@ class FlowRunner:
         self._workspace = workspace
         self._resuming: set[str] = set()
 
+    def use_lifecycle(self, lifecycle) -> None:
+        """Run every run that is a task of its own under *lifecycle*, and tell it how such a run starts again."""
+        self._lifecycle = lifecycle
+        lifecycle.register_kind("flow", self.start_again)
+
+    async def start_again(self, run_id: str) -> None:
+        """Run a stopped or cut-off run again where it stopped: after a wait for a model, a pause, or a restart."""
+        run = self._store.get(run_id)
+        if run is None or run.status not in STOPPED | WORKING or run.run_id in self._resuming:
+            return
+        if run.status in WORKING and not self._is_a_task(run):
+            # Something runs it now. Only the lifecycle knows of a run that reads "running" and is
+            # not: one a restart cut off, which it starts again after checking that nothing runs it.
+            return
+        self._resuming.add(run.run_id)
+        await self._resume(run)
+
     async def _rerun(self, run: FlowRun, step_name: str, problems: list[str], result) -> None:
         """Say that *step_name* runs once more because of *problems*. A failed record does not stop the run."""
-        if self._on_rerun is None:
+        if self._lifecycle is None:
             return
         try:
-            await self._on_rerun(run, step_name, list(problems), str(getattr(result, "run_id", "") or ""))
+            row = rerun_row(task_of(run), step_name, list(problems), str(getattr(result, "run_id", "") or ""))
+            await self._lifecycle.note(row)
         except Exception:
             logger.warning("Could not record that step %r of %s runs again", step_name, run.flow_name, exc_info=True)
+
+    async def _run_step(self, agent, payload: AgentPayload):
+        """Run one step's agent: with the one retry rule when the lifecycle is here, else once."""
+        if self._lifecycle is not None:
+            return await self._lifecycle.run_agent_step(agent, payload)
+        return await agent.run(payload)
+
+    async def _continues(self, task_id: str, agent: str, prompt: str) -> bool:
+        """Whether the agent run of a stopped step can go on from its checkpoint, given the same *prompt*."""
+        if self._agent_runs is None or not hasattr(self._agent_runs, "continuable_run"):
+            return False
+        try:
+            return await self._agent_runs.continuable_run(task_id, agent, prompt) is not None
+        except (sqlite3.Error, ValueError):
+            return False
 
     async def _earlier_tool_calls(self, run: FlowRun, step_name: str) -> int | None:
         """How many tool calls this run's earlier attempts at one step made; None if north cannot tell.
@@ -158,34 +232,15 @@ class FlowRunner:
             return None
         return calls
 
-    def resume_waiting(self, min_wait_seconds: float = WAITING_RETRY_SECONDS) -> list[str]:
-        """Start again every run waiting on a resource that has waited long enough; return their ids.
-
-        A cooldown usually ends within a minute, so a waiting run is tried again
-        once it has waited ``min_wait_seconds``. Trying costs nothing while the
-        resource is still missing: the model call fails before any tokens are
-        spent, and the run goes back to waiting. One run per flow at a time, in
-        the background, and never one that is already being resumed.
-        """
-        now = datetime.now(UTC)
-        started: list[str] = []
-        seen_flows: set[str] = set()
-        for run in self._store.list_runs(limit=200):
-            if run.status != "queued" or run.run_id in self._resuming or run.flow_name in seen_flows:
-                continue
-            seen_flows.add(run.flow_name)
-            if (now - datetime.fromisoformat(run.updated_at)).total_seconds() < min_wait_seconds:
-                continue
-            self._resuming.add(run.run_id)
-            spawn(self._resume(run), name=f"flow_resume:{run.run_id}")
-            started.append(run.run_id)
-        return started
+    def restart_decides(self, run: FlowRun) -> bool:
+        """Whether the one lifecycle, not a job that came back, says if *run* goes on after a restart."""
+        return self._is_a_task(run) and run.status in STOPPED | WORKING
 
     def run_of_firing(self, job_id: str) -> FlowRun | None:
         """The run a scheduled firing already began, if it began one."""
         return self._store.latest_for_task(job_id)
 
-    def replace_waiting(self, flow_name: str, *, keeping: str = "") -> list[FlowRun]:
+    async def replace_waiting(self, flow_name: str, *, keeping: str = "") -> list[FlowRun]:
         """End the runs of *flow_name* a newer scheduled run makes pointless; return them.
 
         A waiting run would do the newer run's work for a time that has passed:
@@ -198,7 +253,7 @@ class FlowRunner:
         being tried again right now, which is running, and the firing's own run (*keeping*).
         """
         return [
-            self.discard(run.run_id, reason=REPLACED_REASON)
+            await self.discard(run.run_id, reason=REPLACED_REASON)
             for run in self._store.list_runs(flow_name, limit=None)
             if run.run_id != keeping
             and not run.test_mode
@@ -225,7 +280,7 @@ class FlowRunner:
         replaced: list[FlowRun] = []
         for run in self._store.list_runs(flow_name, limit=None):
             if (
-                run.status != "running"
+                run.status not in WORKING
                 or run.trigger != "schedule"
                 or run.test_mode
                 or run.run_id == keeping
@@ -240,13 +295,7 @@ class FlowRunner:
                 waited_for = "the approval model"
             else:
                 continue
-            ended = self._store.update(
-                run.run_id,
-                status="cancelled",
-                current_step=run.current_step,
-                outputs=run.outputs,
-                error=f"{REPLACED_REASON} for {waited_for}.",
-            )
+            ended = await self._end(run, f"{REPLACED_REASON} for {waited_for}.")
             await self._stop_job(run.task_id)
             self._interaction.release(run.task_id)
             replaced.append(ended)
@@ -281,7 +330,7 @@ class FlowRunner:
         """
         old = self._store.stopped_before(before)
         for run in old:
-            self.discard(run.run_id)
+            await self.discard(run.run_id)
         if old and self._interaction is not None:
             names = ", ".join(sorted({run.flow_name for run in old}))
             await self._interaction.deliver(
@@ -304,14 +353,8 @@ class FlowRunner:
             # The flow changed or was retired while the run waited: say so, and
             # leave it for you rather than retrying something that cannot run.
             current = self._store.get(run.run_id)
-            if current is not None and current.status in STOPPED | {"running"}:
-                self._store.update(
-                    run.run_id,
-                    status="paused",
-                    current_step=current.current_step,
-                    outputs=current.outputs,
-                    error=f"Could not resume: {exc}",
-                )
+            if current is not None and current.status in STOPPED | WORKING:
+                await self._pause(current, f"Could not resume: {exc}")
         finally:
             self._resuming.discard(run.run_id)
 
@@ -373,34 +416,59 @@ class FlowRunner:
             self._resuming.add(run.run_id)
             await self._resume(run)
         elif outcome.chosen_option == DISCARD_OPTION:
-            self.discard(run.run_id)
+            await self.discard(run.run_id)
 
-    def discard(self, run_id: str, *, reason: str = DISCARDED_REASON) -> FlowRun:
+    def _is_a_task(self, run: FlowRun) -> bool:
+        """Whether the one lifecycle runs *run*: it is here, and the run is a task of its own."""
+        return self._lifecycle is not None and owns_its_task(run)
+
+    async def _end(self, run: FlowRun, reason: str) -> FlowRun:
+        """End *run* as cancelled, saying why. A task of its own ends through the lifecycle, with its cleanup."""
+        if self._is_a_task(run) and await self._lifecycle.cancel_task(task_of(run), reason):
+            return self._store.get(run.run_id) or run
+        return self._store.update(
+            run.run_id, status="cancelled", current_step=run.current_step, outputs=run.outputs, error=reason
+        )
+
+    async def _pause(self, run: FlowRun, reason: str) -> FlowRun:
+        """Pause *run* for you, saying why."""
+        if self._is_a_task(run) and await self._lifecycle.pause_for_you(task_of(run), reason):
+            return self._store.get(run.run_id) or run
+        return self._store.update(
+            run.run_id, status="paused", current_step=run.current_step, outputs=run.outputs, error=reason
+        )
+
+    async def could_not_run(self, run_id: str, reason: str) -> None:
+        """A run that was started hit an error outside its steps: it pauses where it is, saying why."""
+        run = self._store.get(run_id)
+        if run is not None and run.status in WORKING:
+            await self._pause(run, reason)
+
+    async def discard(self, run_id: str, *, reason: str = DISCARDED_REASON) -> FlowRun:
         """End a stopped run without finishing it, and close the card its stop left."""
-        run = self._store.discard(run_id, reason=reason)
+        run = self._store.get(run_id)
+        if run is None:
+            raise KeyError(f"Unknown flow run: {run_id}")
+        if run.status not in STOPPED:
+            raise ValueError(f"Only a paused or waiting run can be discarded; this one is {run.status}.")
+        run = await self._end(run, f"{reason}: {run.error}" if run.error else f"{reason}.")
         self._withdraw_stop_card(run.task_id)
         return run
 
-    def cancel_running(self, task_id: str) -> FlowRun | None:
+    async def cancel_running(self, task_id: str) -> FlowRun | None:
         """Record the run started for *task_id* as cancelled, once it was stopped while it ran.
 
         Stopping a run's coroutine ends its step but writes nothing, so the run read
-        "running" until the next start paused it as cut off, ready to resume work
+        "running" until the next start took it as cut off, ready to go on with work
         you had cancelled. A card the step waited on goes with the run: it stayed, and
         an answer to it did nothing.
         """
         run = self._store.latest_for_task(task_id)
-        if run is None or run.status != "running":
+        if run is None or run.status not in WORKING:
             return None
         if self._interaction is not None:
             self._interaction.release(task_id)
-        return self._store.update(
-            run.run_id,
-            status="cancelled",
-            current_step=run.current_step,
-            outputs=run.outputs,
-            error="Cancelled while it ran.",
-        )
+        return await self._end(run, _CANCELLED_WHILE_RUNNING)
 
     def _withdraw_stop_card(self, task_id: str) -> None:
         if task_id and self._interaction is not None:
@@ -430,7 +498,7 @@ class FlowRunner:
     ) -> FlowRun:
         # Running a stopped run again, by whatever path, answers the card its stop left.
         self._withdraw_stop_card(task_id)
-        run = await self._execute(
+        flow, run = self._open(
             flow_name,
             run_id=run_id,
             task_id=task_id,
@@ -439,6 +507,32 @@ class FlowRunner:
             test_mode=test_mode,
             trigger=trigger,
         )
+        if run.status in {"completed", "cancelled", "rejected"}:
+            return run
+        if self._is_a_task(run):
+            # The one lifecycle runs it, and writes how it stopped. The steps only say how.
+            await self._lifecycle.run_work(
+                task_of(run),
+                lambda: self._steps(flow, run, test_mode),
+                name=task_name(run),
+                details={"flow": run.flow_name, "run_id": run.run_id, "trigger": run.trigger},
+                # North's own scheduled upkeep leaves no task rows unless it stops.
+                quiet=run.trigger == "schedule" and self._is_norths_own(run.flow_name),
+            )
+        else:
+            # A step of another task, whose lifecycle covers it: only this run's record is written.
+            if run.status in STOPPED:
+                self._store.update(run.run_id, status="running", current_step=run.current_step, outputs=run.outputs)
+            outcome = await self._steps(flow, run, test_mode)
+            position = self._store.get(run.run_id) or run
+            self._store.update(
+                run.run_id,
+                status=outcome.status,
+                current_step=position.current_step,
+                outputs=position.outputs,
+                error=outcome.reason,
+            )
+        run = self._store.get(run.run_id) or run
         if run.trigger == "schedule" and not run.test_mode:
             await self._deliver(run)
         return run
@@ -503,7 +597,7 @@ class FlowRunner:
     def _is_norths_own(self, flow_name: str) -> bool:
         return self._flows.is_builtin(flow_name)
 
-    async def _execute(
+    def _open(
         self,
         flow_name: str,
         *,
@@ -513,7 +607,8 @@ class FlowRunner:
         inputs: dict[str, Any] | None = None,
         test_mode: bool = False,
         trigger: str = "",
-    ) -> FlowRun:
+    ) -> tuple[Any, FlowRun]:
+        """Check that the flow can run, and write the run's record before any step starts, or find it."""
         flow = self._flows.get(flow_name)
         if flow.status != "active" and not (test_mode and flow.status == "candidate"):
             raise ValueError(f"Flow '{flow_name}' is {flow.status}, not active")
@@ -559,9 +654,23 @@ class FlowRunner:
             raise ValueError(f"Flow '{flow_name}' or one of its skills changed after run '{run_id}' started")
         elif run.test_mode != test_mode:
             raise ValueError(f"Run '{run_id}' cannot switch between test and execute mode")
-        elif run.status in {"completed", "cancelled", "rejected"}:
-            return run
+        return flow, run
 
+    def _stopped(self, run: FlowRun, index: int, outputs: list[dict[str, Any]], status: str, reason: str):
+        """Record where the run stopped, and say how: the lifecycle writes the status."""
+        self._store.checkpoint(run.run_id, current_step=index, outputs=outputs)
+        return RunOutcome(status=status, reason=reason)
+
+    def _stopped_by(self, run: FlowRun, index: int, outputs: list[dict[str, Any]], exc: Exception, said: str):
+        """A step raised: a missing resource queues the run, anything else pauses it at the step."""
+        self._store.checkpoint(run.run_id, current_step=index, outputs=outputs)
+        resource = missing_resource(exc)
+        if resource:
+            return RunOutcome(status="queued", reason=_waiting_note(exc), waits_for=resource)
+        return RunOutcome(status="paused", reason=said)
+
+    async def _steps(self, flow, run: FlowRun, test_mode: bool) -> RunOutcome:
+        """Run the flow's steps from where the run is, and say how they stopped. Writes position, never status."""
         outputs = list(run.outputs)
         # Only the step a paused or waiting run stopped on is told why it runs again, and only if its
         # earlier attempts made a tool call. Told "running again" after attempts that got no model and
@@ -573,33 +682,22 @@ class FlowRunner:
             earlier_calls = await self._earlier_tool_calls(run, flow.steps[resume_at].name)
             if earlier_calls == 0:
                 resumed_error = ""
-        if run.status in STOPPED:
-            # Running again, by whichever path: Resume on the page, the card or the
-            # retry loop. Left reading "waiting", a schedule's firing replaced it, or
-            # the retry loop started its step a second time, while it ran.
-            self._store.update(run.run_id, status="running", current_step=resume_at, outputs=outputs)
         for index in range(run.current_step, len(flow.steps)):
             step = flow.steps[index]
             if step.action:
                 handler = self._actions.get(step.action)
                 if handler is None:
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=f"Step '{step.name}': system action '{step.action}' is not available.",
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        f"Step '{step.name}': system action '{step.action}' is not available.",
                     )
                 try:
                     summary = await handler(_resolve_inputs(step.inputs, run.inputs, outputs))
                 except Exception as exc:
-                    return self._store.update(
-                        run.run_id,
-                        status=_status_for(exc),
-                        current_step=index,
-                        outputs=outputs,
-                        error=_waiting_note(exc) or f"Step '{step.name}' failed: {exc}",
-                    )
+                    return self._stopped_by(run, index, outputs, exc, f"Step '{step.name}' failed: {exc}")
                 outputs.append(
                     {
                         "step": step.name,
@@ -615,7 +713,7 @@ class FlowRunner:
                         },
                     }
                 )
-                run = self._store.update(run.run_id, status="running", current_step=index + 1, outputs=outputs)
+                self._store.checkpoint(run.run_id, current_step=index + 1, outputs=outputs)
                 continue
             skill = self._skills.get(step.skill) if step.skill else None
             execution = skill.execution if skill else None
@@ -632,12 +730,12 @@ class FlowRunner:
                 no_value = list(dict.fromkeys(left_out.values()))
                 instructions = _fill_placeholders(step.instructions, run.inputs, outputs, no_value)
             except ValueError as exc:
-                return self._store.update(
-                    run.run_id,
-                    status="paused",
-                    current_step=index,
-                    outputs=outputs,
-                    error=f"Step '{step.name}' needs valid inputs: {exc}",
+                return self._stopped(
+                    run,
+                    index,
+                    outputs,
+                    "paused",
+                    f"Step '{step.name}' needs valid inputs: {exc}",
                 )
             # North runs every step. A skill's `execution.agent` is kept as written (it is part of
             # the fingerprint an active flow was tested under) but no longer chooses anything.
@@ -658,29 +756,32 @@ class FlowRunner:
 
             if approval == "before_step":
                 if self._interaction is None:
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=f"Approval required before step '{step.name}'.",
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        f"Approval required before step '{step.name}'.",
                     )
-                decision = await self._interaction.request_approval_status(
-                    task_id=run.task_id or None,
-                    agent=selected_agent_name,
-                    title=step_approval_title(flow.name),
-                    message=(
-                        f"Step '{step.name}' is ready to run using {step.skill or 'inline instructions'} "
-                        f"with executor '{selected_agent_name}'.\n\n{step.instructions}"
-                    ),
-                )
+                # The run waits for you, and its card may not carry its task id: it is not stuck.
+                waits = self._lifecycle.waiting_on_you(task_of(run)) if self._is_a_task(run) else nullcontext()
+                with waits:
+                    decision = await self._interaction.request_approval_status(
+                        task_id=run.task_id or None,
+                        agent=selected_agent_name,
+                        title=step_approval_title(flow.name),
+                        message=(
+                            f"Step '{step.name}' is ready to run using {step.skill or 'inline instructions'} "
+                            f"with executor '{selected_agent_name}'.\n\n{step.instructions}"
+                        ),
+                    )
                 if decision is not ApprovalDecision.APPROVED:
-                    return self._store.update(
-                        run.run_id,
-                        status="rejected",
-                        current_step=index,
-                        outputs=outputs,
-                        error=f"Approval was not granted for step '{step.name}'.",
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "rejected",
+                        f"Approval was not granted for step '{step.name}'.",
                     )
 
             step_task_id = task_of(run)
@@ -690,25 +791,38 @@ class FlowRunner:
             # The step, then once more if its result fails the skill's checks: told
             # exactly what failed, an agent fixes it; a second failure stops the run.
             failed_checks = ""
+
+            prompt = partial(
+                _step_prompt,
+                flow.name,
+                step,
+                instructions,
+                step_inputs,
+                outputs,
+                success_criteria,
+                output_schema,
+                earlier_calls=earlier_calls,
+                no_value=no_value,
+            )
+
+            # The one resume rule (CODING_STYLE §15.5): a stopped step whose agent run kept a checkpoint
+            # goes on from it. The agent matches a run to continue by its prompt, so the step gets the
+            # prompt it had. With no checkpoint the step runs again, and is told why and what it did.
+            step_note = resumed_error if index == resume_at else ""
+            if step_note and await self._continues(
+                step_task_id, selected_agent_name, prompt(resumed_error="", failed_checks="")
+            ):
+                step_note = ""
             for check_round in range(2):
                 try:
                     selected_agent = self._agents.get(selected_agent_name)
-                    result = await selected_agent.run(
+                    result = await self._run_step(
+                        selected_agent,
                         AgentPayload(
                             allow_candidate_skills=test_mode,
                             task_id=step_task_id,
-                            prompt=_step_prompt(
-                                flow.name,
-                                step,
-                                instructions,
-                                step_inputs,
-                                outputs,
-                                success_criteria,
-                                output_schema,
-                                resumed_error=resumed_error if index == resume_at and not failed_checks else "",
-                                earlier_calls=earlier_calls,
-                                failed_checks=failed_checks,
-                                no_value=no_value,
+                            prompt=prompt(
+                                resumed_error="" if failed_checks else step_note, failed_checks=failed_checks
                             ),
                             workspace=folder,
                             # Chosen for the flow, or the run's own folder: the server grants it.
@@ -718,24 +832,18 @@ class FlowRunner:
                             # "on_mutation" needs nothing here: every change a step
                             # makes already goes to the approval layer.
                             mutation_policy="deny" if approval == "never" else "allow",
-                        )
+                        ),
                     )
                 except Exception as exc:
-                    return self._store.update(
-                        run.run_id,
-                        status=_status_for(exc),
-                        current_step=index,
-                        outputs=outputs,
-                        error=_waiting_note(exc) or f"Skill step '{step.name}' failed: {exc}",
-                    )
+                    return self._stopped_by(run, index, outputs, exc, f"Skill step '{step.name}' failed: {exc}")
 
                 if result.requires_approval or result.has_question:
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=result.question or f"Skill step '{step.name}' needs user attention.",
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        result.question or f"Skill step '{step.name}' needs user attention.",
                     )
                 # The agent's record says what was asked of it did not happen: a change was
                 # refused or failed, or it hit a limit. Not a completed step, whatever it wrote.
@@ -743,12 +851,12 @@ class FlowRunner:
                     # Cut off at the step limit, its answer says what it finished and what is left.
                     cut_off = (result.data or {}).get("at_step_limit")
                     said = result.output if cut_off else result.summary or result.output
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=f"Step '{step.name}' could not finish: {said}"[:2_000],
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        f"Step '{step.name}' could not finish: {said}"[:2_000],
                     )
                 written: list[str] = []
 
@@ -769,12 +877,12 @@ class FlowRunner:
                     )
                     continue
                 if output_errors:
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=_unreported(step.name, output_errors, folder),
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        _unreported(step.name, output_errors, folder),
                     )
 
                 # A skill can promise files in its structured output. Verify that
@@ -782,26 +890,24 @@ class FlowRunner:
                 artifact_schema = output_schema.get("properties", {}).get("artifacts", {})
                 if artifact_schema.get("type") == "array" and artifact_schema.get("items", {}).get("type") == "string":
                     if "artifacts" not in contract_output and _final_json(result) is None:
-                        return self._store.update(
-                            run.run_id,
-                            status="paused",
-                            current_step=index,
-                            outputs=outputs,
-                            error=f"Skill step '{step.name}' promises files, and its answer could not be read "
-                            "to see which.",
+                        return self._stopped(
+                            run,
+                            index,
+                            outputs,
+                            "paused",
+                            f"Skill step '{step.name}' promises files, and its answer could not be read to see which.",
                         )
                     reported = contract_output.get("artifacts", [])
                     # A relative path is the step's folder's; the daemon's working directory never counts.
                     paths = [str(Path(folder) / path) for path in reported]
                     missing = missing_artifact_paths(paths)
                     if missing:
-                        return self._store.update(
-                            run.run_id,
-                            status="paused",
-                            current_step=index,
-                            outputs=outputs,
-                            error=f"Skill step '{step.name}' reported missing or empty artifacts: "
-                            + ", ".join(missing),
+                        return self._stopped(
+                            run,
+                            index,
+                            outputs,
+                            "paused",
+                            f"Skill step '{step.name}' reported missing or empty artifacts: " + ", ".join(missing),
                         )
                     written = list(dict.fromkeys([*written, *paths]))
 
@@ -811,12 +917,12 @@ class FlowRunner:
                 if not problems:
                     break
                 if check_round == 1:
-                    return self._store.update(
-                        run.run_id,
-                        status="paused",
-                        current_step=index,
-                        outputs=outputs,
-                        error=f"Skill step '{step.name}' failed its checks: " + "; ".join(problems),
+                    return self._stopped(
+                        run,
+                        index,
+                        outputs,
+                        "paused",
+                        f"Skill step '{step.name}' failed its checks: " + "; ".join(problems),
                     )
                 failed_checks = "\n".join(f"- {problem}" for problem in problems)
                 await self._rerun(run, step.name, problems, result)
@@ -842,20 +948,10 @@ class FlowRunner:
                     "data": data,
                 }
             )
-            run = self._store.update(
-                run.run_id,
-                status="running",
-                current_step=index + 1,
-                outputs=outputs,
-            )
+            self._store.checkpoint(run.run_id, current_step=index + 1, outputs=outputs)
 
-        return self._store.update(
-            run.run_id,
-            status="completed",
-            current_step=len(flow.steps),
-            outputs=outputs,
-            error=_unmet(outputs),
-        )
+        self._store.checkpoint(run.run_id, current_step=len(flow.steps), outputs=outputs)
+        return RunOutcome(status="completed", reason=_unmet(outputs))
 
 
 def _unmet(outputs: list[dict[str, Any]]) -> str:
