@@ -32,7 +32,7 @@ Architecture, safety-policy, approval, tool-mutation, and composition-root chang
 | `application.approval` | `approval/` | Application | consent and safe actions | Protected |
 | `application.jobs` | `jobs/`, `bootstrap/` | Application | schedules and onboarding | Standard |
 | `integrations.tools` | `tools/` | Integration | tool/mutation enforcement | Protected |
-| `integrations.gateways` | `gateways/`, `mcp_client/` | Integration | Telegram and MCP | Standard |
+| `integrations.gateways` | `mcp_client/` | Integration | MCP | Standard |
 | `interfaces.cli` | `cli/` | Interface | `north` CLI | Standard |
 | `interfaces.web` | `web/` | Interface | dashboard API and browser UI | Standard |
 | `composition.app` | `orchestrator/app.py`, `config/dependencies.py` | Composition | lifecycle and concrete wiring | Protected |
@@ -55,7 +55,6 @@ Each top-level package has a README. It tells what the package is for, its main 
 | [`context/`](../context/README.md) | Workspace context, such as repository instructions |
 | [`evals/`](../evals/README.md) | The coding scoreboard |
 | [`flows/`](../flows/README.md) | Flows: multi-step work that can run on a schedule |
-| [`gateways/`](../gateways/README.md) | Telegram and other channels |
 | [`inference/`](../inference/README.md) | Model providers, routing and cost tracking |
 | [`jobs/`](../jobs/README.md) | The job queue and schedules |
 | [`ledger/`](../ledger/README.md) | The append-only record of what happened |

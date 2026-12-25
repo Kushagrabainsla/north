@@ -114,7 +114,7 @@ async def _noop(outcome) -> None:
 
 
 async def test_every_card_says_who_decided_it_in_words(wiring) -> None:
-    """#30: the page, TUI and Telegram all show the same label from here."""
+    """#30: the page and the TUI show the same label from here."""
     _, store = wiring
     decided = _guard_rail()
     store.add(decided)

@@ -3,7 +3,6 @@
 # dependency has been replaced and regression-tested.
 application.agents -> application.approval
 application.agents -> integrations.tools
-application.approval -> integrations.gateways
 application.approval -> integrations.tools
 application.orchestration -> application.agents
 application.orchestration -> application.approval

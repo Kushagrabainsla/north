@@ -13,7 +13,7 @@ Four modes, from most to least supervised (CODING_STYLE §7.3):
 
 Whether an action may run without asking is decided in exactly one place -
 ``approval/policy.py``. This module only names the modes, so every surface (the
-settings API, dashboard, TUI, CLI, Telegram, ``north_config``) shows and accepts
+settings API, dashboard, TUI, CLI, ``north_config``) shows and accepts
 the same list from one definition instead of keeping its own copy.
 
 It lives with configuration rather than with approval because the mode is a

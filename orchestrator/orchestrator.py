@@ -1502,8 +1502,8 @@ _PLAIN_YES_NO = frozenset(APPROVAL_DEFAULT_OPTIONS)
 def _decision_from_reply(card: Card, decision: str, chosen_option: str) -> tuple[str, str]:
     """The decision a reply means, as one of `ApprovalDecision`, and the option it chose.
 
-    The web UI sends a decision ("approved") and the option. A Telegram button sends only the option it
-    shows ("Approve"), and stored as the decision that read as "not approved": a tap on Approve was a no.
+    The web UI sends a decision ("approved") and the option. A surface that sends only the option it
+    shows ("Approve") had it stored as the decision, which read as "not approved": a tap on Approve was a no.
     An option of the card is read here; anything else is refused rather than stored. What an option
     means is what the card declared when it was made, never what its words sound like.
     """

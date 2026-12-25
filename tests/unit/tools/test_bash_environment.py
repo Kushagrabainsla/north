@@ -13,7 +13,6 @@ from tools.specialized.bash import BashTool, _environment, credential_names
 
 SAVED = {
     "NORTH_ANTHROPIC_API_KEY": "sk-saved-from-the-dashboard",
-    "NORTH_TELEGRAM_BOT_TOKEN": "123:telegram",
     "NORTH_SECRET": "the-shared-secret",
 }
 

@@ -71,13 +71,13 @@ def queue() -> _Queue:
     return _Queue()
 
 
-def _tool(tmp_path, queue, store, flows: dict[str, str] | None = None, **schedules) -> CreateFlowTool:
+def _tool(tmp_path, queue, store, flows: dict[str, str] | None = None) -> CreateFlowTool:
     registry = _flows(tmp_path, flows or {})
     checked = {"flow_registry": registry} if flows is not None else {}
     return CreateFlowTool(
         registry,
         learned_dir=tmp_path / "learned",
-        schedules=FlowSchedules(queue, store, **checked, **schedules),
+        schedules=FlowSchedules(queue, store, **checked),
     )
 
 
@@ -170,14 +170,10 @@ async def test_a_reminder_is_a_schedule_of_the_reminder_flow(tool, store, queue)
 
 
 async def test_a_reminder_says_only_where_it_will_appear(tmp_path, queue, store) -> None:
-    dashboard_only = _tool(tmp_path / "a", queue, store)
-    out = await call(dashboard_only, action="schedule", message="Call mom.", run_at="2030-01-01T09:00")
+    tool = _tool(tmp_path, queue, store)
+    out = await call(tool, action="schedule", message="Call mom.", run_at="2030-01-01T09:00")
     assert out.data["delivered_to"] == ["the dashboard"]
-    assert dashboard_only.format_output(out.data).endswith("It will appear on the dashboard.")
-
-    telegram = _tool(tmp_path / "b", queue, store, reaches=lambda: ["the dashboard", "Telegram"])
-    out = await call(telegram, action="schedule", message="Call mom.", run_at="2030-01-01T09:00")
-    assert telegram.format_output(out.data).endswith("It will appear on the dashboard and on Telegram.")
+    assert tool.format_output(out.data).endswith("It will appear on the dashboard.")
 
 
 async def test_the_reminder_flow_with_no_message_is_refused(tool, store) -> None:

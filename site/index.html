@@ -221,7 +221,7 @@
       <div class="wrap">
         <p class="eyebrow">What it does</p>
         <h2>One assistant for your work, on your machine.</h2>
-        <p class="intro">Tell north what you want in plain words, from the dashboard, the terminal or Telegram. It plans the steps, picks the tools, and shows you what it is thinking as it goes, with every step one click away.</p>
+        <p class="intro">Tell north what you want in plain words, from the dashboard or the terminal. It plans the steps, picks the tools, and shows you what it is thinking as it goes, with every step one click away.</p>
         <div class="grid">
           <article class="card"><span class="n">01</span><h3>Works on your tasks</h3><p>Research, writing, files and the web. It picks the browser profile you are signed in with, and reads several pages at once. You see what it is thinking as it works, and each step when you want it.</p></article>
           <article class="card"><span class="n">02</span><h3>Asks before it changes anything</h3><p>By default, every change comes to you as a card that shows exactly what will happen: the command, the diff, the file. Approve it, reject it, or answer its question.</p></article>
@@ -246,7 +246,7 @@
         <h2>Each answer you give is one less question.</h2>
         <p class="intro">This is how north earns autonomy: it asks first, and it learns from your answer.</p>
         <ol class="flow">
-          <li><span class="dot">01</span><h3>You ask</h3><p>In plain words, from the dashboard, the terminal or Telegram.</p></li>
+          <li><span class="dot">01</span><h3>You ask</h3><p>In plain words, from the dashboard or the terminal.</p></li>
           <li><span class="dot">02</span><h3>north plans</h3><p>It picks the tools, a skill or a flow, and the model.</p></li>
           <li><span class="dot">03</span><h3>It asks first</h3><p>A card shows exactly what will change: the command, the file, the message.</p></li>
           <li><span class="dot">04</span><h3>It acts</h3><p>In a closed box, with every step written to a log you can search.</p></li>
@@ -299,7 +299,7 @@
         <p class="intro">north is built for macOS, and most of it runs on Linux too. The installer brings everything it needs. The <a href="guides/quickstart/">Quickstart guide</a> shows each step.</p>
         <ol class="steps">
           <li><h3>Install</h3><p>The installer sets up <code>uv</code>, installs north from GitHub, and asks for an OpenRouter key, which you can skip.</p><pre>curl -fsSL https://raw.githubusercontent.com/Kushagrabainsla/north/main/scripts/install.sh | bash</pre></li>
-          <li><h3>Open the dashboard</h3><p>Setup walks you through each connection: AI providers, coding agents, browser profiles and Telegram. They all stay in Settings, Connections.</p><pre>north web</pre></li>
+          <li><h3>Open the dashboard</h3><p>Setup walks you through each connection: AI providers, coding agents and browser profiles. They all stay in Settings, Connections.</p><pre>north web</pre></li>
           <li><h3>Or stay in the terminal</h3><p>The same north, in a terminal interface. Type <code>/help</code> for its commands.</p><pre>north</pre></li>
         </ol>
       </div>
@@ -320,7 +320,7 @@
             <dt><code>north web</code></dt><dd>Start the server if needed and open the dashboard (<code>--no-open</code>, <code>-w &lt;dir&gt;</code>)</dd>
             <dt><code>north stop</code></dt><dd>Stop the server (<code>--all</code> stops every north process, <code>--docker</code>)</dd>
             <dt><code>north status</code></dt><dd>Server health, approval mode, models, providers, browser and agents</dd>
-            <dt><code>north setup</code></dt><dd>Enter OpenRouter, Groq and Gemini keys and Telegram in the terminal</dd>
+            <dt><code>north setup</code></dt><dd>Enter OpenRouter, Groq and Gemini keys in the terminal</dd>
             <dt><code>north update</code></dt><dd>Install the latest north from GitHub main and restart it (<code>--source local --path &lt;dir&gt;</code> for a checkout, <code>--no-restart</code>). The dashboard can also wait until north is idle.</dd>
             <dt><code>north reset</code></dt><dd>Wipe north&#x27;s data, keeping keys and logins (<code>--all</code> removes those too)</dd>
             </dl>

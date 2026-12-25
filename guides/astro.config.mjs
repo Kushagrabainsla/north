@@ -29,7 +29,7 @@ export default defineConfig({
 				{ label: 'Start here', items: [{ label: 'All guides', slug: 'guides' }, 'guides/quickstart'] },
 				{
 					label: 'Connect',
-					items: ['guides/connect-your-browser', 'guides/telegram', 'guides/coding-tasks', 'guides/connect-an-mcp-server'],
+					items: ['guides/connect-your-browser', 'guides/coding-tasks', 'guides/connect-an-mcp-server'],
 				},
 				{
 					label: 'Work with north',

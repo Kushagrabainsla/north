@@ -1,7 +1,7 @@
 """Where this north server can be reached, for callers it hands a URL to.
 
-A coding agent's hooks and the Telegram callback server call back into north
-over HTTP. The address came from the ``north_orchestrator_url`` setting, which
+A coding agent's hooks and the callback server call back into north over
+HTTP. The address came from the ``north_orchestrator_url`` setting, which
 defaults to port 8000, so a server started on any other port, as with
 ``uvicorn orchestrator.app:app --port 9000``, sent every hook to whatever
 listened on 8000, and each one failed with a 403. ``north start`` already sets

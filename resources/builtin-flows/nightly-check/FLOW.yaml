@@ -1,6 +1,6 @@
 name: nightly-check
 description: Checks that what you connected to north still works - model providers, coding
-  agents, browser profiles, Telegram and MCP servers - and that your schedules can run.
+  agents, browser profiles and MCP servers - and that your schedules can run.
   Leaves one message for each problem, with what to do.
 domains:
   - general

@@ -4,7 +4,6 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ArtifactLibrary } from "./Artifacts";
 import { Setup, SETUP_STEPS, YourFiles } from "./Setup";
-import { TelegramConnection } from "../connections";
 import { DialogProvider } from "../dialog";
 
 const DATA: Record<string, unknown> = {
@@ -15,7 +14,6 @@ const DATA: Record<string, unknown> = {
       owner: { kind: "session", name: "Trip planning", link: "/sessions/c1" } },
   ],
   "/web/api/bootstrap": { status: "not_started", candidates: ["/Users/me/Documents/resume.pdf"], completed: [], candidate_count: 1 },
-  "/web/api/telegram": { configured: true, token_hint: "1234…wxyz", allowed_chat_ids: "12345", problem: "", bot: "" },
 };
 
 vi.mock("../hooks", async (importOriginal) => ({
@@ -28,19 +26,7 @@ const render = (element: ReturnType<typeof createElement>) =>
 
 describe("onboarding", () => {
   it("walks the connections and your files, with no separate permissions step", () => {
-    expect(SETUP_STEPS).toEqual(["AI connection", "Coding agents", "Browser profiles", "Telegram", "Your files", "Finish"]);
-  });
-
-  it("sets up Telegram in the dashboard, never showing the saved token", () => {
-    const markup = render(createElement(TelegramConnection));
-    expect(markup).toContain("@BotFather");
-    expect(markup).toContain("@userinfobot");
-    expect(markup).toContain("Ready 1234…wxyz");
-    expect(markup).toContain('value="12345"');
-    // Taking the token away says what it does, in red, never a vague "Disconnect".
-    expect(markup).toMatch(/<button[^>]*kit-button-danger[^>]*><span>Remove token<\/span><\/button>/);
-    expect(markup).not.toContain("Disconnect");
-    expect(markup).not.toMatch(/type="password"[^>]*value="[^"]+"/);
+    expect(SETUP_STEPS).toEqual(["AI connection", "Coding agents", "Browser profiles", "Your files", "Finish"]);
   });
 
   it("keeps the page header when setup cannot be read, and says why in an error", () => {

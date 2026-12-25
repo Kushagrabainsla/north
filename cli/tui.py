@@ -1645,7 +1645,7 @@ class NorthApp(App[None]):
     async def _on_approval_responded(self, task_id: str, data: dict) -> None:
         decision = data.get("chosen_option") or data.get("decision", "")
         if self._pending_cards.pop(str(data.get("card_id") or ""), None) is not None:
-            # Answered somewhere else (the dashboard, Telegram): it no longer waits here.
+            # Answered somewhere else (the dashboard): it no longer waits here.
             turn = self._current_turn_activity.get(task_id)
             if turn is not None:
                 turn["interaction"] = None

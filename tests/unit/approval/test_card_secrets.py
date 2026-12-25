@@ -8,7 +8,7 @@ redacts instead.
 
 Scrubbing happens on the way into the queue rather than on the way to disk: the
 queue is read by the web UI and the notifiers too, so redacting only at the
-database would still hand a credential to Telegram.
+database would still hand a credential to a notifier.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def test_the_action_key_on_a_card_cannot_be_read_but_still_matches() -> None:
 
 
 async def test_every_channel_gets_the_scrubbed_card(tmp_path) -> None:
-    """The store scrubbed its own copy, and Telegram and the live stream were handed the original."""
+    """The store scrubbed its own copy, and the notifier and the live stream were handed the original."""
 
     class _Notifier(Notifier):
         def __init__(self) -> None:

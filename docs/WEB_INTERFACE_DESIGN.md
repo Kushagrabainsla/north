@@ -229,8 +229,8 @@ to it, never a copy.
   visit looks back one day). *Is anything broken?* lists problems only: a
   failed health check, a failing or waiting model, a coding agent that cannot
   run, a flow whose newest run did not finish.
-- **Inbox** is where north reaches you. Telegram may copy a message; nothing
-  goes only there. Its count is the sidebar badge, amber after a day.
+- **Inbox** is where north reaches you. Another channel may copy a message;
+  nothing goes only there. Its count is the sidebar badge, amber after a day.
 - **Sidebar** in groups: Home and Inbox; Your work; What north knows and can
   do; North. A red dot on Flows means a flow's newest run did not finish.
 - **⌘K or /** finds any page, session, flow, file, skill or setting by name;

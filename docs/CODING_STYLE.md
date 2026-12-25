@@ -59,7 +59,7 @@ Each module owns one concept. It exposes a clean public interface and hides its 
 Parallel things are built the same way: every mode, request kind and layer follows one shape, and every write has a matching read (set ↔ show, record ↔ list, create ↔ edit ↔ delete). An exception needs a reason in the code.
 
 **Every Surface Shows the Same State**
-The dashboard, TUI, CLI and Telegram read the same state from the same API; none keeps its own copy (such as a hard-coded list of modes). A change is not done until the dashboard shows it.
+The dashboard, TUI and CLI read the same state from the same API; none keeps its own copy (such as a hard-coded list of modes). A change is not done until the dashboard shows it.
 
 **General Solutions, No Edge-Case Branches**
 Make the general solution reliable enough that it has no edge cases. Never add a separate branch for a rare case: one that needs it means the general solution is wrong, so fix that instead, or fix the bad data.
@@ -212,7 +212,7 @@ Every piece of logic exists in exactly one place. SQLite connection setup with W
 
 **One home per concept in the dashboard.** Each thing (a setting, a connection, a kind of record) lives on exactly one page; another page links to it or reuses the same component, never a copy. Onboarding walks through those same components. **Why:** scattered, repeated controls drift apart and confuse. **How to apply:** before adding a panel, find the concept's home; move rather than duplicate.
 
-**The dashboard shows everything; no channel replaces it.** Telegram and other channels may also tell you, but nothing goes only to them. **Why:** the dashboard is the one place you check. **How to apply:** never fix web clutter by sending an item elsewhere; give it one home on the dashboard.
+**The dashboard shows everything; no channel replaces it.** Other channels may also tell you, but nothing goes only to them. **Why:** the dashboard is the one place you check. **How to apply:** never fix web clutter by sending an item elsewhere; give it one home on the dashboard.
 
 **North shows a file; it never opens one.** A file's button reveals it in the file manager (Finder, Explorer, the Linux file manager); north never hands a file to an app. **Why:** a file an agent or the web made can run as a program when opened; you decide what to open. **How to apply:** offer "Show in Finder" (named for the OS), never "Open".
 
@@ -231,7 +231,7 @@ Every piece of logic exists in exactly one place. SQLite connection setup with W
 - A view north makes (A2UI v0.9, `views/`) uses only the parts in `views/catalog.py`, each drawn by its kit part in `web/src/views.tsx`. A kit part a view should use is added to both.
 **Why:** each page built its own: nine kinds of list row, four tab styles, delete buttons that were not red, errors shown in the success colour, and Approve and Reject in a different order on two pages. North's own views are drawn from the same set, so a view can only use what is here. **How to apply:** reach for the kit first; when a page needs something it lacks, add it to the kit for every page, never to the page.
 
-**The README covers north, install and commands only.** Setup steps for a connection (Telegram, browser profiles, providers) live in dashboard onboarding, not the README. Every command row matches the CLI's real behavior and options. **Why:** setup docs in two places drift. **How to apply:** when a command or option changes, check its README row against `--help` and the code.
+**The README covers north, install and commands only.** Setup steps for a connection (browser profiles, providers) live in dashboard onboarding, not the README. Every command row matches the CLI's real behavior and options. **Why:** setup docs in two places drift. **How to apply:** when a command or option changes, check its README row against `--help` and the code.
 
 ### 5.2 Shared Utilities Live in utils/
 
@@ -257,8 +257,8 @@ exceptions: a recurring schedule stores wall-clock hour/minute plus an IANA zone
 it fixed across a DST shift; a fact's "true from/until" is a calendar day, stored as
 `YYYY-MM-DD` text and shown without a zone shift (`formatDay`).
 
-**"Local" means the zone set on the Settings page, never the Mac's own.** Server, CLI,
-dashboard and Telegram all show times in it: `utils/time.py` helpers (`epoch_to_local`,
+**"Local" means the zone set on the Settings page, never the Mac's own.** Server, CLI
+and dashboard all show times in it: `utils/time.py` helpers (`epoch_to_local`,
 `local_timezone`) on the Python side, `formatDateTime`/`timeAgo` in the dashboard. Never a
 bare `.astimezone()` or `toLocaleString()` without the zone.
 
@@ -312,7 +312,7 @@ memory/base.py         ContextStore      <- SQLiteContextStore
 memory/base.py         MemoryGateway     <- LocalMemoryGateway (the one door to memory)
 ledger/base.py         LedgerWriter      <- SQLiteLedgerWriter
 inference/base.py      InferenceRouter   <- ModelDispatcher (multi-provider)
-approval/base.py       Notifier          <- TerminalNotifier (default), TelegramNotifier
+approval/base.py       Notifier          <- TerminalNotifier, wrapped by BatchingNotifier
 tools/base.py          Tool              <- WebSearchTool, WriteFileTool, BashTool, GhTool, etc.
 agents/base.py         Agent             <- LLMAgent / AgenticLLMAgent <- NorthAgent (the one agent, §15)
 jobs/base.py           JobProcessor      <- SQLiteJobProcessor
@@ -1339,7 +1339,7 @@ class AgentResult(BaseModel):
 
 ### 15.4 A Message Sent Mid-Task Goes Into That Task
 
-A message you send while a task works on your request goes into that running task, on every surface (dashboard, TUI, Telegram, `/steer`): never dropped, never a separate task started beside it. The agents working on the task read it before their next step and before they answer; one that arrives after they answered is still answered in that task. Each message is written to the ledger, so a task that starts over (a restart, a model outage) still knows what you said.
+A message you send while a task works on your request goes into that running task, on every surface (dashboard, TUI, `/steer`): never dropped, never a separate task started beside it. The agents working on the task read it before their next step and before they answer; one that arrives after they answered is still answered in that task. Each message is written to the ledger, so a task that starts over (a restart, a model outage) still knows what you said.
 **Why:** a second message started a parallel task that knew nothing of the first, and `/steer` said "steering sent" while nothing read it.
 **How to apply:** route a message for a conversation with a running task to `Orchestrator.send_message`, not `submit_task`; a new task starts only when nothing is running there.
 
@@ -1386,7 +1386,7 @@ Every path-touching tool resolves through `tools/_path.py:resolve_path()` (the s
 1. **The workspace** - all user-facing work (code, edited files, deliverables) lands here, in place. This is the deliverable; review it via `git diff`.
 2. **`<NORTH_HOME>/tasks/{task_id}/`** - the task's own folder: its handoff scratch (research notes, specs, QA reports), and its workspace when none was chosen. A narrow carve-out inside the otherwise-blocked `~/.north`, available regardless of the active workspace.
 
-**The chosen folder is the write boundary; leaving it asks.** A task's folder is the one chosen for it (the dashboard picker, Telegram `/workspace`, a coding repo), else its own `<NORTH_HOME>/tasks/{task_id}/`, never the folder north was started in. North decides it in code: writers take it from `ToolInput.granted_workspace`, and the model may only narrow it (`narrow_workspace`). A write outside it is never refused and never silent: it goes to a card naming the target (`write_file` by its path, `bash` by `write_outside`), and the kernel holds `bash` to what was approved. Reads are not bounded by it. Credential folders are never writable. When the kernel refuses part of a command, `bash` says it was north's box, not macOS, path by path, with what can open it (`OsSandbox.explain`), on success too.
+**The chosen folder is the write boundary; leaving it asks.** A task's folder is the one chosen for it (the dashboard picker, a coding repo), else its own `<NORTH_HOME>/tasks/{task_id}/`, never the folder north was started in. North decides it in code: writers take it from `ToolInput.granted_workspace`, and the model may only narrow it (`narrow_workspace`). A write outside it is never refused and never silent: it goes to a card naming the target (`write_file` by its path, `bash` by `write_outside`), and the kernel holds `bash` to what was approved. Reads are not bounded by it. Credential folders are never writable. When the kernel refuses part of a command, `bash` says it was north's box, not macOS, path by path, with what can open it (`OsSandbox.explain`), on success too.
 **Why:** north runs from the home folder, so tasks wrote there (a recording landed in `~`); where a task writes must not depend on where north runs or on what the model passes, and "save this to my Desktop" must still work.
 **How to apply:** never read a write location from `params["workspace"]` alone, never fall back to the server's start folder, and pass `contained=False` to `resolve_path` only for reads and for writes the approval layer rules on.
 

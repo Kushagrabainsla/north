@@ -169,15 +169,6 @@ async def test_a_closed_chrome_is_not_a_problem_and_a_lost_extension_is(tmp_path
     assert "extension is not in this Chrome profile" in home.problem and "Connect the profile again" in home.fix
 
 
-async def test_telegram_is_checked_only_when_you_set_it_up() -> None:
-    async def refused() -> str:
-        raise ValueError("Unauthorized")
-
-    assert await check.telegram(False, refused) == []
-    (bot,) = await check.telegram(True, refused)
-    assert "Unauthorized" in bot.problem and "@BotFather" in bot.fix
-
-
 async def test_a_schedule_north_cannot_read_is_named() -> None:
     async def rows() -> list[dict]:
         return [{"name": "briefing", "hour": "not a number"}]
@@ -200,12 +191,8 @@ async def test_every_check_runs_with_the_parts_north_gives_it(tmp_path, monkeypa
     async def try_agents() -> list[Readiness]:
         return []
 
-    async def username(_token: str) -> str:
-        return "north_bot"
-
     move_north_home(tmp_path)
     monkeypatch.setattr(check, "try_agents", try_agents)
-    monkeypatch.setattr(app, "telegram_bot_username", username)
     deps = SimpleNamespace(
         notice_store=NoticeStore(),
         cost_tracker=CostTracker(ModelDispatcher([])),
@@ -216,6 +203,6 @@ async def test_every_check_runs_with_the_parts_north_gives_it(tmp_path, monkeypa
 
     nightly = app._connection_check(deps, ToolRegistry(auto_register=True, learned_dir=tmp_path / "learned"))
 
-    assert set(nightly._checks) == {"providers", "agents", "browsers", "telegram", "mcp", "schedules"}
+    assert set(nightly._checks) == {"providers", "agents", "browsers", "mcp", "schedules"}
     await nightly.run()
     assert "could not check" not in caplog.text

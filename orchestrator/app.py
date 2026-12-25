@@ -35,8 +35,6 @@ from approval.interaction import UserInteraction
 from approval.policy import ApprovalPolicy
 from approval.readiness import Readiness
 from approval.rejections import RejectionLog
-from approval.store import ApprovalStore
-from approval.telegram import TelegramNotifier
 from approval.unattended import UnattendedPolicy
 from approval.unattended_rules import UnattendedRuleStore
 from bootstrap.onboarding import bootstrap_paused, run_bootstrap_if_needed
@@ -50,9 +48,6 @@ from config.server_url import listening_url, server_url
 from config.settings import settings
 from config.strategy import NorthSettings, WorkKind
 from flows import FlowRegistry, FlowRunStore
-from gateways.telegram import TelegramGateway
-from gateways.telegram_api import bot_username as telegram_bot_username
-from gateways.telegram_outbox import TelegramOutbox
 from jobs.exceptions import JobNeedsAttention, JobNeverStarted
 from jobs.models import Job, JobStatus, late_note
 from jobs.scheduler import V1_CRON_ENTRIES, CronScheduler, merge_entries, next_firing, provision_default_schedules
@@ -161,16 +156,9 @@ def _validate_config() -> None:
 
 
 def _attach_tui_notifier(deps) -> None:
-    # The chain, outermost first:
-    #
-    #   BatchingNotifier   coalesce a burst of prepared work into one alert
-    #   TelegramNotifier   reach the operator when they are not at the keyboard
-    #   TerminalNotifier   last resort, and what an unconfigured install uses
-    #
-    # Telegram sits inside the batcher deliberately: north finishing eight job
-    # applications is one event in the user's day, not eight phone buzzes.
-    # An open page or TUI does not silence it: connected is not the same as seen.
-    deps.notifier = BatchingNotifier(TelegramNotifier(fallback=deps.notifier, outbox=TelegramOutbox()))
+    # A burst of prepared work is one alert: north finishing eight job applications
+    # is one event in the user's day, not eight.
+    deps.notifier = BatchingNotifier(deps.notifier)
 
 
 async def _fetch_page(url: str) -> Page:
@@ -480,7 +468,6 @@ def _configure_routers(
         tool_registry=tool_registry,
         mcp_manager=getattr(deps, "mcp_manager", None),
         codex_credentials_factory=_build_codex_credentials,
-        telegram_bot_name=telegram_bot_username,
     )
 
 
@@ -585,11 +572,6 @@ def flow_of(job: Job) -> str:
     return flow
 
 
-def _where_reminders_appear() -> list[str]:
-    """Where a delivered reminder shows up: the dashboard always, Telegram once it is set up."""
-    return ["the dashboard", *(["Telegram"] if settings.telegram_ready else [])]
-
-
 async def _deliver_reminder(inputs: dict[str, Any], approvals: Approvals | None) -> str:
     """The reminder flow's one step: the schedule's text, delivered as it is, with no model.
 
@@ -662,9 +644,6 @@ def _connection_check(deps, tool_registry: ToolRegistry) -> connection_check.Con
             "browsers": lambda: connection_check.browser_profiles(
                 deps.north_settings.browser_profiles, tool_registry.get("browser").existing_browser, loaded_in
             ),
-            "telegram": lambda: connection_check.telegram(
-                settings.telegram_ready, lambda: telegram_bot_username(settings.telegram_bot_token)
-            ),
             "mcp": lambda: connection_check.mcp_servers(deps.mcp_manager, tool_registry),
             "schedules": lambda: connection_check.schedules(deps.cron_store.list),
         },
@@ -678,7 +657,6 @@ def _launch_background_tasks(
     extraction_pipeline: ExtractionPipeline,
     skill_distiller: SkillDistiller,
     callback_server: uvicorn.Server,
-    telegram_gateway: TelegramGateway | None = None,
     flow_store: FlowRunStore | None = None,
     flow_runner: FlowRunner | None = None,
     approvals: Approvals | None = None,
@@ -822,7 +800,7 @@ def _launch_background_tasks(
     )
 
     # The forever-loops are kept running: one that fails starts again, and /health shows it.
-    tasks = [
+    return [
         loops.start(
             "job_processor",
             lambda: deps.job_processor.run(
@@ -842,9 +820,6 @@ def _launch_background_tasks(
         ),
         loops.start("task_queue_drainer", orchestrator.drain_queued_tasks_loop),
         loops.start(
-            "telegram_outbox", TelegramOutbox(still_wanted=lambda card: _card_waits(deps.approval_store, card)).run
-        ),
-        loops.start(
             "stuck_task_watchdog",
             lambda: watch_stuck_tasks(
                 orchestrator,
@@ -855,12 +830,6 @@ def _launch_background_tasks(
         # "Update when idle" (issue #84): a watcher, every 30 s, so it stays a loop.
         loops.start("idle_update", _idle_update(deps, orchestrator, flow_store).run),
     ]
-
-    # Telegram gateway: it waits until a bot is set up, so the dashboard can add one live
-    if telegram_gateway is not None:
-        tasks.append(loops.start("telegram_gateway", telegram_gateway.run))
-
-    return tasks
 
 
 async def _serve_mcp(manager: McpManager, tool_registry: ToolRegistry, tool_index: ToolIndex | None = None) -> None:
@@ -875,12 +844,6 @@ async def _serve_mcp(manager: McpManager, tool_registry: ToolRegistry, tool_inde
         logger.info("Registered %d MCP tool(s)", registered)
         if tool_index is not None:
             await _populate_tool_index(tool_index, tool_registry)
-
-
-def _card_waits(store: ApprovalStore, card_id: str) -> bool:
-    """Whether a card is still unanswered, so a message asking for it is still worth sending."""
-    card = store.get(card_id)
-    return card is not None and card.status == "pending"
 
 
 async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore, agent_runs: AgentRunStore | None) -> None:
@@ -1102,7 +1065,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 flow_registry=flow_registry,
                 agent_registry=agent_registry,
                 tool_registry=tool_registry,
-                reaches=_where_reminders_appear,
             ),
         )
     )
@@ -1187,7 +1149,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             skill_selector=skill_selector,
             learned_dir=settings.north_home / "skills",
         )
-        telegram_gateway = TelegramGateway()
         background_loops = BackgroundLoops()
         merge_services(app, background_loops=background_loops)
         background_tasks = _launch_background_tasks(
@@ -1197,7 +1158,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             extraction_pipeline,
             skill_distiller,
             callback_server,
-            telegram_gateway=telegram_gateway,
             flow_store=flow_store,
             flow_runner=flow_runner,
             approvals=approvals,

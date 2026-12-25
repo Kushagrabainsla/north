@@ -30,7 +30,6 @@ DOCS = sorted(name for name in TRACKED if name.endswith(".md") and not RECORDS.m
 ELSEWHERE = {
     "user.md", "judgement_rules.md", "north_stars.md", "AGENTS.md", "CLAUDE.md", "NORTH.md", "copilot-instructions.md",
     "instructions.md", "snake_case.py", "Cargo.toml", "extraction_watermark.txt", "episode_watermark.txt",
-    "telegram_workspace.txt",
 }  # fmt: skip
 PACKAGES = sorted(name.split("/")[0] for name in TRACKED if re.fullmatch(r"[a-z_]+/__init__\.py", name))
 # Read from the environment under these names, not as NORTH_ plus the field.

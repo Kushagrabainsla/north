@@ -877,7 +877,7 @@ def _could_not_start(flow_name: str) -> str:
     return f"flow-start:{flow_name}"
 
 
-_MAX_DELIVERED_CHARS = 3_500  # Telegram takes 4,096 per message, with the card's own lines around it
+_MAX_DELIVERED_CHARS = 3_500  # a notice shows the start of a long file; the whole file is at the saved path
 
 
 def produced_files(run: FlowRun) -> list[str]:

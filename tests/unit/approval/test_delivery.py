@@ -1,7 +1,7 @@
 """What north delivers reaches the dashboard, on every install, and is recorded.
 
 A scheduled run's result and a reminder went only to the system notifiers (the
-TUI, Telegram, macOS). On a dashboard-only install there are none: in the issue
+TUI, the terminal). On a dashboard-only install there are none: in the issue
 #76 test (finding M4) a reminder fired on time, its step said
 `"reminder_sent": true`, and nothing appeared in the session, the Attention
 panel, Artifacts or Approvals.
@@ -27,7 +27,7 @@ from web import api as web_api
 
 @pytest.fixture
 def home(tmp_path: Path) -> dict:
-    """A dashboard-only install: no TUI, Telegram or macOS notifier."""
+    """A dashboard-only install: no TUI and no notifier."""
     notices = NoticeStore(tmp_path / "notices.db")
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
     interaction = UserInteraction(ApprovalStore(), notices=notices, ledger=ledger)

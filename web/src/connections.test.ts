@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   agentStatus, providerFailing, providersSummary, providerStateLabel, providerStateTone, savedAddressMessage, savedKeyMessage, savedKeyTone, secretDetail,
-  secretProblem, secretRemoval, Secrets, secretsSummary, telegramSummary, usesAddress,
+  secretProblem, secretRemoval, Secrets, secretsSummary, usesAddress,
 } from "./connections";
 import { DialogProvider } from "./dialog";
 
@@ -43,12 +43,6 @@ describe("a connection's row in Settings says where it stands", () => {
 
   it("says a provider that fails first", () => {
     expect(providersSummary([key, { ...key, state: "failing" }])).toEqual({ label: "1 not working", tone: "bad" });
-  });
-
-  it("says Telegram is optional until a bot is connected, and when the bot does not work", () => {
-    expect(telegramSummary({ configured: false, problem: "" })).toEqual({ label: "Optional", tone: "neutral" });
-    expect(telegramSummary({ configured: true, problem: "" })).toEqual({ label: "Ready", tone: "good" });
-    expect(telegramSummary({ configured: true, problem: "Telegram refused the token." })).toEqual({ label: "Not working", tone: "bad" });
   });
 
   it("says a secret that a tool still needs before how many are saved", () => {

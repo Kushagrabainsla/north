@@ -85,7 +85,7 @@ def _isolated_north_home(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(settings, "north_home", home)
     # Nor is the developer's ~/.north/.env any business of a test. `settings`
     # read it at import, so a test passed locally on the developer's real
-    # Telegram allowlist and failed in CI, which has none - for every push
+    # settings and failed in CI, which has none - for every push
     # from 459b413 on, unnoticed. Every setting starts from its default here,
     # with only the process environment applied, exactly as in CI.
     clean = type(settings)(_env_file=None)

@@ -142,22 +142,6 @@ async def browser_profiles(
     return found
 
 
-async def telegram(configured: bool, accepts_token: Callable[[], Awaitable[Any]]) -> list[Connection]:
-    if not configured:
-        return []
-    try:
-        await accepts_token()
-    except ValueError as exc:
-        return [
-            Connection(
-                "Telegram",
-                f"Telegram did not accept the bot token: {exc}",
-                "Paste the token from @BotFather again in Settings > Connections > Telegram.",
-            )
-        ]
-    return [Connection("Telegram")]
-
-
 async def mcp_servers(manager: Any, registry: Any) -> list[Connection]:
     """Each MCP server you added. One that does not answer is started again first."""
     fix = "Start it, or remove it, in Settings > Connections > MCP servers."

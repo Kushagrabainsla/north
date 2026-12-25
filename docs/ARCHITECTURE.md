@@ -42,7 +42,7 @@ north is a personal AI operating system that runs continuously in the background
 A request goes from an interface to the orchestrator, which runs it on north, the one agent. Every change north wants to make goes through the approval layer. The ledger records what happened, and memory learns from it.
 
 ```
-   Dashboard · Terminal (TUI and CLI) · Telegram · Voice · Schedules · Webhooks
+        Dashboard · Terminal (TUI and CLI) · Voice · Schedules · Webhooks
                                    |
                                    v
 +------------------------------------------------------------------------+
@@ -101,7 +101,6 @@ All input is given on purpose. Nothing is captured in the background.
 |---|---|
 | Dashboard | `north web`, in a session |
 | Terminal | `north` (the TUI), or `north task "..."` |
-| Telegram | A text message or a voice note to your bot |
 | Voice | `north dictate`: hold the hotkey, speak, release |
 | Schedule | A flow whose time has come (Section 11.3) |
 | Webhook | `POST /orchestrator/webhooks/{source}` (Section 11.5) |
@@ -167,7 +166,7 @@ CREATE TABLE ledger (
 The `source` field must be exactly one of the following values. All writers across the entire codebase must use these exact strings. No other values are valid.
 
 ```
-prompt              user typed a prompt (dashboard, terminal, Telegram)
+prompt              user typed a prompt (dashboard, terminal)
 mic                 user spoke, and the audio was transcribed
 cron                job triggered by the cron scheduler
 agent               an agent writing its own completion entry
@@ -430,7 +429,7 @@ The Orchestrator sits between the interfaces and the agent. It receives a task, 
 Every task goes straight to north. There is no planner: one used to classify every task and pick an agent with a model call, about 4 seconds in front of every answer (median of 75 real tasks, up to 12), to choose the one agent there was.
 
 ```
-Input arrives (dashboard, terminal, Telegram, a schedule, a webhook)
+Input arrives (dashboard, terminal, a schedule, a webhook)
        |
        v
 North Star check - only when the ask acts outside north
@@ -499,7 +498,7 @@ A failed model inside a run is handled lower down: the router moves to the next 
 
 ### 6.7 Orchestrator REST API
 
-The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. The CLI, the TUI, Telegram and the dashboard are clients of it.
+The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. The CLI, the TUI and the dashboard are clients of it.
 
 All endpoints require the shared secret header `X-North-Secret: {secret}` (see Section 9.1), or a dashboard session. Before sending the secret, the CLI asks the server to prove it holds it (`GET /health/proof?nonce=`, answered with an HMAC of the nonce), so nothing else listening on the port receives it. A dashboard session is issued only to a browser signed in here: once, by the one-time link `north web` asks for with the secret (`POST /web/api/pair`), then by the key that sign-in leaves in the browser's cookies. Being on the same machine is not enough.
 
@@ -884,13 +883,13 @@ They are now served on-device by default (`inference/providers/local_embeddings.
 
 ## 9. Approval Layer
 
-The Approval Layer is the primary interface between north and the user for consequential outputs. You meet it as cards: in the dashboard, the terminal and Telegram.
+The Approval Layer is the primary interface between north and the user for consequential outputs. You meet it as cards: in the dashboard and the terminal.
 
 **One entry point.** Every tool call that changes something reaches this layer through `Tool.execute()` → `Approvals.decide()` (`approval/approvals.py`): the tool describes the call, `ApprovalPolicy` rules on it, and only an ASK becomes a card. No tool gates itself, so none can forget to; an architecture test enforces it (CODING_STYLE §7.3).
 
 ### 9.1 Notifications and Security
 
-A card is shown in every open interface, and sent to Telegram when it is set up. `TerminalNotifier` prints it as the fallback. `BatchingNotifier` wraps the notifier and joins finished work into one alert (Section 9.8). An open dashboard or TUI does not silence Telegram: connected is not the same as seen.
+A card is shown in every open interface, and `TerminalNotifier` prints it. `BatchingNotifier` wraps the notifier and joins finished work into one alert (Section 9.8).
 
 **Security:** every API call needs the shared secret in `X-North-Secret`, or a signed-in dashboard session (Section 6.7). The secret is generated at first start and stored in `~/.north/secret.key`, readable only by you. A small callback server on `127.0.0.1:8001` (`NORTH_CALLBACK_PORT`) also takes a button's decision with the same secret, and forwards it to `POST /orchestrator/approval/respond`.
 
@@ -944,7 +943,7 @@ approval can only ever approve what was actually shown.
 
 ### 9.3 Where Cards Live
 
-The dashboard's **Inbox** has every card: what waits for you, what only informs you, and what was decided. The same cards appear in the session that raised them, in the TUI and in Telegram. A field that can be edited is edited in the dashboard.
+The dashboard's **Inbox** has every card: what waits for you, what only informs you, and what was decided. The same cards appear in the session that raised them and in the TUI. A field that can be edited is edited in the dashboard.
 
 ### 9.4 The Decision: `ApprovalPolicy`
 
@@ -1083,7 +1082,6 @@ Every interface is a client of the same local API, and shows the same tasks, car
 | **Dashboard** | `north web` | Everything: sessions, the Inbox, tasks, flows, files, memory, skills, tools, views, system state and settings |
 | **Terminal (TUI)** | `north` | Chat with streamed answers, cards, and slash commands (`/help`) |
 | **Commands (CLI)** | `north <command>` | Scripts and quick checks |
-| **Telegram** | A bot you connect | Tasks, voice notes and cards on your phone |
 
 ### 10.1 Dashboard
 
@@ -1265,7 +1263,6 @@ Everything is in north's home: `~/.north`, or the folder in `NORTH_HOME`. It is 
   tools.db               <- tool and model confidence, readings of MCP tools
   tool_index.db          <- tool descriptions with embeddings
   web.db, web_access.db  <- dashboard sessions, and the browsers signed in
-  telegram_outbox.db     <- messages waiting to be sent
   browser/               <- browser profiles, accounts and the extension
   skills/  flows/  views/  learned/tools/   <- what you and north made
   mutations/             <- earlier versions of files north changed
@@ -1346,7 +1343,6 @@ north/
   evals/                  <- the coding scoreboard
   experiments/            <- measurements behind decisions, with their results
   flows/                  <- flow definitions, runs and validation
-  gateways/               <- Telegram
   guides/                 <- the user guides (Astro)
   inference/              <- providers, routing, facts, rate limits, auth
   jobs/                   <- queue, scheduling, cron persistence
@@ -1384,7 +1380,7 @@ Packages stay at the repository root by decision ([ADR 0004](adr/0004-keep-top-l
 The following are deliberately deferred. No coding agent should make decisions on these without explicit spec updates.
 
 **Mobile app**
-Telegram covers tasks and cards on a phone today. A mobile app would be one more client of the API.
+Nothing reaches a phone today. A mobile app would be one more client of the API.
 
 **Multi-device Context Sync**
 How `judgement_rules.md`, `north_stars.md`, and `episodic.db` stay consistent across multiple machines. Deferred until the system is stable on a single machine.
@@ -1483,7 +1479,6 @@ Audio goes through the same router to a provider with a transcription model (Sec
 
 - **Dashboard:** React and TypeScript, built with Vite, tested with Vitest. The build in `web/dist` is committed and shipped, so an install needs no Node.
 - **Terminal:** Textual (`cli/tui.py`).
-- **Telegram:** aiogram.
 
 ### 16.9 CLI
 
@@ -1494,8 +1489,7 @@ Typer and Rich. Commands are clients of the API over `httpx`. The CLI reads `~/.
 **TerminalNotifier (default on all platforms)**
 The default `Notifier` implementation (`approval/terminal.py`) prints approval cards to stdout/logs. It works anywhere Python runs - Linux, macOS, Docker, CI.
 
-**TelegramNotifier (when Telegram is set up)**
-Sends each card to Telegram through the outbox (`approval/telegram.py`). `BatchingNotifier` wraps it. A native macOS banner notifier was removed in 2026-11: nothing had built it since 2026-05, and its buttons answered cards outside north's approval API.
+`BatchingNotifier` wraps it. A native macOS banner notifier was removed in 2026-11: nothing had built it since 2026-05, and its buttons answered cards outside north's approval API.
 
 ### 16.11 Environment and Configuration
 

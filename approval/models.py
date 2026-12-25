@@ -330,7 +330,7 @@ class Card(BaseModel):
     def answers_in(self, reply: str) -> dict[str, str]:
         """The answer *reply* gives to each of this card's questions, by field name; {} when it cannot tell.
 
-        Telegram and the terminal take one message. A reply with one line per question, in
+        The terminal takes one message. A reply with one line per question, in
         order, numbered or not, answers each; so does one line with the answers split by ";".
         An option's number picks that option. Any other reply is not split up: the agent
         reads it whole.

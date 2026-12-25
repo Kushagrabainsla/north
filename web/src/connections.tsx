@@ -5,7 +5,7 @@ import { useDialog } from "./dialog";
 import { useResource } from "./hooks";
 import { Button, confirmDelete, EntityForm, Field, ListRow, Loading, Notice, Status, type NoticeTone, type Tone, Note } from "./kit";
 
-// Connections North works with: AI providers, coding agents and Telegram. Each
+// Connections North works with: AI providers, coding agents and secrets. Each
 // lives here once; onboarding and Settings show the same component, never a copy.
 
 export interface ProviderAuthState {
@@ -344,75 +344,6 @@ export function CodingAgents() {
       return <ListRow key={agent.name} title={agent.name} meta={[agent.version]} description={agent.detail}
         status={<Status label={state.label} tone={state.tone}/>}/>;
     })}
-  </Panel>;
-}
-
-export interface TelegramStatus {
-  configured: boolean;
-  token_hint: string;
-  allowed_chat_ids: string;
-  problem: string;
-  bot: string;
-}
-
-/** Telegram in a word, for its row in Settings. */
-export function telegramSummary(telegram: Pick<TelegramStatus, "configured" | "problem">): { label: string; tone: Tone } {
-  if (telegram.problem) return { label: "Not working", tone: "bad" };
-  return telegram.configured ? { label: "Ready", tone: "good" } : { label: "Optional", tone: "neutral" };
-}
-
-// Telegram runs tasks and answers approvals from your phone. North checks the
-// token with Telegram before saving, and the running server picks it up live.
-export function TelegramConnection() {
-  const dialog = useDialog();
-  const resource = useResource<TelegramStatus>("/web/api/telegram", 10000);
-  const [token, setToken] = useState("");
-  const [ids, setIds] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const data = resource.data;
-  const allowed = ids ?? data?.allowed_chat_ids ?? "";
-  const perform = async (work: () => Promise<string>) => {
-    setBusy(true); setError(""); setMessage("");
-    try { setMessage(await work()); setToken(""); setIds(null); await resource.reload(); }
-    catch (err) { setError(errorText(err)); }
-    finally { setBusy(false); }
-  };
-  const save = () => perform(async () => {
-    const saved = await post<TelegramStatus>("/web/api/telegram", { bot_token: token, allowed_chat_ids: allowed });
-    return `Connected as @${saved.bot}. Send it a message to run a task.`;
-  });
-  const removeToken = async () => {
-    const yes = await confirmDelete(dialog, {
-      noun: "Telegram token", name: data?.token_hint || "", verb: "Remove",
-      consequence: "North stops answering in Telegram until you connect a bot again.",
-    });
-    if (!yes) return;
-    await perform(async () => {
-      await api<TelegramStatus>("/web/api/telegram", { method: "DELETE" });
-      return "Telegram token removed.";
-    });
-  };
-  return <Panel title="Telegram" label={data?.configured ? `Ready ${data.token_hint}` : "Optional"}
-    about={<>Send the bot any message or voice note to run a task. North also sends approval requests there, also while the dashboard or the terminal is open. In the chat, <code>/help</code> lists the commands; <code>/workspace</code> picks the folder a task works in, which must be a git repository for coding.</>}
-    actions={data?.token_hint && <Button size="sm" variant="danger" disabled={busy} onClick={() => void removeToken()}>Remove token</Button>}>
-    {message && <Notice tone="success">{message}</Notice>}
-    {(error || resource.error || data?.problem) && <Notice tone="error">{error || resource.error || data!.problem}</Notice>}
-    <Notice><ol>
-      <li>In Telegram, message <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a>, send <code>/newbot</code> and copy the token it gives you.</li>
-      <li>Message <a href="https://t.me/userinfobot" target="_blank" rel="noreferrer">@userinfobot</a> to get your numeric user id.</li>
-      <li>Paste both here. Only the ids you list can use the bot.</li>
-    </ol></Notice>
-    <EntityForm title={data?.token_hint ? "Change the bot" : "Connect a bot"} onSubmit={save}
-      submitLabel={data?.token_hint ? "Save" : "Connect"} busy={busy} busyLabel="Checking with Telegram…"
-      canSubmit={Boolean((token.trim() || data?.token_hint) && allowed.trim())}>
-      <Field label="Bot token"><input type="password" autoComplete="off" value={token}
-        placeholder={data?.token_hint ? `Saved ${data.token_hint} · paste a new one to replace it` : "123456789:AA…"}
-        onChange={event => setToken(event.target.value)}/></Field>
-      <Field label="Allowed user ids"><input value={allowed} placeholder="123456789, comma-separated for more than one"
-        onChange={event => setIds(event.target.value)}/></Field>
-    </EntityForm>
   </Panel>;
 }
 
