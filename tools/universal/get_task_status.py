@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from ledger import status_of
 from tools import Tool, ToolInput, ToolOutput
 
 
 class GetTaskStatusTool(Tool):
-    """Look up the latest ledger status for a task, or list running tasks."""
+    """Look up a task's status and its latest ledger row, or list running tasks."""
 
     name = "get_task_status"
     description = (
@@ -91,7 +92,9 @@ class GetTaskStatusTool(Tool):
         if not entries:
             return ToolOutput(success=True, data={"found": False, "task_id": task_id})
 
-        # Entries are returned newest-first by the ledger query contract.
+        # Entries are returned newest-first by the ledger query contract. The status is the task's,
+        # by the one function every reader uses: the latest row's own status read "completed"
+        # for a task that had finished one step and was still running.
         latest = entries[0]
         return ToolOutput(
             success=True,
@@ -99,7 +102,7 @@ class GetTaskStatusTool(Tool):
                 "found": True,
                 "task_id": task_id,
                 "action": latest.action,
-                "status": latest.status,
+                "status": status_of(entries).value,
                 "agent": latest.agent,
                 "timestamp": latest.timestamp.isoformat() if latest.timestamp else None,
                 "output": latest.output,

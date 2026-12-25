@@ -77,7 +77,8 @@ async def test_a_stop_and_a_resume_are_recorded_so_the_list_shows_running_again(
     store.update(run.run_id, status="running", current_step=1, outputs=[])
     await _settled()
 
-    assert [row.action for row in await _rows(ledger, "job2")] == ["task_received", "task_paused", "task_resumed"]
+    # A wait for a model is written as the row a chat task writes for it, so both read "queued".
+    assert [row.action for row in await _rows(ledger, "job2")] == ["task_received", "task_queued", "task_resumed"]
 
 
 async def test_a_run_cut_off_by_a_restart_is_recorded_as_paused(setup) -> None:

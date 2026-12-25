@@ -25,14 +25,15 @@ import { EventList, TaskTimeline } from "../events";
 import { ArtifactGrid } from "./Artifacts";
 import { turnStatus } from "./Chat";
 
-/** One source of truth for the lifecycle actions shown in the task list. */
+/** The lifecycle actions and the status each one means. The same table as `status_of` in ledger/status.py:
+ *  taskStatus.table.json is run against both, so the list and the server cannot disagree. */
 const TASK_ACTION_STATUS: Record<string, string> = {
   task_completed: "completed",
   task_completed_with_failures: "failed",
   task_failed: "failed",
   task_cancelled: "cancelled",
   task_stuck: "failed",
-  task_skipped_model_unavailable: "failed",
+  task_skipped_model_unavailable: "skipped",
   task_needs_attention: "needs_attention",
   task_queued: "queued",
   task_retrying: "retrying",

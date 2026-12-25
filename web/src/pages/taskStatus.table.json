@@ -1,0 +1,22 @@
+[
+  {"name": "no lifecycle row yet", "actions": ["inference_call", "task_received"], "status": "running"},
+  {"name": "no rows at all", "actions": [], "status": "running"},
+  {"name": "a step finished, the task did not", "actions": ["agent_completed", "inference_call", "task_received"], "status": "running"},
+  {"name": "completed", "actions": ["task_completed", "agent_completed", "task_received"], "status": "completed"},
+  {"name": "completed, with rows written after the ending", "actions": ["inference_call", "task_completed", "task_received"], "status": "completed"},
+  {"name": "completed with failures", "actions": ["task_completed_with_failures", "task_received"], "status": "failed"},
+  {"name": "failed", "actions": ["task_failed", "agent_execution_failed", "task_received"], "status": "failed"},
+  {"name": "cancelled", "actions": ["task_cancelled", "task_received"], "status": "cancelled"},
+  {"name": "stuck", "actions": ["task_stuck", "task_received"], "status": "failed"},
+  {"name": "needs attention", "actions": ["task_needs_attention", "task_queued", "task_received"], "status": "needs_attention"},
+  {"name": "skipped, by an older north", "actions": ["task_skipped_model_unavailable", "task_received"], "status": "skipped"},
+  {"name": "waits for a model", "actions": ["task_queued", "agent_execution_failed", "task_received"], "status": "queued"},
+  {"name": "running again after the wait", "actions": ["inference_call", "task_retrying", "task_queued", "task_received"], "status": "retrying"},
+  {"name": "waits a second time", "actions": ["task_queued", "task_retrying", "task_queued", "task_received"], "status": "queued"},
+  {"name": "paused", "actions": ["task_paused", "task_received"], "status": "paused"},
+  {"name": "paused, then running again", "actions": ["task_resumed", "task_paused", "task_received"], "status": "running"},
+  {"name": "resumed after a restart", "actions": ["agent_completed", "task_resumed", "task_received"], "status": "running"},
+  {"name": "paused again after it resumed", "actions": ["task_paused", "task_resumed", "task_paused", "task_received"], "status": "paused"},
+  {"name": "cancelled while paused", "actions": ["task_cancelled", "task_paused", "task_received"], "status": "cancelled"},
+  {"name": "completed after a wait and a pause", "actions": ["task_completed", "task_resumed", "task_paused", "task_retrying", "task_queued", "task_received"], "status": "completed"}
+]

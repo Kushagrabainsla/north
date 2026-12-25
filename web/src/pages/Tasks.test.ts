@@ -8,6 +8,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { turnStatus } from "./Chat";
 import { callSummary, formatDuration, ledgerPath, summarise, TASK_PAGE, taskSpan, taskStatus, Tasks } from "./Tasks";
+import statusTable from "./taskStatus.table.json";
 import { ArtifactGrid } from "./Artifacts";
 import type { AgentRun, Artifact, LedgerEntry } from "../types";
 
@@ -109,6 +110,15 @@ describe("grouping the ledger back into tasks", () => {
     // north's own events - startup, cron ticks, recovery sweeps. They are not
     // runs, which is why the page keeps a second view for them.
     expect(summarise([entry({ action: "startup_recovery_sweep" }), entry({ task_id: "", action: "boot" })])).toEqual([]);
+  });
+});
+
+describe("a task's status, from its rows", () => {
+  // The same table is run against `status_of` in ledger/status.py (tests/unit/ledger/test_status.py).
+  it.each(statusTable)("$name is $status", ({ actions, status }) => {
+    const rows = actions.map((action, index) => ({ id: `e${index}`, timestamp: "2026-12-25T10:00:00Z", source: "system", task_id: "t1", action })) as LedgerEntry[];
+
+    expect(taskStatus(rows)).toBe(status);
   });
 });
 

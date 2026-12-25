@@ -594,7 +594,7 @@ async def _deliver_reminder(inputs: dict[str, Any], approvals: Approvals | None)
 
 
 # A task in these states is working, or about to; a paused one is safe across a restart.
-_WORKING = frozenset({"pending", "queued", "retrying"})
+_WORKING = frozenset({"running", "queued", "retrying"})
 
 
 def _idle_update(deps, orchestrator: Orchestrator, flow_store: FlowRunStore | None) -> IdleUpdate:

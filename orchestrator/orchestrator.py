@@ -27,7 +27,16 @@ from config import secret_store
 from config.strategy import NorthSettings, StrategyMode, describe
 from inference.cost_tracker import CostTracker
 from inference.exceptions import missing_resource
-from ledger import TASK_ENDINGS, LedgerEntry, LedgerFilters, LedgerSource, LedgerStatus, LedgerWriter
+from ledger import (
+    LIFECYCLE_ACTIONS,
+    LedgerEntry,
+    LedgerFilters,
+    LedgerSource,
+    LedgerStatus,
+    LedgerWriter,
+    TaskStatus,
+    status_of,
+)
 from orchestrator.constants import (
     MAX_CONCURRENT_TASKS,
     MAX_QUEUE_BACKOFF_SECONDS,
@@ -194,7 +203,7 @@ class Orchestrator:
                 existing_id = self._idempotency.get(key)
                 if existing_id is not None:
                     existing = await self.get_task(existing_id)
-                    if existing is not None and existing.status in ("pending", "running", "queued", "retrying"):
+                    if existing is not None and not TaskStatus(existing.status).has_ended:
                         logger.info("submit_task: deduped duplicate submission to task %s", existing_id)
                         return existing
             if (working := self._working_tasks()) >= MAX_CONCURRENT_TASKS:
@@ -228,11 +237,7 @@ class Orchestrator:
             self._active_tasks[task_id] = task
             task.add_done_callback(lambda _: self._active_tasks.pop(task_id, None))
 
-        return TaskResponse(
-            task_id=task_id,
-            status=LedgerStatus.PENDING.value,
-            created_at=format_timestamp(now),
-        )
+        return TaskResponse(task_id=task_id, status=TaskStatus.RUNNING.value, created_at=format_timestamp(now))
 
     async def resume_task(self, task_id: str, request: TaskRequest, *, attempt: int = 0) -> bool:
         """Re-run an interrupted task under its original id.
@@ -325,14 +330,12 @@ class Orchestrator:
                 await asyncio.sleep(poll_interval)
 
     async def get_task(self, task_id: str) -> TaskResponse | None:
-        """Return the current status of a task.
+        """Return the current status of a task, as one of `TaskStatus`.
 
-        A task's status is its most recent *terminal* ledger entry (completed /
-        failed / cancelled). Intermediate steps - classification and each agent -
-        are logged COMPLETED per step, so reading the single most recent entry
-        would report a still-running task as "completed" the instant it was
-        classified. We scan for the terminal action instead, and report "pending",
-        "queued", or "paused" while the task is still in flight.
+        The durable registry says it for a task that waits or is paused. For
+        any other task it is read from the ledger by `status_of`, the one
+        function every reader uses: the latest lifecycle row, never the latest
+        row, which made a running task read "completed" as soon as a step ended.
         """
         entries = await self._ledger.query_summaries(LedgerFilters(task_id=task_id, limit=100))
         if not entries:
@@ -346,22 +349,11 @@ class Orchestrator:
                     status=stored_task.status,
                     created_at=format_timestamp(entries[-1].timestamp),
                 )
-
-        for entry in entries:  # query() returns most-recent-first
-            terminal = TASK_ENDINGS.get(entry.action)
-            if terminal is not None:
-                return TaskResponse(task_id=task_id, status=terminal, created_at=format_timestamp(entry.timestamp))
-            if entry.action == "task_queued":
-                return TaskResponse(task_id=task_id, status="queued", created_at=format_timestamp(entry.timestamp))
-            if entry.action == "task_retrying":
-                return TaskResponse(task_id=task_id, status="retrying", created_at=format_timestamp(entry.timestamp))
-            if entry.action == "task_paused":
-                return TaskResponse(task_id=task_id, status="paused", created_at=format_timestamp(entry.timestamp))
-            if entry.action == "task_resumed":
-                # Running again: the pause or queueing before it no longer holds.
-                break
-        # No terminal entry yet - the task is still running.
-        return TaskResponse(task_id=task_id, status="pending", created_at=format_timestamp(entries[-1].timestamp))
+        # query_summaries() returns most-recent-first. The time is the lifecycle row's, or the oldest row's.
+        latest = next((entry for entry in entries if entry.action in LIFECYCLE_ACTIONS), entries[-1])
+        return TaskResponse(
+            task_id=task_id, status=status_of(entries).value, created_at=format_timestamp(latest.timestamp)
+        )
 
     def when_cancelled(self, callback: Callable[[str], object]) -> None:
         """Call *callback* with a task's id when you cancel it, to end what the task started."""

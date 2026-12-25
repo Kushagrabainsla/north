@@ -11,6 +11,7 @@ old sessions. `SQLiteLedgerWriter` keeps all entries in one SQLite file, `ledger
 |---|---|---|
 | `base.py` | `LedgerWriter` (ABC), `LedgerFilters`, `SearchResult` | The interface. `write`, `get` and `query` are abstract. `query_summaries`, `search`, `cost_breakdown`, `component_cost`, `pending_task_ids`, `prune` and `get_metrics` have defaults that work in Python, so a fake store needs only the three abstract methods. |
 | `models.py` | `LedgerEntry`, `LedgerSummary`, `LedgerSource`, `LedgerStatus`, `TASK_ENDINGS`, `INFERENCE_CALL` | The entry model and its enums. `LedgerEntry.new()` sets the id, the UTC timestamp and the run identity. `LedgerSummary` is a row without the large text columns. |
+| `status.py` | `TaskStatus`, `status_of`, `LIFECYCLE_ACTIONS` | Every state a run can be in, and the one function that reads it from a task's rows. `get_task`, the `get_task_status` tool and the Tasks page use it. |
 | `sqlite_writer.py` | `SQLiteLedgerWriter` | The SQLite implementation. Makes the schema, the indexes and an FTS5 index (`ledger_fts`) on construction. Runs each blocking call in `asyncio.to_thread`. Overrides the defaults with SQL (`GROUP BY` for costs, FTS5 for search). |
 | `exceptions.py` | `LedgerError`, `LedgerWriteError`, `LedgerReadError` | Errors. The writer wraps `sqlite3.Error` in these. |
 
@@ -44,7 +45,8 @@ old sessions. `SQLiteLedgerWriter` keeps all entries in one SQLite file, `ledger
   `attempt` from `utils/execution_context.py`.
 - Add up cost and tokens from `INFERENCE_CALL` rows only. Agent and task rows repeat the cost of
   their calls, so a sum over all rows counts a call two or three times.
-- The status of a task is its most recent `TASK_ENDINGS` action, not its most recent entry.
+- The status of a task is its most recent lifecycle action, not its most recent entry. Read it with
+  `status_of(rows)`; do not work it out again in a reader.
 - `cached_tokens=None` means the provider did not report caching. It does not mean a cache miss.
 - Do not change or delete rows. Only `prune()` deletes. It keeps the newest non-empty
   `agent_completed` row and the newest task-ending row of each task.

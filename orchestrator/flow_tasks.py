@@ -57,7 +57,8 @@ _LIFECYCLE: dict[str, tuple[str, LedgerStatus]] = {
     "rejected": ("task_failed", LedgerStatus.FAILED),
     "cancelled": ("task_cancelled", LedgerStatus.CANCELLED),
     "paused": ("task_paused", LedgerStatus.PENDING),
-    "waiting": ("task_paused", LedgerStatus.PENDING),
+    # The same row a chat task writes when it waits for a model, so both read "queued".
+    "waiting": ("task_queued", LedgerStatus.PENDING),
     "running": (RESUMED, LedgerStatus.PENDING),
 }
 _LIFECYCLE_ACTIONS = frozenset(action for action, _ in _LIFECYCLE.values())
