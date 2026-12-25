@@ -918,7 +918,7 @@ async def resume_flow_run(run_id: str) -> dict[str, Any]:
     run = store.get(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="No flow run with that id")
-    if run.status not in ("paused", "waiting"):
+    if run.status not in ("paused", "queued"):
         raise HTTPException(
             status_code=409, detail=f"Only a paused or waiting run can be resumed; this one is {run.status}."
         )

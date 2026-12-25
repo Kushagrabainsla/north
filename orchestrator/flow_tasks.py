@@ -58,12 +58,12 @@ _LIFECYCLE: dict[str, tuple[str, LedgerStatus]] = {
     "cancelled": ("task_cancelled", LedgerStatus.CANCELLED),
     "paused": ("task_paused", LedgerStatus.PENDING),
     # The same row a chat task writes when it waits for a model, so both read "queued".
-    "waiting": ("task_queued", LedgerStatus.PENDING),
+    "queued": ("task_queued", LedgerStatus.PENDING),
     "running": (RESUMED, LedgerStatus.PENDING),
 }
 _LIFECYCLE_ACTIONS = frozenset(action for action, _ in _LIFECYCLE.values())
 # How a run stops without finishing: it waits for you, or for a missing resource, or it failed.
-_STOPS = frozenset({"paused", "waiting", "failed", "rejected"})
+_STOPS = frozenset({"paused", "queued", "failed", "rejected"})
 _TRIGGER_WORDS = {"schedule": "scheduled flow run", "test": "test of a flow", "manual": "flow run"}
 # Rows read per task to find its start and latest lifecycle row.
 _SCAN = 5000

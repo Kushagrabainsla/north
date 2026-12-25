@@ -1,17 +1,28 @@
-"""Durable checkpoint storage for flow runs."""
+"""Flow runs, as the flow code reads and writes them.
+
+A flow run is one row of the one run record (`ledger.RunStore`), the same table
+a chat task's run is in. `FlowRunStore` is the flow's view of it: the flow's
+names for the columns, and only flow runs. It holds no SQL and no status rule.
+"""
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ledger import FLOW, Run, RunStore, TaskStatus, owns_task
+
 # Told each time a run starts or changes status: the run after the change, and its status before ("" for a new run).
 RunChanged = Callable[["FlowRun", str], None]
+
+# A run that can go on, and is not running: it waits for a model, or for you.
+STOPPED = frozenset({TaskStatus.QUEUED.value, TaskStatus.PAUSED.value})
+# A run something works on now.
+WORKING = frozenset({TaskStatus.RUNNING.value, TaskStatus.RETRYING.value})
+_ENDINGS = ("completed", "failed", "rejected", "cancelled")
 
 
 @dataclass(frozen=True)
@@ -32,6 +43,8 @@ class FlowRun:
     # Both are empty on runs recorded before history was shown anywhere.
     created_at: str = ""
     trigger: str = ""
+    # Whether a step of it began to change something (the one has-acted flag, CODING_STYLE §13.5).
+    has_acted: bool = False
 
 
 def dashboard_task_id(run_id: str) -> str:
@@ -50,49 +63,34 @@ def owns_its_task(run: FlowRun) -> bool:
     A schedule's run is its job's task, and a run from the Flows page gets a task id of its own.
     A run an agent starts inside a task works under that task's id, which the task already names.
     """
-    return run.trigger == "schedule" or not run.task_id or run.task_id == dashboard_task_id(run.run_id)
+    return owns_task(run_id=run.run_id, task_id=run.task_id, trigger=run.trigger)
 
 
 class FlowRunStore:
-    """SQLite-backed flow checkpoints.
+    """The flow runs in the run record.
 
     The store contains only structured step outputs and never executes code.
     Callers decide which values are safe for their flow to persist.
 
-    *on_change* is told each time a run starts or its status changes, whichever
-    path changed it: a step, a stop, a resume, a discard or a restart.
+    Given a path, it opens a record of its own there (and takes in the rows of
+    an older `flow_runs` table in that file). North gives it the one `RunStore`.
+
+    *on_change* is told each time a flow run starts or its status changes.
     """
 
-    def __init__(self, path: Path, on_change: RunChanged | None = None) -> None:
-        self._on_change = on_change
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._path) as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS flow_runs (
-                    run_id TEXT PRIMARY KEY,
-                    flow_name TEXT NOT NULL,
-                    task_id TEXT NOT NULL DEFAULT '',
-                    agent TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL,
-                    current_step INTEGER NOT NULL DEFAULT 0,
-                    inputs_json TEXT NOT NULL DEFAULT '{}',
-                    outputs_json TEXT NOT NULL DEFAULT '[]',
-                    error TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            existing = {row[1] for row in connection.execute("PRAGMA table_info(flow_runs)")}
-            if "flow_fingerprint" not in existing:
-                connection.execute("ALTER TABLE flow_runs ADD COLUMN flow_fingerprint TEXT NOT NULL DEFAULT ''")
-            if "test_mode" not in existing:
-                connection.execute("ALTER TABLE flow_runs ADD COLUMN test_mode INTEGER NOT NULL DEFAULT 0")
-            if "created_at" not in existing:
-                connection.execute("ALTER TABLE flow_runs ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
-            if "trigger" not in existing:
-                connection.execute("ALTER TABLE flow_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT ''")
+    def __init__(self, runs: RunStore | Path, on_change: RunChanged | None = None) -> None:
+        if not isinstance(runs, RunStore):
+            path = Path(runs)
+            runs = RunStore(path)
+            runs.import_legacy(flow_runs=path)
+        self._runs = runs
+        if on_change is not None:
+            runs.when_changed(lambda run, before: on_change(_flow_run(run), before) if run.kind == FLOW else None)
+
+    @property
+    def runs(self) -> RunStore:
+        """The run record this is a view of."""
+        return self._runs
 
     def create(
         self,
@@ -106,56 +104,27 @@ class FlowRunStore:
         test_mode: bool = False,
         trigger: str = "",
     ) -> FlowRun:
-        now = _now()
-        run = FlowRun(
-            run_id=run_id,
-            flow_name=flow_name,
-            task_id=task_id,
-            agent=agent,
-            status="running",
-            current_step=0,
-            inputs=inputs or {},
-            outputs=[],
-            flow_fingerprint=flow_fingerprint,
-            test_mode=test_mode,
-            updated_at=now,
-            created_at=now,
-            trigger=trigger,
-        )
-        with sqlite3.connect(self._path) as connection:
-            connection.execute(
-                "INSERT INTO flow_runs "
-                "(run_id, flow_name, task_id, agent, status, current_step, inputs_json, outputs_json, "
-                "flow_fingerprint, test_mode, updated_at, created_at, trigger) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    flow_name,
-                    task_id,
-                    agent,
-                    run.status,
-                    0,
-                    json.dumps(run.inputs),
-                    "[]",
-                    flow_fingerprint,
-                    int(test_mode),
-                    now,
-                    now,
-                    trigger,
-                ),
+        """Record a new run as running, before any of its steps starts."""
+        if self._runs.get(run_id) is not None:
+            raise ValueError(f"Run '{run_id}' is already recorded")
+        return _flow_run(
+            self._runs.open(
+                run_id=run_id,
+                kind=FLOW,
+                task_id=task_id,
+                definition=flow_name,
+                fingerprint=flow_fingerprint,
+                trigger=trigger,
+                test_mode=test_mode,
+                owns_task=owns_task(run_id=run_id, task_id=task_id, trigger=trigger),
+                agent=agent,
+                input=inputs or {},
             )
-        self._changed(run, "")
-        return run
-
-    def _changed(self, run: FlowRun, before: str) -> None:
-        if self._on_change is not None and run.status != before:
-            self._on_change(run, before)
+        )
 
     def get(self, run_id: str) -> FlowRun | None:
-        with sqlite3.connect(self._path) as connection:
-            connection.row_factory = sqlite3.Row
-            row = connection.execute("SELECT * FROM flow_runs WHERE run_id = ?", (run_id,)).fetchone()
-        return _from_row(row) if row is not None else None
+        run = self._runs.get(run_id)
+        return _flow_run(run) if run is not None and run.kind == FLOW else None
 
     def list_runs(self, flow_name: str | None = None, limit: int | None = 50) -> list[FlowRun]:
         """Most recently started runs first, optionally for one flow; every one when *limit* is None.
@@ -163,30 +132,15 @@ class FlowRunStore:
         Ordered by start time, falling back to the last update for runs that
         predate the start time being recorded.
         """
-        query = "SELECT * FROM flow_runs"
-        params: list[Any] = []
-        if flow_name is not None:
-            query += " WHERE flow_name = ?"
-            params.append(flow_name)
-        query += " ORDER BY CASE WHEN created_at = '' THEN updated_at ELSE created_at END DESC"
-        if limit is not None:
-            query += " LIMIT ?"
-            params.append(limit)
-        with sqlite3.connect(self._path) as connection:
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(query, params).fetchall()
-        return [_from_row(row) for row in rows]
+        return [_flow_run(run) for run in self._runs.list_runs(kind=FLOW, definition=flow_name, limit=limit)]
 
     def stopped_before(self, before: datetime) -> list[FlowRun]:
-        """Scheduled runs paused or waiting, last touched before *before*."""
-        with sqlite3.connect(self._path) as connection:
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(
-                "SELECT * FROM flow_runs WHERE status IN ('paused', 'waiting') AND trigger = 'schedule' "
-                "AND test_mode = 0 AND updated_at < ?",
-                (before.isoformat(),),
-            ).fetchall()
-        return [_from_row(row) for row in rows]
+        """Scheduled runs paused or queued, last touched before *before*."""
+        return [
+            run
+            for run in (_flow_run(row) for row in self._runs.list_runs(kind=FLOW, statuses=STOPPED))
+            if run.trigger == "schedule" and not run.test_mode and run.updated_at < before.isoformat()
+        ]
 
     def flow_of(self, task_id: str) -> str:
         """The flow a step's task id runs for, or "" when it is not a flow step.
@@ -199,35 +153,23 @@ class FlowRunStore:
         return self.flow_names_for_tasks([task_id]).get(task_id, "") if task_id else ""
 
     def ending_of(self, task_id: str) -> str | None:
-        """How the run that a step's task id belongs to ended, or None: a paused or waiting run can still go on."""
+        """How the run that a step's task id belongs to ended, or None: a paused or queued run can still go on."""
         run = self.get(task_id.removeprefix("flow:")) if task_id.startswith("flow:") else self.latest_for_task(task_id)
-        ended = run is not None and run.status in ("completed", "failed", "rejected", "cancelled")
-        return run.status if ended else None
+        ended = run is not None and run.status in _ENDINGS
+        return run.status if run is not None and ended else None
 
     def flow_names_for_tasks(self, task_ids: list[str]) -> dict[str, str]:
         """The flow each of *task_ids* ran for, where one did."""
-        if not task_ids:
-            return {}
-        marks = ",".join("?" * len(task_ids))
-        with sqlite3.connect(self._path) as connection:
-            rows = connection.execute(
-                f"SELECT task_id, flow_name FROM flow_runs WHERE task_id IN ({marks})", task_ids
-            ).fetchall()
-        return dict(rows)
+        return self._runs.definitions_for_tasks(FLOW, task_ids)
 
     def prune(self, before: datetime) -> int:
         """Delete finished runs last touched before *before*; returns how many.
 
-        A run that is still running, paused or waiting is never pruned - it can
-        be resumed, so its checkpoint is the only copy of its progress.
+        A run that is still running, paused or queued is never pruned - it can
+        be resumed, so its checkpoint is the only copy of its progress. The record
+        of a chat task that ended that long ago goes with them.
         """
-        with sqlite3.connect(self._path) as connection:
-            cursor = connection.execute(
-                "DELETE FROM flow_runs WHERE updated_at < ? "
-                "AND status IN ('completed', 'failed', 'rejected', 'cancelled')",
-                (before.isoformat(),),
-            )
-            return cursor.rowcount
+        return self._runs.prune(before)
 
     def remove_flow(self, flow_name: str) -> int:
         """Delete every run of *flow_name*, a flow that is gone; returns how many.
@@ -235,8 +177,7 @@ class FlowRunStore:
         None of them can resume without their flow, and a new flow given the
         same name would otherwise show them as its own history.
         """
-        with sqlite3.connect(self._path) as connection:
-            return connection.execute("DELETE FROM flow_runs WHERE flow_name = ?", (flow_name,)).rowcount
+        return self._runs.remove_definition(FLOW, flow_name)
 
     def pause_interrupted(self) -> int:
         """Pause runs still recorded as running, at the step they were on; returns how many.
@@ -247,16 +188,10 @@ class FlowRunStore:
         It pauses like any other interrupted step (CODING_STYLE §13.5), so it can
         be resumed there rather than read as failed or as in progress forever.
         """
-        with sqlite3.connect(self._path) as connection:
-            connection.row_factory = sqlite3.Row
-            running = [_from_row(row) for row in connection.execute("SELECT * FROM flow_runs WHERE status = 'running'")]
+        running = self._runs.list_runs(kind=FLOW, statuses=WORKING)
         for run in running:
-            self.update(
-                run.run_id,
-                status="paused",
-                current_step=run.current_step,
-                outputs=run.outputs,
-                error="North stopped during this step. Resume to run it again.",
+            self._runs.set_status(
+                run.run_id, "paused", reason="North stopped during this step. Resume to run it again."
             )
         return len(running)
 
@@ -264,19 +199,17 @@ class FlowRunStore:
         """The latest run started for *task_id*, the id a card about the run carries."""
         if not task_id:
             return None
-        with sqlite3.connect(self._path) as connection:
-            connection.row_factory = sqlite3.Row
-            row = connection.execute(
-                "SELECT * FROM flow_runs WHERE task_id = ? ORDER BY created_at DESC LIMIT 1", (task_id,)
-            ).fetchone()
-        return _from_row(row) if row is not None else None
+        for run in self._runs.list_for_task(task_id, live_only=False):
+            if run.kind == FLOW and run.task_id == task_id:
+                return _flow_run(run)
+        return None
 
     def discard(self, run_id: str, *, reason: str = "Discarded while paused") -> FlowRun:
-        """End a paused or waiting run without finishing it, saying why. Its finished steps' outputs stay on record."""
+        """End a paused or queued run without finishing it, saying why. Its finished steps' outputs stay on record."""
         run = self.get(run_id)
         if run is None:
             raise KeyError(f"Unknown flow run: {run_id}")
-        if run.status not in ("paused", "waiting"):
+        if run.status not in STOPPED:
             raise ValueError(f"Only a paused or waiting run can be discarded; this one is {run.status}.")
         return self.update(
             run_id,
@@ -285,6 +218,13 @@ class FlowRunStore:
             outputs=run.outputs,
             error=f"{reason}: {run.error}" if run.error else f"{reason}.",
         )
+
+    def checkpoint(self, run_id: str, *, current_step: int, outputs: list[dict[str, Any]]) -> FlowRun:
+        """Record where a run is: the step it is on, and what the steps before it gave. Its status stays."""
+        run = self._runs.checkpoint(run_id, step=current_step, outputs=outputs)
+        if run is None:
+            raise KeyError(f"Unknown flow run: {run_id}")
+        return _flow_run(run)
 
     def update(
         self,
@@ -295,39 +235,27 @@ class FlowRunStore:
         outputs: list[dict[str, Any]],
         error: str = "",
     ) -> FlowRun:
-        now = _now()
-        earlier = self.get(run_id)
-        with sqlite3.connect(self._path) as connection:
-            connection.execute(
-                "UPDATE flow_runs SET status = ?, current_step = ?, outputs_json = ?, error = ?, updated_at = ? "
-                "WHERE run_id = ?",
-                (status, current_step, json.dumps(outputs), error, now, run_id),
-            )
-        run = self.get(run_id)
-        if run is None or earlier is None:
+        run = self._runs.set_status(run_id, status, step=current_step, outputs=outputs, reason=error)
+        if run is None:
             raise KeyError(f"Unknown flow run: {run_id}")
-        self._changed(run, earlier.status)
-        return run
+        return _flow_run(run)
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _from_row(row: sqlite3.Row) -> FlowRun:
+def _flow_run(run: Run) -> FlowRun:
     return FlowRun(
-        run_id=row["run_id"],
-        flow_name=row["flow_name"],
-        task_id=row["task_id"],
-        agent=row["agent"],
-        status=row["status"],
-        current_step=row["current_step"],
-        inputs=json.loads(row["inputs_json"]),
-        outputs=json.loads(row["outputs_json"]),
-        flow_fingerprint=row["flow_fingerprint"],
-        test_mode=bool(row["test_mode"]),
-        error=row["error"],
-        updated_at=row["updated_at"],
-        created_at=row["created_at"],
-        trigger=row["trigger"],
+        run_id=run.run_id,
+        flow_name=run.definition,
+        task_id=run.task_id,
+        agent=run.agent,
+        status=run.status,
+        current_step=run.step,
+        inputs=run.input,
+        outputs=run.outputs,
+        flow_fingerprint=run.fingerprint,
+        test_mode=run.test_mode,
+        error=run.reason,
+        updated_at=run.updated_at,
+        created_at=run.created_at,
+        trigger=run.trigger,
+        has_acted=run.has_acted,
     )

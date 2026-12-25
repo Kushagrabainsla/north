@@ -12,6 +12,7 @@ old sessions. `SQLiteLedgerWriter` keeps all entries in one SQLite file, `ledger
 | `base.py` | `LedgerWriter` (ABC), `LedgerFilters`, `SearchResult` | The interface. `write`, `get` and `query` are abstract. `query_summaries`, `search`, `cost_breakdown`, `component_cost`, `pending_task_ids`, `prune` and `get_metrics` have defaults that work in Python, so a fake store needs only the three abstract methods. |
 | `models.py` | `LedgerEntry`, `LedgerSummary`, `LedgerSource`, `LedgerStatus`, `TASK_ENDINGS`, `INFERENCE_CALL` | The entry model and its enums. `LedgerEntry.new()` sets the id, the UTC timestamp and the run identity. `LedgerSummary` is a row without the large text columns. |
 | `status.py` | `TaskStatus`, `status_of`, `LIFECYCLE_ACTIONS` | Every state a run can be in, and the one function that reads it from a task's rows. `get_task`, the `get_task_status` tool and the Tasks page use it. |
+| `runs.py` | `RunStore`, `Run`, `CHAT`, `FLOW`, `owns_task` | The one durable record of a run, in `runs.db`. A chat task and a flow run are rows of the same table: kind, what it runs, what began it, input, status, why it stopped, position, attempts, heartbeat, whether it acted, result and cost. `import_legacy` copies the rows of an older `running_tasks.db` and `flow_runs.db` in once. |
 | `sqlite_writer.py` | `SQLiteLedgerWriter` | The SQLite implementation. Makes the schema, the indexes and an FTS5 index (`ledger_fts`) on construction. Runs each blocking call in `asyncio.to_thread`. Overrides the defaults with SQL (`GROUP BY` for costs, FTS5 for search). |
 | `exceptions.py` | `LedgerError`, `LedgerWriteError`, `LedgerReadError` | Errors. The writer wraps `sqlite3.Error` in these. |
 
@@ -60,6 +61,9 @@ old sessions. `SQLiteLedgerWriter` keeps all entries in one SQLite file, `ledger
 
 - `<north home>/ledger.db` (`~/.north/ledger.db` by default): the `ledger` table and the
   `ledger_fts` FTS5 table, kept in step by triggers.
+- `<north home>/runs.db`: the `runs` table, one row per run, and `imported`, which names the older
+  files already copied in. `running_tasks.db` and `flow_runs.db` from an older north are read once
+  and left as they are.
 - `timestamp` is ISO-8601 text from `datetime.isoformat()`. `agent_output` and `tools_used` are
   JSON text.
 - If SQLite has no FTS5, the writer skips the index. Then `search()` uses the slower text scan in

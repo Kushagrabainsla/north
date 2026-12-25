@@ -9,8 +9,8 @@ const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOStr
 
 describe("the Inbox", () => {
   it("counts a paused or waiting flow run as needing you, and no other run", () => {
-    expect(["paused", "waiting", "completed", "cancelled", "running"].filter(status => runNeedsYou({ status })))
-      .toEqual(["paused", "waiting"]);
+    expect(["paused", "queued", "completed", "cancelled", "running"].filter(status => runNeedsYou({ status })))
+      .toEqual(["paused", "queued"]);
   });
 
   it("shows the item that waited longest first", () => {

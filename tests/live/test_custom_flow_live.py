@@ -167,9 +167,9 @@ async def _case(client, home, work, listing, case):
             await _approve_local_cards(client, started["task_id"], output_dir=work / case)
             runs = (await client.get("/web/api/flow-runs", params={"flow": FLOW})).json()
             run = next(row for row in runs if started["run_id"] in (row.get("run_id"), row.get("id")))
-            if run["status"] == "waiting":
+            if run["status"] == "queued":
                 pytest.fail(f"Live model unavailable; run remains resumable: {run['error']}")
-            if run["status"] not in {"running", "waiting"}:
+            if run["status"] not in {"running", "retrying", "queued"}:
                 assert run["status"] == "completed", run
                 # The dashboard history deliberately clips answers. Inspect
                 # the runner's durable record for exact schema/tool evidence.

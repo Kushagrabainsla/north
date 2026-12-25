@@ -173,7 +173,7 @@ async def test_an_answer_in_a_flow_is_learned_when_its_run_ends(tmp_path, log, m
     await log.say("task_flow", "I never message recruiters", source=LedgerSource.CLARIFICATION)
     await log.say("task_cancelled", "I always accept every offer", source=LedgerSource.CLARIFICATION)
 
-    runs.update("run1", status="waiting", current_step=0, outputs=[])
+    runs.update("run1", status="queued", current_step=0, outputs=[])
     await pipeline.run_once()
     assert model.asked == []
 

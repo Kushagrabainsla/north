@@ -1005,7 +1005,7 @@ async def test_a_missing_model_makes_the_run_wait_not_pause(tmp_path):
 
     run = await runner.run("demo")
 
-    assert (run.status, run.current_step) == ("waiting", 0)
+    assert (run.status, run.current_step) == ("queued", 0)
     assert run.error.startswith("Waiting for a model: No model could serve general")
 
 
@@ -1052,7 +1052,7 @@ async def test_a_run_still_missing_its_model_waits_in_the_replaced_ones_place(tm
 
     second = await tool.run_scheduled("demo", "job-2")
 
-    assert [run.run_id for run in store.list_runs("demo") if run.status == "waiting"] == [second.data["run_id"]]
+    assert [run.run_id for run in store.list_runs("demo") if run.status == "queued"] == [second.data["run_id"]]
 
 
 async def test_a_waiting_test_run_is_not_replaced_by_a_schedule(tmp_path):
@@ -1062,7 +1062,7 @@ async def test_a_waiting_test_run_is_not_replaced_by_a_schedule(tmp_path):
 
     await RunFlowTool(runner).run_scheduled("demo", "job-1")
 
-    assert store.get(test_run.run_id).status == "waiting"
+    assert store.get(test_run.run_id).status == "queued"
 
 
 async def test_a_firing_that_comes_back_continues_its_own_run(tmp_path):

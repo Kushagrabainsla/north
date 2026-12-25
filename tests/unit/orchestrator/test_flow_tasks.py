@@ -73,7 +73,7 @@ async def test_a_run_from_the_flows_page_is_a_task_of_its_own(setup) -> None:
 async def test_a_stop_and_a_resume_are_recorded_so_the_list_shows_running_again(setup) -> None:
     ledger, _record, store = setup
     run = store.create(run_id="r2", flow_name="daily-news-briefing", task_id="job2", trigger="schedule")
-    _end(store, run, "waiting", error="Waiting for a model")
+    _end(store, run, "queued", error="Waiting for a model")
     store.update(run.run_id, status="running", current_step=1, outputs=[])
     await _settled()
 

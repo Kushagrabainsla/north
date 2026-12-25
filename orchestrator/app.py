@@ -930,7 +930,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     set_runtime(deps)
 
     _step("building tool registry")
-    flow_runs = FlowRunStore(settings.north_home / "flow_runs.db")
+    flow_runs = FlowRunStore(deps.running_task_store.runs)
     # Your decisions are compared with a request by meaning, and each is stored with the flow that asked (#133).
     approval_memory = ApprovalMemory(
         settings.north_home / "approval_memory.db",
@@ -1012,7 +1012,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     # Each run that is a task of its own gets its name and its ending on the Tasks page.
     flow_tasks = FlowTaskRecord(deps.ledger, flow_registry.is_builtin)
-    flow_store = FlowRunStore(settings.north_home / "flow_runs.db", on_change=flow_tasks.changed)
+    flow_store = FlowRunStore(deps.running_task_store.runs, on_change=flow_tasks.changed)
     if cut_off := flow_store.pause_interrupted():
         logger.info("Paused %d flow run(s) cut off by the last shutdown; they can be resumed", cut_off)
 

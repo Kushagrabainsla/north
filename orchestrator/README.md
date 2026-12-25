@@ -30,7 +30,7 @@ The package also keeps tasks alive across restarts, streams live events, and con
 
 | File | Key names | What it does |
 |---|---|---|
-| `running_tasks.py` | `RunningTaskStore`, `RunningTask` | One row for each task in flight, with its full request and a heartbeat. |
+| `running_tasks.py` | `RunningTaskStore`, `RunningTask` | The tasks in flight in the one run record (`ledger.RunStore`), each with its full request and a heartbeat. A flow run that is a task of its own is one of them. It holds no SQL. |
 | `reconcile.py` | `recover_interrupted_tasks` | At startup, resumes each task left in `RunningTaskStore`, or fails it when it is too old or resumed too often. |
 | `watchdog.py` | `watch_stuck_tasks` | Cancels a task whose heartbeat is too old. A task that waits for your answer is not stuck. |
 | `agent_runs.py` | `AgentRunStore`, `AgentRun`, `RunStatus` | One row for each agent run (also delegated runs and retries) and its important events. |
@@ -85,6 +85,6 @@ These files connect the `coding_agents` package to north. `app.py` wires them in
 
 ## Data on disk
 
-- `~/.north/running_tasks.db`: tasks in flight (`RunningTaskStore`).
+- `~/.north/runs.db`: every run, in flight or ended (`ledger.RunStore`). An older north kept tasks in flight in `running_tasks.db`; they are copied in once.
 - `~/.north/tasks/tasks.db`: agent runs and their events (`AgentRunStore`).
 - `~/.cache/north/coding-worktrees/`: worktrees of coding edit runs (`GitWorkspaces`).

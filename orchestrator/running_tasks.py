@@ -1,61 +1,46 @@
-"""Durable registry of in-flight tasks for crash recovery and the stuck watchdog.
+"""Chat tasks in flight, as the orchestrator reads and writes them.
 
-A row exists exactly as long as a task is being processed: written when the task
-starts (submit or resume), heartbeated as it makes progress, and deleted when it
-reaches a terminal state. Rows that survive a restart are tasks that were
-interrupted mid-flight - the reconciliation sweep resumes or fails them, and the
-watchdog fails tasks whose heartbeat has gone stale.
+A chat task is one row of the one run record (`ledger.RunStore`), the same table
+a flow run is in. `RunningTaskStore` is the task's view of it: a `TaskRequest`
+for the row's input, and async methods. It holds no SQL.
 
-Persisting the full request (prompt, source, workspace, context) also lets a
-resumed task rebuild its exact ``TaskRequest`` - something the ledger, which only
-stores the prompt, could not do.
+A task's row is written when the task starts (submit or resume), heartbeated as
+it makes progress, and ended when the task ends. Only a run that can still go
+on (running, retrying, queued, paused) is "in flight": `get`, `list_all` and
+`list_queued` return those. Rows that are in flight at a start were cut off -
+the reconciliation sweep resumes or pauses them, and the watchdog stops tasks
+whose heartbeat has gone stale.
 
-The ``domain`` and ``description`` columns support live session awareness:
-other agents can discover who else is running and what they're doing.
+The row keeps the full request (prompt, source, workspace, context), so a
+resumed task rebuilds its exact ``TaskRequest`` - something the ledger, which
+only stores the prompt, could not do.
+
+A flow run that is a task of its own is in flight the same way. Its
+`RunningTask` has `kind` "flow" and the flow's name, and a request that only names it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
+from ledger import CHAT, Run, RunStore, TaskStatus
 from ledger.models import LedgerSource
+from ledger.status import LIVE
 from orchestrator.models import TaskRequest
-from utils.db import open_db_connection
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS running_tasks (
-    task_id          TEXT PRIMARY KEY,
-    prompt           TEXT NOT NULL,
-    source           TEXT NOT NULL,
-    workspace        TEXT NOT NULL DEFAULT '',
-    context          TEXT NOT NULL DEFAULT '',
-    attempt          INTEGER NOT NULL DEFAULT 0,
-    started_at       TEXT NOT NULL,
-    heartbeat_at     TEXT NOT NULL,
-    has_side_effects INTEGER NOT NULL DEFAULT 0,
-    status           TEXT NOT NULL DEFAULT 'running',
-    domain           TEXT NOT NULL DEFAULT 'general',
-    description      TEXT NOT NULL DEFAULT ''
-)
-"""
-
-# Applied idempotently for existing DBs.
-_MIGRATION_ADD_SIDE_EFFECTS = "ALTER TABLE running_tasks ADD COLUMN has_side_effects INTEGER NOT NULL DEFAULT 0"
-_MIGRATION_ADD_STATUS = "ALTER TABLE running_tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'running'"
-_MIGRATION_ADD_DOMAIN = "ALTER TABLE running_tasks ADD COLUMN domain TEXT NOT NULL DEFAULT 'general'"
-_MIGRATION_ADD_DESCRIPTION = "ALTER TABLE running_tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+_LIVE = [status.value for status in LIVE]
+_WORKING = [TaskStatus.RUNNING.value, TaskStatus.RETRYING.value]
 
 
 @dataclass(frozen=True)
 class RunningTask:
-    """One interrupted-or-active task recovered from the registry."""
+    """One interrupted-or-active task from the run record."""
 
     task_id: str
     request: TaskRequest
@@ -66,162 +51,99 @@ class RunningTask:
     status: str = "running"  # "running" | "paused" | "queued" | "retrying"
     domain: str = "general"
     description: str = ""
+    # "chat", or "flow" for a flow run that is a task of its own.
+    kind: str = CHAT
+    run_id: str = ""
+    # The flow a flow run runs. Empty for a chat task.
+    definition: str = ""
 
 
 class RunningTaskStore:
-    """SQLite-backed set of in-flight tasks. All methods are async (off-loop I/O)."""
+    """The tasks in flight in the run record. All methods are async (off-loop I/O)."""
 
-    def __init__(self, db_path: Path) -> None:
-        self._db_path = db_path
-        with open_db_connection(db_path) as conn:
-            conn.execute(_SCHEMA)
-            import contextlib
+    def __init__(self, runs: RunStore | Path) -> None:
+        if not isinstance(runs, RunStore):
+            path = Path(runs)
+            runs = RunStore(path)
+            runs.import_legacy(running_tasks=path)
+        self._runs = runs
 
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute(_MIGRATION_ADD_SIDE_EFFECTS)
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute(_MIGRATION_ADD_STATUS)
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute(_MIGRATION_ADD_DOMAIN)
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute(_MIGRATION_ADD_DESCRIPTION)
+    @property
+    def runs(self) -> RunStore:
+        """The run record this is a view of."""
+        return self._runs
 
     async def mark_running(
         self, task_id: str, request: TaskRequest, *, attempt: int = 0, domain: str = "general"
     ) -> None:
-        """Record (or refresh) a task as in-flight. ``started_at`` is set once."""
-        await asyncio.to_thread(self._mark_running_sync, task_id, request, attempt, domain)
-
-    def _mark_running_sync(self, task_id: str, request: TaskRequest, attempt: int, domain: str = "general") -> None:
-        now = datetime.now(UTC).isoformat()
-        with open_db_connection(self._db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO running_tasks
-                    (task_id, prompt, source, workspace, context, attempt, started_at, heartbeat_at, status, domain)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
-                ON CONFLICT(task_id) DO UPDATE SET
-                    prompt=excluded.prompt,
-                    source=excluded.source,
-                    workspace=excluded.workspace,
-                    context=excluded.context,
-                    attempt=excluded.attempt,
-                    heartbeat_at=excluded.heartbeat_at,
-                    status='running',
-                    domain=excluded.domain
-                """,
-                (
-                    task_id,
-                    request.prompt,
-                    request.source.value,
-                    request.workspace,
-                    request.context,
-                    attempt,
-                    now,
-                    now,
-                    domain,
-                ),
-            )
+        """Record (or refresh) a chat task as in-flight. ``started_at`` is set once."""
+        await asyncio.to_thread(
+            self._runs.open,
+            run_id=task_id,
+            kind=CHAT,
+            task_id=task_id,
+            trigger=request.source.value,
+            input={
+                "prompt": request.prompt,
+                "source": request.source.value,
+                "workspace": request.workspace,
+                "context": request.context,
+            },
+            attempt=attempt,
+            domain=domain,
+        )
 
     async def heartbeat(self, task_id: str) -> None:
         """Advance a task's heartbeat to now. No-op if the task is not registered."""
-        await asyncio.to_thread(self._heartbeat_sync, task_id)
-
-    def _heartbeat_sync(self, task_id: str) -> None:
-        now = datetime.now(UTC).isoformat()
-        with open_db_connection(self._db_path) as conn:
-            conn.execute("UPDATE running_tasks SET heartbeat_at = ? WHERE task_id = ?", (now, task_id))
+        await asyncio.to_thread(self._runs.heartbeat, task_id)
 
     async def mark_side_effect(self, task_id: str) -> None:
         """Flag that this task performed a mutating action (so it is not blindly re-run)."""
-        await asyncio.to_thread(self._mark_side_effect_sync, task_id)
+        await asyncio.to_thread(self._runs.mark_acted, task_id)
 
-    def _mark_side_effect_sync(self, task_id: str) -> None:
-        with open_db_connection(self._db_path) as conn:
-            conn.execute("UPDATE running_tasks SET has_side_effects = 1 WHERE task_id = ?", (task_id,))
-
-    async def mark_paused(self, task_id: str) -> bool:
-        """Pause an initial run or an active recovery attempt."""
-        return await asyncio.to_thread(self._mark_paused_sync, task_id)
-
-    def _mark_paused_sync(self, task_id: str) -> bool:
-        with open_db_connection(self._db_path) as conn:
-            cur = conn.execute(
-                "UPDATE running_tasks SET status = 'paused' WHERE task_id = ? AND status IN ('running', 'retrying')",
-                (task_id,),
+    async def _move(self, task_id: str, status: TaskStatus, expect: list[str], **fields) -> bool:
+        def move() -> bool:
+            run = self._runs.task_run(task_id)
+            return run is not None and (
+                self._runs.set_status(run.run_id, status.value, expect=expect, **fields) is not None
             )
-            return cur.rowcount > 0
+
+        return await asyncio.to_thread(move)
+
+    async def mark_paused(self, task_id: str, reason: str = "") -> bool:
+        """Pause an initial run or an active recovery attempt."""
+        return await self._move(task_id, TaskStatus.PAUSED, _WORKING, reason=reason)
 
     async def mark_running_from_paused(self, task_id: str) -> bool:
         """Transition a paused task back to running. Returns True if found and paused."""
-        return await asyncio.to_thread(self._mark_running_from_paused_sync, task_id)
+        return await self._move(task_id, TaskStatus.RUNNING, [TaskStatus.PAUSED.value], reason="")
 
-    def _mark_running_from_paused_sync(self, task_id: str) -> bool:
-        now = datetime.now(UTC).isoformat()
-        with open_db_connection(self._db_path) as conn:
-            cur = conn.execute(
-                "UPDATE running_tasks SET status = 'running', heartbeat_at = ? WHERE task_id = ? AND status = 'paused'",
-                (now, task_id),
-            )
-            return cur.rowcount > 0
-
-    async def mark_queued(self, task_id: str, *, attempt: int = 0) -> bool:
+    async def mark_queued(self, task_id: str, *, attempt: int = 0, reason: str = "") -> bool:
         """Mark a task as queued waiting for model availability/capacity."""
-        return await asyncio.to_thread(self._mark_queued_sync, task_id, attempt)
-
-    def _mark_queued_sync(self, task_id: str, attempt: int) -> bool:
-        now = datetime.now(UTC).isoformat()
-        with open_db_connection(self._db_path) as conn:
-            cur = conn.execute(
-                "UPDATE running_tasks SET status = 'queued', attempt = ?, heartbeat_at = ? WHERE task_id = ?",
-                (attempt, now, task_id),
-            )
-            return cur.rowcount > 0
+        return await self._move(task_id, TaskStatus.QUEUED, _LIVE, attempt=attempt, reason=reason)
 
     async def mark_retrying_from_queued(self, task_id: str) -> bool:
         """Claim a queued task and expose that its recovery attempt is running."""
-        return await asyncio.to_thread(self._mark_retrying_from_queued_sync, task_id)
+        return await self._move(task_id, TaskStatus.RETRYING, [TaskStatus.QUEUED.value])
 
-    def _mark_retrying_from_queued_sync(self, task_id: str) -> bool:
-        now = datetime.now(UTC).isoformat()
-        with open_db_connection(self._db_path) as conn:
-            cur = conn.execute(
-                "UPDATE running_tasks SET status = 'retrying', heartbeat_at = ? "
-                "WHERE task_id = ? AND status = 'queued'",
-                (now, task_id),
-            )
-            return cur.rowcount > 0
+    async def end(
+        self, task_id: str, status: str, *, reason: str = "", result: str = "", cost_usd: float | None = None
+    ) -> bool:
+        """Record how a task ended. Its row stays, with when it ended and what it cost."""
+        return await self._move(task_id, TaskStatus(status), _LIVE, reason=reason, result=result, cost_usd=cost_usd)
 
     async def list_queued(self) -> list[RunningTask]:
         """Return all queued tasks waiting for execution, oldest first."""
-        rows = await asyncio.to_thread(self._list_queued_sync)
-        return [rt for rt in (self._row_to_task(r) for r in rows) if rt is not None]
-
-    def _list_queued_sync(self) -> list[sqlite3.Row]:
-        with open_db_connection(self._db_path) as conn:
-            return list(
-                conn.execute("SELECT * FROM running_tasks WHERE status = 'queued' ORDER BY started_at ASC").fetchall()
-            )
+        return await self._list([TaskStatus.QUEUED.value])
 
     async def get(self, task_id: str) -> RunningTask | None:
-        """Fetch a single task by ID using an index-backed point query."""
-        row = await asyncio.to_thread(self._get_sync, task_id)
-        return self._row_to_task(row) if row is not None else None
-
-    def _get_sync(self, task_id: str) -> sqlite3.Row | None:
-        with open_db_connection(self._db_path) as conn:
-            return conn.execute(
-                "SELECT * FROM running_tasks WHERE task_id = ? LIMIT 1",
-                (task_id,),
-            ).fetchone()
+        """The task *task_id* while it is in flight."""
+        run = await asyncio.to_thread(self._runs.task_run, task_id)
+        return _task(run) if run is not None else None
 
     async def clear(self, task_id: str) -> None:
-        """Remove a task from the registry once it reaches a terminal state."""
-        await asyncio.to_thread(self._clear_sync, task_id)
-
-    def _clear_sync(self, task_id: str) -> None:
-        with open_db_connection(self._db_path) as conn:
-            conn.execute("DELETE FROM running_tasks WHERE task_id = ?", (task_id,))
+        """Take a task out of flight when nothing recorded how it ended. Its row stays, as cancelled."""
+        await self._move(task_id, TaskStatus.CANCELLED, _LIVE)
 
     async def list_active(self, exclude_task_id: str | None = None) -> list[dict]:
         """Return dicts of currently running tasks, newest first, for agent awareness.
@@ -229,68 +151,59 @@ class RunningTaskStore:
         Each dict contains: task_id, domain, description, started_at, heartbeat_at,
         and status. Pass exclude_task_id to omit the caller's own task.
         """
-
-        def _run() -> list[dict]:
-            with open_db_connection(self._db_path) as conn:
-                rows = conn.execute(
-                    "SELECT task_id, domain, description, started_at, heartbeat_at, status "
-                    "FROM running_tasks WHERE status = 'running' "
-                    "ORDER BY started_at DESC"
-                ).fetchall()
-            result = []
-            for r in rows:
-                if exclude_task_id and r["task_id"] == exclude_task_id:
-                    continue
-                result.append(
-                    {
-                        "task_id": r["task_id"],
-                        "domain": r["domain"],
-                        "description": r["description"],
-                        "started_at": r["started_at"],
-                        "heartbeat_at": r["heartbeat_at"],
-                        "status": r["status"],
-                    }
-                )
-            return result
-
-        return await asyncio.to_thread(_run)
+        running = await self._list([TaskStatus.RUNNING.value])
+        return [
+            {
+                "task_id": task.task_id,
+                "domain": task.domain,
+                "description": task.description,
+                "started_at": task.started_at.isoformat(),
+                "heartbeat_at": task.heartbeat_at.isoformat(),
+                "status": task.status,
+            }
+            for task in reversed(running)
+            if not (exclude_task_id and task.task_id == exclude_task_id)
+        ]
 
     async def list_all(self) -> list[RunningTask]:
-        """Return every registered task, oldest first."""
-        rows = await asyncio.to_thread(self._list_all_sync)
-        return [rt for rt in (self._row_to_task(r) for r in rows) if rt is not None]
+        """Return every task in flight, oldest first."""
+        return await self._list(_LIVE)
 
-    def _list_all_sync(self) -> list[sqlite3.Row]:
-        with open_db_connection(self._db_path) as conn:
-            return list(conn.execute("SELECT * FROM running_tasks ORDER BY started_at ASC").fetchall())
+    async def _list(self, statuses: list[str]) -> list[RunningTask]:
+        runs = await asyncio.to_thread(
+            lambda: self._runs.list_runs(statuses=statuses, owning_only=True, oldest_first=True)
+        )
+        return [_task(run) for run in runs]
 
-    @staticmethod
-    def _row_to_task(row: sqlite3.Row) -> RunningTask | None:
+
+def _task(run: Run) -> RunningTask:
+    """*run* as a task in flight. A flow run's request names the flow; its inputs stay in the record."""
+    if run.kind == CHAT:
         try:
-            source = LedgerSource(row["source"])
+            source = LedgerSource(run.input.get("source", ""))
         except ValueError:
-            logger.warning(
-                "running_tasks: unknown source %r for task %s; defaulting to prompt",
-                row["source"],
-                row["task_id"],
-            )
+            logger.warning("runs: unknown source %r for task %s; using prompt", run.input.get("source"), run.run_id)
             source = LedgerSource.PROMPT
         request = TaskRequest(
-            prompt=row["prompt"],
+            prompt=run.input.get("prompt", ""),
             source=source,
-            workspace=row["workspace"] or "",
-            context=row["context"] or "",
+            workspace=run.input.get("workspace") or "",
+            context=run.input.get("context") or "",
         )
-        domain = str(row["domain"]) if "domain" in row else "general"
-        description = str(row["description"]) if "description" in row else ""
-        return RunningTask(
-            task_id=row["task_id"],
-            request=request,
-            attempt=row["attempt"],
-            started_at=datetime.fromisoformat(row["started_at"]),
-            heartbeat_at=datetime.fromisoformat(row["heartbeat_at"]),
-            has_side_effects=bool(row["has_side_effects"]),
-            status=str(row["status"]),
-            domain=domain,
-            description=description,
-        )
+    else:
+        request = TaskRequest(prompt=run.definition or run.kind, source=LedgerSource.FLOW)
+    started = run.created_at or run.updated_at
+    return RunningTask(
+        task_id=run.work_task_id,
+        request=request,
+        attempt=run.attempt,
+        started_at=datetime.fromisoformat(started),
+        heartbeat_at=datetime.fromisoformat(run.heartbeat_at or started),
+        has_side_effects=run.has_acted,
+        status=run.status,
+        domain=run.domain,
+        description=run.description,
+        kind=run.kind,
+        run_id=run.run_id,
+        definition=run.definition,
+    )

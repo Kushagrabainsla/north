@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # A run stopped at a step: ``paused`` needs you (an error to look at), ``waiting``
 # needs a resource and resumes by itself.
-STOPPED = frozenset({"paused", "waiting"})
+STOPPED = frozenset({"paused", "queued"})
 # How long a waiting run waits before it is tried again. Cooldowns usually end within a minute.
 WAITING_RETRY_SECONDS = 60.0
 # A scheduled run that stops on an error leaves a card with these options. It
@@ -64,7 +64,7 @@ def step_approval_title(flow_name: str) -> str:
 
 
 def _status_for(exc: BaseException) -> str:
-    return "waiting" if missing_resource(exc) else "paused"
+    return "queued" if missing_resource(exc) else "paused"
 
 
 def _waiting_note(exc: BaseException) -> str:
@@ -171,7 +171,7 @@ class FlowRunner:
         started: list[str] = []
         seen_flows: set[str] = set()
         for run in self._store.list_runs(limit=200):
-            if run.status != "waiting" or run.run_id in self._resuming or run.flow_name in seen_flows:
+            if run.status != "queued" or run.run_id in self._resuming or run.flow_name in seen_flows:
                 continue
             seen_flows.add(run.flow_name)
             if (now - datetime.fromisoformat(run.updated_at)).total_seconds() < min_wait_seconds:
@@ -203,7 +203,7 @@ class FlowRunner:
             if run.run_id != keeping
             and not run.test_mode
             and run.run_id not in self._resuming
-            and (run.status == "waiting" or (run.status == "paused" and run.trigger == "schedule"))
+            and (run.status == "queued" or (run.status == "paused" and run.trigger == "schedule"))
         ]
 
     async def replace_asking(self, flow_name: str, *, keeping: str = "") -> list[FlowRun]:

@@ -473,7 +473,7 @@ At most 10 tasks run at once (`MAX_CONCURRENT_TASKS`). A task that waits for you
 
 | Store | Holds |
 |---|---|
-| `running_tasks.db` | One row for each task in flight, with its request and a heartbeat |
+| `runs.db` | One row for each run, a chat task or a flow run: its request, status, position, heartbeat, whether it acted, and how it ended |
 | `tasks/tasks.db` | `agent_runs`, `agent_run_events` and `skill_usage`: each run, its checkpoint, its events and the skills it used |
 | `tasks/<task id>/` | The task's working files |
 | `notes/<task id>/` | Notes and plans to keep; never deleted by cleanup |
@@ -1254,8 +1254,7 @@ Everything is in north's home: `~/.north`, or the folder in `NORTH_HOME`. It is 
   approval_memory.db     <- your decisions and rules, the safe list, north's guesses
   notices.db             <- what north told you
   jobs.db                <- the job queue and schedules
-  flow_runs.db           <- flow runs and their steps
-  running_tasks.db       <- tasks in flight
+  runs.db                <- every run: chat tasks and flow runs, in flight or ended
   tasks/tasks.db         <- agent runs, their events and checkpoints, skill usage
   tasks/{task_id}/       <- a task's working files
   notes/{task_id}/       <- notes and plans to keep, never deleted by cleanup

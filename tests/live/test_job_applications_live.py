@@ -140,7 +140,7 @@ async def _run_test_flow(client: httpx.AsyncClient) -> tuple[dict, list[str]]:
                 )
         runs = (await client.get("/web/api/flow-runs", params={"flow": "job-alert-applications"})).json()
         run = next((r for r in runs if started["run_id"] in (r.get("run_id"), r.get("id"))), None)
-        if run and run.get("status") not in ("running", "waiting"):
+        if run and run.get("status") not in ("running", "retrying", "queued"):
             return run, asked
         await asyncio.sleep(3)
     pytest.fail(f"the run did not end in {RUN_TIMEOUT_S}s; it stopped to ask {len(asked)} times: {asked}")

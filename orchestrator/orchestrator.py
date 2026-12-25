@@ -29,6 +29,7 @@ from inference.cost_tracker import CostTracker
 from inference.exceptions import missing_resource
 from ledger import (
     LIFECYCLE_ACTIONS,
+    TASK_ENDINGS,
     LedgerEntry,
     LedgerFilters,
     LedgerSource,
@@ -383,7 +384,7 @@ class Orchestrator:
         await self._stream_manager.emit_done(task_id)
         return True
 
-    async def _stop_task(self, task_id: str) -> bool:
+    async def _stop_task(self, task_id: str, *, status: str = TaskStatus.CANCELLED.value, reason: str = "") -> bool:
         """End a task for good, whatever state it is in; False when there is no such task in flight.
 
         Stops a running pipeline, and for one that is not running (paused, or
@@ -405,10 +406,8 @@ class Orchestrator:
             return False
         if running is not None and not running.done():
             running.cancel()
-        if self._tracked_router:
-            self._tracked_router.pop_task_cost(task_id)
-        if self._running_task_store is not None:
-            await self._running_task_store.clear(task_id)
+        cost = self._tracked_router.pop_task_cost(task_id) if self._tracked_router else None
+        await self._record_end(task_id, status, reason=reason, cost_usd=cost)
         self._inbox.close(task_id)
         self._requests.pop(task_id, None)
         self._release_pending_cards(task_id)
@@ -773,7 +772,7 @@ class Orchestrator:
 
     async def cancel_stuck_task(self, task_id: str) -> bool:
         """Fail a task the watchdog found stalled: record why, then cancel it."""
-        if not await self._stop_task(task_id):
+        if not await self._stop_task(task_id, status=TaskStatus.FAILED.value, reason="stuck_timeout"):
             return False
         await self._journal.record(
             task_id,
@@ -875,6 +874,7 @@ class Orchestrator:
         if not self._north_settings.default_model.auto:
             msg += " The default row uses a chosen model, so this is used only when that row is set to Auto."
         await self._journal.record(task_id, "agent_completed", agent="orchestrator", output=msg, event="task_completed")
+        await self._record_end(task_id, TaskStatus.COMPLETED.value)
         await self._stream_manager.emit_done(task_id)
         return True
 
@@ -1003,6 +1003,13 @@ class Orchestrator:
         )
         logger.error("Task %s needs attention (%s is missing): %s: %s", task_id, resource, reason, error)
         await self._record_task_needs_attention(task_id, reason, error_type=error_type, duration_ms=duration_ms)
+
+    async def _record_end(self, task_id: str, status: str, *, reason: str = "", cost_usd: float | None = None) -> None:
+        """Write how the task ended into its run record. The row stays; it is no longer in flight."""
+        if self._running_task_store is None:
+            return
+        with contextlib.suppress(Exception):
+            await self._running_task_store.end(task_id, status, reason=reason or "", cost_usd=cost_usd)
 
     async def _has_acted(self, task_id: str) -> bool:
         """Whether *task_id* has begun to change something, so running it again could repeat that."""
@@ -1157,6 +1164,7 @@ class Orchestrator:
         duration_ms = int((time.monotonic() - task_start) * 1000)
         task_cost_usd = self._tracked_router.pop_task_cost(task_id) if self._tracked_router else 0.0
         action = "task_cancelled" if status == LedgerStatus.CANCELLED else "task_failed"
+        await self._record_end(task_id, TASK_ENDINGS[action], reason=output, cost_usd=task_cost_usd)
         await self._journal.write(
             LedgerEntry.new(
                 source=LedgerSource.SYSTEM,
@@ -1180,6 +1188,7 @@ class Orchestrator:
     ) -> None:
         """Park exhausted work visibly instead of burying it as a completed skip."""
         task_cost_usd = self._tracked_router.pop_task_cost(task_id) if self._tracked_router else 0.0
+        await self._record_end(task_id, TaskStatus.NEEDS_ATTENTION.value, reason=reason, cost_usd=task_cost_usd)
         await self._journal.write(
             LedgerEntry.new(
                 source=LedgerSource.SYSTEM,
@@ -1246,6 +1255,9 @@ class Orchestrator:
         if task_id in self._blocked_tasks and err is None:
             err = "blocked"
         self._blocked_tasks.discard(task_id)
+        await self._record_end(
+            task_id, TASK_ENDINGS[action], reason=failure.reason if failure is not None else "", cost_usd=task_cost_usd
+        )
         await self._journal.write(
             LedgerEntry.new(
                 source=LedgerSource.SYSTEM,

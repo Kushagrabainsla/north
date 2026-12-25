@@ -314,7 +314,7 @@ class CreateFlowTool(Tool):
             # The edit failed its test: what was live stays live.
             await asyncio.to_thread(_write_flow, directory, path, previous)
             self._registry.reload()
-            if run.status in {"paused", "waiting"}:
+            if run.status in {"paused", "queued"}:
                 self._runner.discard(run.run_id)
             kept = "The previous version is live again."
         else:
