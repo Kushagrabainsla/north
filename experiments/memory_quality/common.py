@@ -56,7 +56,7 @@ def provider_keys(env_text: str) -> str:
 def make_home(home: Path, memory_from: Path) -> None:
     """A test home: the model login, provider keys, safe settings without browser profiles, and the memory copy.
 
-    Nothing else is copied: no mcp.json, jobs.db, flows, Telegram token or secrets.json.
+    Nothing else is copied: no mcp.json, jobs.db, flows or secrets.json.
     """
     (home / "credentials").mkdir(parents=True)
     shutil.copy2(REAL_HOME / LOGIN, home / LOGIN)

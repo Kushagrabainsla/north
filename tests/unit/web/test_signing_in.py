@@ -102,3 +102,14 @@ def test_norths_home_is_made_private() -> None:
     keep_home_private()
 
     assert settings.north_home.stat().st_mode & 0o777 == 0o700
+
+
+def test_starting_north_removes_the_telegram_token_an_older_install_saved() -> None:
+    """`keep_home_private` runs at every start, so an existing machine is cleaned without `north reset`."""
+    env = settings.north_home / ".env"
+    kept = env.read_text(encoding="utf-8") if env.exists() else ""
+    env.write_text(f"{kept}NORTH_TELEGRAM_BOT_TOKEN=123456:ABC-def\n", encoding="utf-8")
+
+    keep_home_private()
+
+    assert env.read_text(encoding="utf-8") == kept

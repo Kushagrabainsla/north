@@ -61,7 +61,7 @@ def _free_port() -> int:
 
 
 def provider_keys(env_text: str) -> str:
-    """Only the lines that let north reach a model. A copied Telegram token would fight the user's own north."""
+    """Only the lines that let north reach a model. Nothing else in the user's .env is copied."""
     return "".join(f"{line}\n" for line in env_text.splitlines() if re.match(r"NORTH_\w+_API_KEY=", line.strip()))
 
 

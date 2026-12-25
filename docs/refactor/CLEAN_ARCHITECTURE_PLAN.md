@@ -62,10 +62,9 @@ src/north/
     tools/
     gateways/
     mcp/
-  interfaces/             # CLI, HTTP, Telegram adapters
+  interfaces/             # CLI and HTTP adapters
     cli/
     http/
-    telegram/
 frontend/                 # React/Vite application only
 ```
 
