@@ -8,7 +8,7 @@ This package is the north dashboard. It has two halves: FastAPI routes in `web/*
 
 | File | Key names | What it does |
 |---|---|---|
-| `api.py` | `router` (`/web/api`), `session_router` (`/web`), `configure`, `WebRuntime` | The main routes: sessions and turns, tasks, notices, approvals, memory, unattended rules, providers, Telegram, files (artifacts), system facts and the Home page data. It includes the routers of the files below. |
+| `api.py` | `router` (`/web/api`), `session_router` (`/web`), `configure`, `WebRuntime` | The main routes: sessions and turns, tasks, notices, approvals, memory, unattended rules, providers, files (artifacts), system facts and the Home page data. It includes the routers of the files below. |
 | `extensions.py` | `router`, `start_flow_run`, `FlowRunRequest` | Skills, tools, flow definitions, flow runs and schedules, setup, and browser profiles. |
 | `views.py` | `router` | The Views page: opens a view from `views/`, reads its data, and runs a part's flow or tool call for the user. |
 | `secrets_panel.py` | `router` | The Secrets panel. It lists names and notes, and adds, replaces and removes values. No route returns a value. |
@@ -29,7 +29,7 @@ This package is the north dashboard. It has two halves: FastAPI routes in `web/*
 | `src/views.tsx` | Draws a view that north made (A2UI v0.9 messages) with kit parts. |
 | `src/api.ts`, `src/hooks.ts` | `fetch` helpers with the CSRF header, and `useResource` for polled data. |
 | `src/pages/` | One file per page: `Dashboard` (Home), `Approvals` (the Inbox), `Chat` (Sessions), `Tasks`, `Flows`, `Artifacts` (Files), `Memory`, `Skills`, `Tools`, `Views`, `System`, `Settings`, `Setup`. `readiness.tsx`, beside `pages/`, holds "How well north knows you", opened from Settings. Pure logic sits beside them (`flowsView.ts`, `liveSteps.ts`). |
-| `src/connections.tsx`, `src/browserProfiles.tsx`, `src/mcpServers.tsx` | One panel for each thing north connects to: AI providers, coding agents, Telegram, secrets, browser profiles and MCP servers. Each panel also exports a summary for its row. The Settings page lists the six as rows under **Connections**, and a row opens its panel in a `Modal`. Setup shows the same panels for its steps (providers, coding agents, browser profiles, Telegram). |
+| `src/connections.tsx`, `src/browserProfiles.tsx`, `src/mcpServers.tsx` | One panel for each thing north connects to: AI providers, coding agents, secrets, browser profiles and MCP servers. Each panel also exports a summary for its row. The Settings page lists the five as rows under **Connections**, and a row opens its panel in a `Modal`. Setup shows the same panels for its steps (providers, coding agents, browser profiles). |
 | Other `src/*.ts(x)` | The command palette, dialogs, notices, the Inbox count, schedule forms, and music sync for lights (`listen.ts`, `music.ts`). |
 | `src/*.test.ts`, `src/pages/*.test.ts` | Vitest tests. |
 

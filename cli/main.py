@@ -232,8 +232,8 @@ _YOLO = False
 def _apply_yolo() -> None:
     """Switch north to yolo through the settings API, as `/autonomy yolo` does anywhere.
 
-    The mode belongs to north, not to this terminal: Telegram and the dashboard
-    run under it too, and it stays until someone sets another mode.
+    The mode belongs to north, not to this terminal: the dashboard
+    runs under it too, and it stays until someone sets another mode.
     """
     if not _YOLO:
         return
@@ -1630,7 +1630,7 @@ app.add_typer(config_app, name="config")
 
 @app.command("setup")
 def setup_interactive() -> None:
-    """Interactive setup wizard to configure API keys, Telegram, and system settings."""
+    """Interactive setup wizard to configure API keys."""
     from config.settings import settings
 
     env_file = settings.north_home / ".env"
@@ -1648,7 +1648,7 @@ def setup_interactive() -> None:
             return f" [dim](current: {val[:6]}...{val[-4:]})[/dim]"
         return f" [dim](current: {val})[/dim]"
 
-    # 1. Inference Provider Keys
+    # Inference Provider Keys
     openrouter = typer.prompt(
         f"  OpenRouter API Key{_hint(settings.openrouter_api_key)}",
         default=settings.openrouter_api_key or "",
@@ -1670,26 +1670,6 @@ def setup_interactive() -> None:
     ).strip()
     if gemini:
         _update_env_file(env_file, "NORTH_GEMINI_API_KEY", gemini)
-
-    # 2. Telegram Gateway Setup
-    _console.print()
-    setup_tg = typer.confirm("  Configure Telegram Bot integration?", default=bool(settings.telegram_bot_token))
-    if setup_tg:
-        tg_token = typer.prompt(
-            f"  Telegram Bot Token (from @BotFather){_hint(settings.telegram_bot_token)}",
-            default=settings.telegram_bot_token or "",
-            show_default=False,
-        ).strip()
-        if tg_token:
-            _update_env_file(env_file, "NORTH_TELEGRAM_BOT_TOKEN", tg_token)
-
-        tg_chat = typer.prompt(
-            f"  Allowed Telegram Chat/User ID{_hint(settings.telegram_allowed_chat_ids)}",
-            default=settings.telegram_allowed_chat_ids or "",
-            show_default=False,
-        ).strip()
-        if tg_chat:
-            _update_env_file(env_file, "NORTH_TELEGRAM_ALLOWED_CHAT_IDS", tg_chat)
 
     _console.print()
     typer.secho(f"  ✓ Configuration saved to {env_file}", fg=typer.colors.GREEN, bold=True)
@@ -2082,7 +2062,7 @@ _RESET_WIPES = (
     "mcp.json",
     "cooldowns.json",
     "rate_limit_status.json",
-    "telegram_waits.json",
+    "telegram_waits.json",  # left by a north that had Telegram
     "docker-compose.yml",
     "*.txt",
     ".DS_Store",

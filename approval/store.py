@@ -165,7 +165,7 @@ class ApprovalStore:
             raise ValueError("information notifications do not belong in the approval store")
         # Scrubbed on the way in, not on the way to disk. The queue is read by
         # the web UI and the notifiers as well as written to SQLite, so a card
-        # redacted only at `_write` would still hand a credential to Telegram.
+        # redacted only at `_write` would still hand a credential to a notifier.
         card = card.scrubbed()
         self._cards[card.id] = card
         self._events[card.id] = asyncio.Event()
@@ -254,7 +254,7 @@ class ApprovalStore:
         if card is None or card.status != _PENDING:
             return False
         if card.secret_names:
-            # A reply to a secret card can be the secret itself, typed in Telegram or the chat. Every
+            # A reply to a secret card can be the secret itself, typed in the terminal or the chat. Every
             # way a card is answered passes here, so here the reply is dropped: the card keeps only
             # whether the secret store now holds each name (`Card.secrets_saved`).
             status, chosen_option, values = _secret_outcome(card, status)
@@ -262,7 +262,7 @@ class ApprovalStore:
         if decided_by:
             update["decided_by"] = decided_by
         if card.asks_several and not values:
-            values = card.answers_in(chosen_option)  # one message from Telegram or the terminal
+            values = card.answers_in(chosen_option)  # one message from the terminal
         if card.fields:
             update["response"] = card.merge_response(values)
         if card.asks_several:

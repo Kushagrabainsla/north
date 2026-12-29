@@ -42,7 +42,7 @@ class _Queue:
 
 @pytest.fixture
 def home(tmp_path: Path) -> dict:
-    """A dashboard-only install: no TUI, Telegram or macOS notifier, and no model."""
+    """A dashboard-only install: no TUI, no notifier, and no model."""
     notices = NoticeStore(tmp_path / "notices.db")
     ledger = SQLiteLedgerWriter(tmp_path / "ledger.db")
     approvals = Approvals(approval_policy(), UserInteraction(ApprovalStore(), notices=notices, ledger=ledger))

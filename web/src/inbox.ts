@@ -14,7 +14,7 @@ export interface StoppedRun {
 }
 
 /** A flow run stops for you when it is paused or waiting; it then needs a Resume or a Discard. */
-export const runNeedsYou = (run: { status: string }) => run.status === "paused" || run.status === "waiting";
+export const runNeedsYou = (run: { status: string }) => run.status === "paused" || run.status === "queued";
 
 /** Oldest first: the item that waited longest is the one most likely forgotten. */
 export function oldestFirst<T>(items: T[], when: (item: T) => string): T[] {

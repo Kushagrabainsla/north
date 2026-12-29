@@ -58,6 +58,7 @@ def test_a_task_waiting_on_you_holds_no_concurrency_slot() -> None:
     orchestrator._approval_store = store
     orchestrator._interaction = None
     orchestrator._active_tasks = {f"t{i}": object() for i in range(MAX_CONCURRENT_TASKS)}
+    orchestrator._asking_you = {}  # no run waits on a card without its task id
     store.add(_card("t0"))
 
     assert orchestrator._working_tasks() == MAX_CONCURRENT_TASKS - 1

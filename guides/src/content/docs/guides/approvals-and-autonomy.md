@@ -23,7 +23,6 @@ A command that writes only to its task's own folders, with no network, also runs
 
 - **Dashboard:** in the session where the task runs, and in the **Inbox** in the sidebar.
 - **Terminal:** in the conversation, when you run `north`.
-- **Telegram:** if you connected a bot, north sends each card to each allowed user id. This is also true while the dashboard or the terminal is open.
 
 The **Inbox** has three tabs:
 
@@ -58,10 +57,6 @@ In the terminal, type `y` or `1` to approve. Type `n` or `2` to reject.
 To reject with a reason, type `n`, a space and the reason.
 For a question, type the number of an option or your own answer.
 
-In Telegram, tap **Approve** or **Reject** under the card.
-For a question, send your answer as a message.
-To see recent decisions, send `/decisions`.
-
 ### A card that asks for a password or key
 
 When a tool needs a password, an API key or a login, north shows a card labelled **North needs a secret**.
@@ -73,7 +68,7 @@ north's model sees only the names, never the values.
 Click **Not now** to skip. north then tells you which secret is still missing.
 
 Type a secret only on the dashboard.
-In Telegram and in the terminal, the card says where to type it. If you send a secret there as an answer, north does not keep it and does not show it to its model.
+In the terminal, the card says where to type it. If you send a secret there as an answer, north does not keep it and does not show it to its model.
 No approval mode answers this card for you, not even `yolo`.
 
 ## Make an answer a rule
@@ -143,10 +138,10 @@ Use `yolo` only when you accept every action north takes.
 To set the mode, do one of these steps:
 
 - In the dashboard, open **Settings**. In the **Autonomy** panel, click a mode.
-- In the terminal or in Telegram, send `/autonomy <mode>`, for example `/autonomy safe`. Send `/autonomy` alone to see the current mode and all the modes.
+- In the terminal, send `/autonomy <mode>`, for example `/autonomy safe`. Send `/autonomy` alone to see the current mode and all the modes.
 - To switch to yolo when you start north, run `north --yolo`.
 
-The mode applies to all of north: the dashboard, the terminal and Telegram.
+The mode applies to all of north: the dashboard and the terminal.
 It stays until you set a different mode.
 To see the current mode, run `north status`.
 

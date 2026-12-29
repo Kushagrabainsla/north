@@ -17,7 +17,6 @@ _SOURCE_DIRS = (
     "config",
     "context",
     "flows",
-    "gateways",
     "inference",
     "jobs",
     "ledger",

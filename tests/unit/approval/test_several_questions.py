@@ -3,7 +3,7 @@
 Setting up a flow asked its open choices one `ask_user` call at a time, or as a numbered
 list in one question's text that the user answered in one box. Now each question is a
 field of one card: the dashboard shows them with their options as buttons and one Send
-answers button, Telegram and the terminal take one line per question, and the agent gets
+answers button, the terminal takes one line per question, and the agent gets
 every answer back at once. The answers are the card's `chosen_option` too, so the ledger,
 past decisions and a task that starts over read them all.
 """
@@ -18,7 +18,6 @@ from agents.models import AgentPayload
 from agents.schemas import ASK_USER_SCHEMA
 from approval.models import ApprovalDecision, Card, CardField, CardType
 from approval.store import ApprovalStore
-from approval.telegram import TelegramNotifier
 from cli.tui import _question_text
 from config.approval_mode import YES_ANSWER, ApprovalMode
 from ledger import LedgerSource
@@ -78,7 +77,7 @@ async def test_one_message_with_a_line_per_question_answers_each(tmp_path: Path)
     store = ApprovalStore()
     asking, card = await _asked(tmp_path, store)
 
-    store.resolve(card.id, "answered", chosen_option="1. 3\n2. ~/Reading", decided_by="you")  # Telegram
+    store.resolve(card.id, "answered", chosen_option="1. 3\n2. ~/Reading", decided_by="you")  # the terminal
 
     answers = [item["answer"] for item in json.loads(await asking)["answers"]]
     assert answers == ["Recurring", "~/Reading"]
@@ -156,13 +155,10 @@ async def test_your_answers_are_learned_as_one_clarification() -> None:
     assert "When should this flow run? → Recurring" in entry.input and "Which folder? → ~/Reading" in entry.input
 
 
-def test_telegram_and_the_tui_number_the_questions_and_say_how_to_answer() -> None:
+def test_the_tui_numbers_the_questions_and_says_how_to_answer() -> None:
     card = _card()
-    telegram = TelegramNotifier._render(card)
     tui = _question_text({"question": card.message, "fields": [f.model_dump(mode="json") for f in card.fields]})
 
-    assert "1. When should this flow run?\n    1) Manual only\n    2) Recurring\n2. Which folder?" in telegram
-    assert "one line per question" in telegram
     assert "1. When should this flow run?   1) Manual only / 2) Recurring" in tui
     assert "separated by ;" in tui
 

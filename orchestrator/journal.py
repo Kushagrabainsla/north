@@ -18,6 +18,7 @@ from typing import Any
 
 from ledger.base import LedgerWriter
 from ledger.models import TASK_ENDINGS, LedgerEntry, LedgerSource, LedgerStatus
+from ledger.status import LIFECYCLE_ACTIONS
 from orchestrator.stream import EventStreamManager
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,36 @@ class TaskJournal:
         self._ledger = ledger
         self._stream_manager = stream_manager
         self._on_ended: list[Callable[[str], object]] = []
+        # The start row of each quiet task (north's own upkeep), kept back until the task stops.
+        self._held: dict[str, LedgerEntry] = {}
+
+    def hold(self, start: LedgerEntry) -> None:
+        """Keep a quiet task's start row back. It is written when the task stops, and dropped when it completes.
+
+        North's own scheduled upkeep runs about 300 times a week. One that
+        finishes is not work to list, so it leaves no task rows. One that stops
+        asks you to resume or discard it, so from that stop on it is recorded
+        like any task: its start row first, then every lifecycle row.
+        """
+        if start.task_id:
+            self._held[start.task_id] = start
+
+    def is_quiet(self, task_id: str) -> bool:
+        return task_id in self._held
+
+    async def _write_held(self, entry: LedgerEntry) -> bool:
+        """Deal with a quiet task's held start row before *entry*; False when *entry* is not to be written."""
+        held = self._held.get(entry.task_id or "")
+        if held is None:
+            return True
+        if entry.action not in LIFECYCLE_ACTIONS:
+            # A flow's note about a step belongs to the task's rows, and a quiet task has none yet.
+            return entry.source is not LedgerSource.FLOW
+        del self._held[held.task_id or ""]
+        if entry.action == "task_completed" and not entry.error_type:
+            return False
+        await self._ledger.write(held)
+        return True
 
     def when_ended(self, callback: Callable[[str], object]) -> None:
         """Call *callback* with a task's id once its ending row is in the ledger.
@@ -57,6 +88,8 @@ class TaskJournal:
     async def write(self, entry: LedgerEntry) -> None:
         """Ledger write with error logging; safe to fire-and-forget."""
         try:
+            if not await self._write_held(entry):
+                return
             await self._ledger.write(entry)
         except Exception as exc:
             logger.error("Ledger write failed task=%s action=%s: %s", entry.task_id, entry.action, exc)

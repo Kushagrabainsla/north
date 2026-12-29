@@ -69,15 +69,6 @@ def test_the_log_rotates_when_the_server_writes_it(tmp_path, monkeypatch) -> Non
     assert len(list(tmp_path.glob("north.log*"))) <= 6
 
 
-def test_telegram_bot_token_is_removed_from_exception_url() -> None:
-    text = "POST https://api.telegram.org/bot123456:ABC-def_ghi/sendMessage returned 401"
-
-    cleaned = redact(text)
-
-    assert "123456:ABC-def_ghi" not in cleaned
-    assert "https://api.telegram.org/bot[redacted]/sendMessage" in cleaned
-
-
 def test_auth_headers_query_parameters_and_url_passwords_are_removed() -> None:
     text = "Authorization: Bearer x https://alice:hunter2@example.test/data?view=full&api_key=top-secret&limit=10"
 
@@ -120,7 +111,7 @@ def test_structured_values_use_secret_field_names_without_hiding_metrics() -> No
 
 def test_json_formatter_redacts_message_extra_fields_and_traceback() -> None:
     try:
-        raise RuntimeError("request failed at https://api.telegram.org/bot123:token-value/getMe")
+        raise RuntimeError("request failed at https://alice:token-value@example.test/getMe")
     except RuntimeError:
         exc_info = sys.exc_info()
 
@@ -152,14 +143,14 @@ def test_third_party_formatter_is_redacted_after_rendering() -> None:
         __file__,
         1,
         "GET %s",
-        ("https://api.telegram.org/bot123:token-value/getMe",),
+        ("https://alice:token-value@example.test/getMe",),
         None,
     )
 
     rendered = formatter.format(record)
 
     assert "token-value" not in rendered
-    assert "GET https://api.telegram.org/bot[redacted]/getMe" in rendered
+    assert "GET https://alice:[redacted]@example.test/getMe" in rendered
 
 
 def test_existing_third_party_handlers_are_wrapped() -> None:

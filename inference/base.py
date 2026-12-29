@@ -112,7 +112,7 @@ class InferenceRouter(ABC):
 
         A router that cannot tell ignores it. Startup calls this on whatever router it builds.
         Only `ModelDispatcher` had it, so a scripted router failed startup with AttributeError,
-        and the live Telegram test waited out its ten minutes every night from 2026-10-29
+        and a live test waited out its ten minutes every night from 2026-10-29
         (issue #82, item 6).
         """
         del sink

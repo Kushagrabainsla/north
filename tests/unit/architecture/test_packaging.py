@@ -27,7 +27,6 @@ REQUIRED_PACKAGES = (
     "cli",
     "config",
     "context",
-    "gateways",
     "inference",
     "jobs",
     "ledger",

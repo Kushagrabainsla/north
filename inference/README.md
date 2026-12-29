@@ -45,7 +45,6 @@ router in `routing/` selects the model from facts that `facts/` downloads from c
   changes, then `CostTracker.set_inner`. `web/api.py` and `cli/main.py` read
   `PROVIDER_DEFINITIONS` for provider setup.
 - CLI: `north routing` reads `DecisionLog`, and `north limits` calls `format_status_table`.
-  `gateways/telegram.py` calls `format_status_markdown`.
 - Public interface: `__all__` in `inference/__init__.py`. Most callers also import
   `inference.models`, `inference.exceptions` and `inference.registry` directly.
 

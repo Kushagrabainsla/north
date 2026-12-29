@@ -19,7 +19,6 @@ from agents.models import AgentPayload
 from agents.schemas import REQUEST_SECRET_SCHEMA
 from approval.models import ApprovalDecision, Card, CardField, CardFieldType, CardType
 from approval.store import ApprovalStore
-from approval.telegram import TelegramNotifier
 from config import secret_store
 from config.approval_mode import ApprovalMode
 from tests.conftest import StubDecider, deciding, wait_until
@@ -85,7 +84,7 @@ async def test_the_value_saved_on_the_card_reaches_the_store_and_the_model_sees_
 
 
 async def test_a_value_typed_as_the_answer_is_never_kept_anywhere(tmp_path: Path) -> None:
-    """Telegram, the terminal and the chat send a reply as text; for a secret card the text is dropped."""
+    """The terminal and the chat send a reply as text; for a secret card the text is dropped."""
     store = ApprovalStore(tmp_path / "approvals.db")
     agent = _agent(tmp_path, ApprovalMode.ASK, StubDecider(None), store)
     orch = _orchestrator(store)
@@ -226,15 +225,6 @@ async def test_saving_checks_the_card_and_the_value() -> None:
 
     assert store.get(card.id).status == "pending"
     assert secret_store.store().value("kasa_password") is None
-
-
-def test_telegram_sends_the_user_to_the_dashboard_and_asks_for_no_value() -> None:
-    text = TelegramNotifier._render(_secret_card("kasa_password"))
-
-    assert WHY in text
-    assert "kasa_password" in text
-    assert "do not send" in text.lower()
-    assert "Reply with your answer" not in text and "reply with your own" not in text
 
 
 def test_the_terminal_says_where_to_type_it_and_asks_for_no_value() -> None:

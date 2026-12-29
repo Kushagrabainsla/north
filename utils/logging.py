@@ -38,7 +38,7 @@ from utils.secrets import blank_query_values, redact, redact_for_logging
 # ---------------------------------------------------------------------------
 
 _task_id_var: ContextVar[str] = ContextVar("task_id", default="")
-_CHATTY_LIBRARIES = ("httpx", "httpcore", "aiogram.event")
+_CHATTY_LIBRARIES = ("httpx", "httpcore")
 
 # Set by `north start`, which leaves the server to write north.log itself so it can rotate it.
 LOG_TO_HOME_ENV = "NORTH_LOG_TO_HOME"

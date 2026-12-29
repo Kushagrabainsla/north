@@ -149,7 +149,7 @@ north comes with these flows. You can run them and see their runs, but you canno
 
 | Flow | What it does | When it runs |
 | --- | --- | --- |
-| `waiting-cards-reminder` | Tells you on Telegram and your other channels which cards still wait for your answer. It sends nothing when nothing waits. | Each day at 09:00 |
+| `waiting-cards-reminder` | Tells you in the terminal which cards still wait for your answer. It sends nothing when nothing waits. | Each day at 09:00 |
 | `rules-to-confirm` | Asks you about actions that the approval model decided for you more than once, in the same way. Your answer makes a rule. | Each day at 08:00 |
 | `reminder` | Gives you the text of a reminder at its time. Each reminder is a schedule of this flow. To make one, ask north in a session. | At each reminder's time |
 | `fact-upkeep` | Stops recalling facts whose last day has passed, and writes your profile again from the facts. | Each day at 00:05 |

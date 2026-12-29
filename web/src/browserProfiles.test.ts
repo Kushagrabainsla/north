@@ -56,7 +56,7 @@ describe("browser profile presentation", () => {
     expect(titles).toEqual(["Models", "Autonomy", "Time zone", "Connections"]);
     // Each connection is one row of the Connections panel. Its panel opens in a modal.
     const rows = [...markup.matchAll(/class="kit-row-open">.*?<b>(.*?)<\/b>/g)].map(match => match[1]);
-    expect(rows).toEqual(["AI providers", "Coding agents", "Browser profiles", "Telegram", "MCP servers", "Secrets"]);
+    expect(rows).toEqual(["AI providers", "Coding agents", "Browser profiles", "MCP servers", "Secrets"]);
     expect(markup).toContain(">None yet</span>");
   });
 

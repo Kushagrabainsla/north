@@ -1,8 +1,8 @@
-"""The webhook route: how Telegram and outside services submit tasks.
+"""The webhook route: how outside services submit tasks.
 
 It had no test, and from the per-app wiring refactor on it answered every submission with a 500 because it
-never bound the app's services to the request. Telegram submits through it, so Telegram tasks failed for a
-month with nothing said to the user.
+never bound the app's services to the request. Tasks sent through it failed for a month with nothing said
+to the user.
 """
 
 from __future__ import annotations
@@ -41,17 +41,17 @@ def client(orchestrator):
 
 async def test_a_submission_with_the_secret_becomes_a_task(client, orchestrator) -> None:
     response = await client.post(
-        "/orchestrator/webhooks/telegram", json={"prompt": "hello"}, headers={"X-Webhook-Secret": load_secret()}
+        "/orchestrator/webhooks/github", json={"prompt": "hello"}, headers={"X-Webhook-Secret": load_secret()}
     )
 
     assert response.status_code == 202, response.text
-    assert response.json() == {"task_id": "t-1", "status": "queued", "source": "telegram"}
+    assert response.json() == {"task_id": "t-1", "status": "queued", "source": "github"}
     [request] = orchestrator.submitted
-    assert request.prompt == "[webhook:telegram] hello" and request.source is LedgerSource.WEBHOOK
+    assert request.prompt == "[webhook:github] hello" and request.source is LedgerSource.WEBHOOK
 
 
 async def test_a_submission_without_the_secret_is_refused_and_starts_nothing(client, orchestrator) -> None:
-    response = await client.post("/orchestrator/webhooks/telegram", json={"prompt": "hello"})
+    response = await client.post("/orchestrator/webhooks/github", json={"prompt": "hello"})
 
     assert response.status_code == 401
     assert orchestrator.submitted == []
@@ -59,7 +59,7 @@ async def test_a_submission_without_the_secret_is_refused_and_starts_nothing(cli
 
 async def test_a_submission_can_name_its_workspace(client, orchestrator, tmp_path) -> None:
     response = await client.post(
-        "/orchestrator/webhooks/telegram",
+        "/orchestrator/webhooks/github",
         json={"prompt": "hello", "workspace": str(tmp_path)},
         headers={"X-Webhook-Secret": load_secret()},
     )
@@ -71,7 +71,7 @@ async def test_a_submission_can_name_its_workspace(client, orchestrator, tmp_pat
 @pytest.mark.parametrize("bad", ["/no/such/folder", __file__])
 async def test_a_workspace_that_is_not_a_folder_is_refused_and_starts_nothing(client, orchestrator, bad) -> None:
     response = await client.post(
-        "/orchestrator/webhooks/telegram",
+        "/orchestrator/webhooks/github",
         json={"prompt": "hello", "workspace": bad},
         headers={"X-Webhook-Secret": load_secret()},
     )

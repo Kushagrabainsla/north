@@ -35,8 +35,6 @@ from approval.interaction import UserInteraction
 from approval.policy import ApprovalPolicy
 from approval.readiness import Readiness
 from approval.rejections import RejectionLog
-from approval.store import ApprovalStore
-from approval.telegram import TelegramNotifier
 from approval.unattended import UnattendedPolicy
 from approval.unattended_rules import UnattendedRuleStore
 from bootstrap.onboarding import bootstrap_paused, run_bootstrap_if_needed
@@ -50,9 +48,6 @@ from config.server_url import listening_url, server_url
 from config.settings import settings
 from config.strategy import NorthSettings, WorkKind
 from flows import FlowRegistry, FlowRunStore
-from gateways.telegram import TelegramGateway
-from gateways.telegram_api import bot_username as telegram_bot_username
-from gateways.telegram_outbox import TelegramOutbox
 from jobs.exceptions import JobNeedsAttention, JobNeverStarted
 from jobs.models import Job, JobStatus, late_note
 from jobs.scheduler import V1_CRON_ENTRIES, CronScheduler, merge_entries, next_firing, provision_default_schedules
@@ -80,11 +75,10 @@ from orchestrator.coding_workspaces import GitWorkspaces
 from orchestrator.constants import WATCHDOG_POLL_INTERVAL_SECONDS
 from orchestrator.exceptions import TaskCapacityError
 from orchestrator.failure_handler import FailureHandler
-from orchestrator.flow_tasks import FlowTaskRecord
 from orchestrator.idle_update import IdleUpdate
 from orchestrator.north_star import NorthStarChecker
 from orchestrator.orchestrator import Orchestrator
-from orchestrator.reconcile import recover_interrupted_tasks
+from orchestrator.reconcile import pause_cut_off_runs, recover_interrupted_tasks
 from orchestrator.verify_command import detect_verify_command
 from orchestrator.watchdog import watch_stuck_tasks
 from policies.self_edit import SelfEditPolicy
@@ -124,7 +118,7 @@ from tools.universal.use_flow import UseFlowTool
 from tools.universal.use_skill import UseSkillTool
 from utils.logging import LOG_TO_HOME_ENV, configure_structured_logging
 from utils.runtime_resources import builtin_skills_dir, web_dist_dir
-from utils.tasks import drain, spawn
+from utils.tasks import drain
 from utils.time import format_local, localnow, utcnow
 from utils.version import NORTH_VERSION
 from web.api import configure as configure_web
@@ -161,16 +155,9 @@ def _validate_config() -> None:
 
 
 def _attach_tui_notifier(deps) -> None:
-    # The chain, outermost first:
-    #
-    #   BatchingNotifier   coalesce a burst of prepared work into one alert
-    #   TelegramNotifier   reach the operator when they are not at the keyboard
-    #   TerminalNotifier   last resort, and what an unconfigured install uses
-    #
-    # Telegram sits inside the batcher deliberately: north finishing eight job
-    # applications is one event in the user's day, not eight phone buzzes.
-    # An open page or TUI does not silence it: connected is not the same as seen.
-    deps.notifier = BatchingNotifier(TelegramNotifier(fallback=deps.notifier, outbox=TelegramOutbox()))
+    # A burst of prepared work is one alert: north finishing eight job applications
+    # is one event in the user's day, not eight.
+    deps.notifier = BatchingNotifier(deps.notifier)
 
 
 async def _fetch_page(url: str) -> Page:
@@ -480,7 +467,6 @@ def _configure_routers(
         tool_registry=tool_registry,
         mcp_manager=getattr(deps, "mcp_manager", None),
         codex_credentials_factory=_build_codex_credentials,
-        telegram_bot_name=telegram_bot_username,
     )
 
 
@@ -531,17 +517,6 @@ async def _guarded(coro, name: str) -> None:
         logger.exception("background task %r failed", name)
 
 
-async def _resume_waiting_flows_loop(flow_runner: FlowRunner, poll_seconds: float = 30.0) -> None:
-    """Resume flow runs waiting on a model or the network, once they have waited long enough (#34)."""
-    while True:
-        await asyncio.sleep(poll_seconds)
-        try:
-            if started := flow_runner.resume_waiting():
-                logger.info("Resuming %d flow run(s) that were waiting on a resource", len(started))
-        except Exception:
-            logger.warning("Could not resume waiting flow runs", exc_info=True)
-
-
 _OLD_STOPPED_RUN = datetime.timedelta(days=14)
 
 
@@ -585,11 +560,6 @@ def flow_of(job: Job) -> str:
     return flow
 
 
-def _where_reminders_appear() -> list[str]:
-    """Where a delivered reminder shows up: the dashboard always, Telegram once it is set up."""
-    return ["the dashboard", *(["Telegram"] if settings.telegram_ready else [])]
-
-
 async def _deliver_reminder(inputs: dict[str, Any], approvals: Approvals | None) -> str:
     """The reminder flow's one step: the schedule's text, delivered as it is, with no model.
 
@@ -612,7 +582,7 @@ async def _deliver_reminder(inputs: dict[str, Any], approvals: Approvals | None)
 
 
 # A task in these states is working, or about to; a paused one is safe across a restart.
-_WORKING = frozenset({"pending", "queued", "retrying"})
+_WORKING = frozenset({"running", "queued", "retrying"})
 
 
 def _idle_update(deps, orchestrator: Orchestrator, flow_store: FlowRunStore | None) -> IdleUpdate:
@@ -662,9 +632,6 @@ def _connection_check(deps, tool_registry: ToolRegistry) -> connection_check.Con
             "browsers": lambda: connection_check.browser_profiles(
                 deps.north_settings.browser_profiles, tool_registry.get("browser").existing_browser, loaded_in
             ),
-            "telegram": lambda: connection_check.telegram(
-                settings.telegram_ready, lambda: telegram_bot_username(settings.telegram_bot_token)
-            ),
             "mcp": lambda: connection_check.mcp_servers(deps.mcp_manager, tool_registry),
             "schedules": lambda: connection_check.schedules(deps.cron_store.list),
         },
@@ -678,7 +645,6 @@ def _launch_background_tasks(
     extraction_pipeline: ExtractionPipeline,
     skill_distiller: SkillDistiller,
     callback_server: uvicorn.Server,
-    telegram_gateway: TelegramGateway | None = None,
     flow_store: FlowRunStore | None = None,
     flow_runner: FlowRunner | None = None,
     approvals: Approvals | None = None,
@@ -807,7 +773,7 @@ def _launch_background_tasks(
             result = await tool_registry.get("run_flow").run_scheduled(flow, job.job_id, inputs)
         except asyncio.CancelledError:
             if flow_runner is not None and await cancelled_by_you():
-                flow_runner.cancel_running(job.job_id)
+                await flow_runner.cancel_running(job.job_id)
             raise
         if not result.success:
             problem = result.error or f"scheduled flow '{flow}' failed"
@@ -822,7 +788,7 @@ def _launch_background_tasks(
     )
 
     # The forever-loops are kept running: one that fails starts again, and /health shows it.
-    tasks = [
+    return [
         loops.start(
             "job_processor",
             lambda: deps.job_processor.run(
@@ -835,15 +801,7 @@ def _launch_background_tasks(
             "pool_refresh",
             lambda: _pool_refresh_loop(deps, orchestrator),
         ),
-        *(
-            [loops.start("flow_resume", lambda: _resume_waiting_flows_loop(flow_runner))]
-            if flow_runner is not None
-            else []
-        ),
         loops.start("task_queue_drainer", orchestrator.drain_queued_tasks_loop),
-        loops.start(
-            "telegram_outbox", TelegramOutbox(still_wanted=lambda card: _card_waits(deps.approval_store, card)).run
-        ),
         loops.start(
             "stuck_task_watchdog",
             lambda: watch_stuck_tasks(
@@ -855,12 +813,6 @@ def _launch_background_tasks(
         # "Update when idle" (issue #84): a watcher, every 30 s, so it stays a loop.
         loops.start("idle_update", _idle_update(deps, orchestrator, flow_store).run),
     ]
-
-    # Telegram gateway: it waits until a bot is set up, so the dashboard can add one live
-    if telegram_gateway is not None:
-        tasks.append(loops.start("telegram_gateway", telegram_gateway.run))
-
-    return tasks
 
 
 async def _serve_mcp(manager: McpManager, tool_registry: ToolRegistry, tool_index: ToolIndex | None = None) -> None:
@@ -875,18 +827,6 @@ async def _serve_mcp(manager: McpManager, tool_registry: ToolRegistry, tool_inde
         logger.info("Registered %d MCP tool(s)", registered)
         if tool_index is not None:
             await _populate_tool_index(tool_index, tool_registry)
-
-
-def _card_waits(store: ApprovalStore, card_id: str) -> bool:
-    """Whether a card is still unanswered, so a message asking for it is still worth sending."""
-    card = store.get(card_id)
-    return card is not None and card.status == "pending"
-
-
-async def _fill_flow_tasks(record: FlowTaskRecord, store: FlowRunStore, agent_runs: AgentRunStore | None) -> None:
-    """Write the task rows that flow runs on record lack, and say how many."""
-    if written := await record.fill_missing(store, agent_runs):
-        logger.info("Wrote %d missing task row(s) for flow runs on record", written)
 
 
 async def _close_runs_cut_off(store: AgentRunStore, *, before: datetime.datetime) -> int:
@@ -967,7 +907,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     set_runtime(deps)
 
     _step("building tool registry")
-    flow_runs = FlowRunStore(settings.north_home / "flow_runs.db")
+    flow_runs = FlowRunStore(deps.running_task_store.runs)
     # Your decisions are compared with a request by meaning, and each is stored with the flow that asked (#133).
     approval_memory = ApprovalMemory(
         settings.north_home / "approval_memory.db",
@@ -1047,11 +987,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         workspace_root=None,
         readings=ToolReadings(settings.north_home / "tools.db", deps.cost_tracker),
     )
-    # Each run that is a task of its own gets its name and its ending on the Tasks page.
-    flow_tasks = FlowTaskRecord(deps.ledger, flow_registry.is_builtin)
-    flow_store = FlowRunStore(settings.north_home / "flow_runs.db", on_change=flow_tasks.changed)
-    if cut_off := flow_store.pause_interrupted():
-        logger.info("Paused %d flow run(s) cut off by the last shutdown; they can be resumed", cut_off)
+    # The flow runs in the one run record. What was in flight at the last stop is decided once, by
+    # the restart rule every run has (`recover_interrupted_tasks`, below).
+    flow_store = FlowRunStore(deps.running_task_store.runs)
 
     _step("refreshing inference pools")
     await deps.inference_router.refresh_catalog()
@@ -1080,7 +1018,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         stop_job=deps.job_processor.cancel,
         judge_router=deps.cost_tracker,
         agent_runs=deps.agent_run_store,
-        on_rerun=flow_tasks.step_rerun,
     )
     tool_registry.register(
         CreateFlowTool(
@@ -1102,7 +1039,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 flow_registry=flow_registry,
                 agent_registry=agent_registry,
                 tool_registry=tool_registry,
-                reaches=_where_reminders_appear,
             ),
         )
     )
@@ -1112,12 +1048,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             flow_runner.decide_stopped_run,
             describes=f"{RESUME_OPTION} runs the step the run stopped on again; {DISCARD_OPTION} ends the run.",
         )
-    # Every paused run has its Resume/Discard card, the ones the last shutdown cut off included.
-    try:
-        if asked := await flow_runner.ask_about_unasked_stops():
-            logger.info("Left a Resume/Discard card for %d paused flow run(s) that had none", asked)
-    except Exception:
-        logger.warning("Could not leave cards for paused flow runs", exc_info=True)
     tool_registry.register(RunFlowTool(flow_runner))
     # A view checks the tools it reads and the flows its buttons run against these live registries.
     tool_registry.register(CreateViewTool(tool_registry=tool_registry, flow_registry=flow_registry))
@@ -1133,12 +1063,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     orchestrator = _build_orchestrator(
         deps, agent_registry, tool_registry, extraction_pipeline, approvals.interaction, approval_memory
     )
-    orchestrator.when_cancelled(flow_runner.cancel_running)
+    # One way to run work: a flow run that is a task of its own runs under the orchestrator's
+    # lifecycle, as a chat task does. The runner keeps the steps; the orchestrator keeps the rest.
+    flow_runner.use_lifecycle(orchestrator)
     context_injector = _build_context_injector(deps)
     _step("closing agent runs the last stop cut off")
     await _close_runs_cut_off(deps.agent_run_store, before=started_at)
-    # Runs on record from before their rows were written, or whose write was lost, get them now.
-    spawn(_fill_flow_tasks(flow_tasks, flow_store, deps.agent_run_store), name="flow_task_fill")
 
     if settings.autonomous_background_tasks_active:
         if getattr(deps, "coding_recorder", None) is not None:
@@ -1153,6 +1083,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     else:
         _step("skipping startup recovery in test mode")
+        await pause_cut_off_runs(deps, orchestrator)
+    # Every paused run has its Resume/Discard card, the ones the last shutdown cut off included.
+    try:
+        if asked := await flow_runner.ask_about_unasked_stops():
+            logger.info("Left a Resume/Discard card for %d paused flow run(s) that had none", asked)
+    except Exception:
+        logger.warning("Could not leave cards for paused flow runs", exc_info=True)
 
     _step("configuring API router")
     _configure_routers(
@@ -1187,7 +1124,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             skill_selector=skill_selector,
             learned_dir=settings.north_home / "skills",
         )
-        telegram_gateway = TelegramGateway()
         background_loops = BackgroundLoops()
         merge_services(app, background_loops=background_loops)
         background_tasks = _launch_background_tasks(
@@ -1197,7 +1133,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             extraction_pipeline,
             skill_distiller,
             callback_server,
-            telegram_gateway=telegram_gateway,
             flow_store=flow_store,
             flow_runner=flow_runner,
             approvals=approvals,

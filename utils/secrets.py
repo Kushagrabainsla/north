@@ -60,7 +60,6 @@ TOKEN_RE = re.compile(
 # Shapes that commonly enter logs through HTTP client exceptions. These need
 # dedicated handling because the credential is embedded in transport syntax,
 # not introduced by a human-readable ``api_key =`` label.
-_TELEGRAM_BOT_URL_RE = re.compile(r"(?i)(https?://api\.telegram\.org/bot)[^/\s?\"']+")
 _URL_CREDENTIAL_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+(@)")
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{6,}")
 _AUTH_HEADER_RE = re.compile(
@@ -80,7 +79,7 @@ _SENSITIVE_ASSIGNMENT_RE = re.compile(
     (?P<prefix>
         \b(?:authorization|proxy[-_]?authorization|api[-_]?key|apikey|secret[-_]?key|
         access[-_]?token|auth[-_]?token|bearer[-_]?token|password|passwd|pwd|
-        private[-_]?key|client[-_]?secret|github[-_]?token|telegram[-_]?bot[-_]?token|
+        private[-_]?key|client[-_]?secret|github[-_]?token|
         cookie|set[-_]?cookie|credential)
         \b["']?\s*[:=]\s*
     )
@@ -99,7 +98,7 @@ _LOG_SECRET_KEY_RE = re.compile(
     r"(?ix)^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|credential|"
     r"api[-_]?key|apikey|password|passwd|pwd|private[-_]?key|secret|secret[-_]?key|"
     r"client[-_]?secret|token|access[-_]?token|auth[-_]?token|bearer[-_]?token|"
-    r"github[-_]?token|telegram[-_]?bot[-_]?token)$"
+    r"github[-_]?token)$"
 )
 
 REDACTED = "[redacted]"
@@ -176,7 +175,6 @@ def _redact(text: str, *, code: bool) -> str:
         return match.group(0) if code and "{" in match.group(0) else f"{match.group(1)}{REDACTED}"
 
     text = _PRIVATE_KEY_RE.sub(REDACTED, text)
-    text = _TELEGRAM_BOT_URL_RE.sub(r"\1[redacted]", text)
     text = _URL_CREDENTIAL_RE.sub(r"\1[redacted]\2", text)
     text = _SENSITIVE_QUERY_RE.sub(query, text)
     text = _AUTH_HEADER_RE.sub(header, text)

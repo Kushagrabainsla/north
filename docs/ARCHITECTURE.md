@@ -41,12 +41,15 @@ north is a personal AI operating system that runs continuously in the background
 
 A request goes from an interface to the orchestrator, which runs it on north, the one agent. Every change north wants to make goes through the approval layer. The ledger records what happened, and memory learns from it.
 
+Work runs in one way. A chat request is a run with one free agent step. A flow is a run with ordered steps. A schedule's firing and a webhook make the same kind of run. The orchestrator owns the lifecycle of every run (Section 6.5).
+
 ```
-   Dashboard · Terminal (TUI and CLI) · Telegram · Voice · Schedules · Webhooks
+        Dashboard · Terminal (TUI and CLI) · Voice · Schedules · Webhooks
                                    |
                                    v
 +------------------------------------------------------------------------+
-|  ORCHESTRATOR        goal check, only when the ask acts outside north    |
+|  ORCHESTRATOR        one lifecycle for every run: chat task or flow run  |
+|                      goal check, only when the ask acts outside north    |
 +------------------------------------------------------------------------+
                                    |
                                    v
@@ -101,7 +104,6 @@ All input is given on purpose. Nothing is captured in the background.
 |---|---|
 | Dashboard | `north web`, in a session |
 | Terminal | `north` (the TUI), or `north task "..."` |
-| Telegram | A text message or a voice note to your bot |
 | Voice | `north dictate`: hold the hotkey, speak, release |
 | Schedule | A flow whose time has come (Section 11.3) |
 | Webhook | `POST /orchestrator/webhooks/{source}` (Section 11.5) |
@@ -167,7 +169,7 @@ CREATE TABLE ledger (
 The `source` field must be exactly one of the following values. All writers across the entire codebase must use these exact strings. No other values are valid.
 
 ```
-prompt              user typed a prompt (dashboard, terminal, Telegram)
+prompt              user typed a prompt (dashboard, terminal)
 mic                 user spoke, and the audio was transcribed
 cron                job triggered by the cron scheduler
 agent               an agent writing its own completion entry
@@ -179,9 +181,9 @@ inference_router    inference cost and model usage logging per API call
 approval            user approved, rejected, or answered a question card
 clarification       the user's answer to an ask_user question (learnable)
 webhook             task triggered by an external service via POST /orchestrator/webhooks/{source}
-flow                a flow run that is a task of its own: its name and how it ended, and
-                    a step that failed its checks and runs again
-                    (orchestrator/flow_tasks.py); task notes and learning ignore it
+flow                the start of a flow run that is a task of its own (its name), and
+                    a step that failed its checks and runs again. Its other lifecycle
+                    rows have source system, as a chat task's do. Task notes ignore it
 ```
 
 ### 4.4 Write Rules
@@ -423,14 +425,14 @@ The evidence is in `experiments/memory_recall/README.md` (issues #85, #86, #89, 
 
 ## 6. The Orchestrator
 
-The Orchestrator sits between the interfaces and the agent. It receives a task, checks it against your goals when it acts outside north, runs it on north, and handles failure.
+The Orchestrator sits between the interfaces and the agent. It receives a task, checks it against your goals when it acts outside north, runs it on north, and handles failure. It is also the one lifecycle of every run, a flow run included (Section 6.5).
 
 ### 6.1 Request Flow
 
 Every task goes straight to north. There is no planner: one used to classify every task and pick an agent with a model call, about 4 seconds in front of every answer (median of 75 real tasks, up to 12), to choose the one agent there was.
 
 ```
-Input arrives (dashboard, terminal, Telegram, a schedule, a webhook)
+Input arrives (dashboard, terminal, a schedule, a webhook)
        |
        v
 North Star check - only when the ask acts outside north
@@ -468,18 +470,37 @@ One model call reads `north_stars.md` and says whether the task fits your goals.
 
 A task is one run of north. A message you send while it runs goes into that run (`agents/inbox.py`), and north reads it before its next step. A message that arrives after north answered gets a new answer in the same task.
 
-At most 10 tasks run at once (`MAX_CONCURRENT_TASKS`). A task that waits for your card does not count.
+At most 10 runs work at once (`MAX_CONCURRENT_TASKS`), chat tasks and flow runs together. A run that waits for your card does not count. At the limit a new request is refused at once. A flow run, which has its record already, waits in the queue for room.
 
 ### 6.5 Task state, recovery and cleanup
 
 | Store | Holds |
 |---|---|
-| `running_tasks.db` | One row for each task in flight, with its request and a heartbeat |
+| `runs.db` | One row for each run, a chat task or a flow run: its request, status, position, heartbeat, whether it acted, and how it ended |
 | `tasks/tasks.db` | `agent_runs`, `agent_run_events` and `skill_usage`: each run, its checkpoint, its events and the skills it used |
 | `tasks/<task id>/` | The task's working files |
 | `notes/<task id>/` | Notes and plans to keep; never deleted by cleanup |
 
-The conversation is saved after every step. A pause or a restart therefore continues the run where it stopped. At startup, `reconcile.py` resumes each interrupted task. It fails a task that is older than 24 hours or was resumed 3 times, and one that already changed something, unless `NORTH_RESUME_SIDE_EFFECTING_TASKS` is on. The watchdog stops a task whose heartbeat has not moved for 24 hours.
+**One way to run work.** `Orchestrator._process` is the lifecycle of every run. A kind of run supplies only its work: a chat request is one free agent step, and a flow run is its ordered steps (`FlowRunner._steps`, started through `Orchestrator.run_work`). The work says how it stopped, and the lifecycle does the rest.
+
+| Concern | The one rule |
+|---|---|
+| Record | `runs.db` has the run's row before any work starts, and keeps it when the run ends. |
+| Status | One set of values (`ledger.TaskStatus`), read from the ledger rows by one function (`status_of`). |
+| Missing model, network or credit | The run waits in the one queue and goes on where it stopped. It never fails for it. |
+| Pause, resume, cancel | The same three calls for every run. A card never times out. |
+| Retry | At most 3 attempts in total. Never after the run began to change something, and never for a missing resource. |
+| No progress | The one watchdog stops a run whose heartbeat has not moved for 24 hours. |
+| Restart | See below. |
+| The run ended | One place closes what its tools opened, releases its cards, writes the total cost and the ending row, sends the ending stream event, and starts learning. |
+
+Two things differ by kind. A chat task that cannot go on by itself ends failed, and you send it again. A flow run keeps its place, pauses and asks you (Resume or Discard). And north's own scheduled upkeep is quiet: it leaves no task rows unless it stops.
+
+The goal check, the result audit and the answer to a late message belong to the chat request. Step order, inputs, the skill contract, step checks, the judge and the notice for a scheduled result belong to the flow. A flow run that is a step of another task (a test run an agent starts) only keeps its own record, because its task's lifecycle covers it. A coding run is a child run of its task (Section 6.5 table, `agent_runs`), not a run of its own kind.
+
+**Restart.** The conversation is saved after every step. A pause or a restart therefore continues the run where it stopped. At startup, `reconcile.py` applies one rule to every run that was in flight. A paused run and a queued run are left as they are. A run that had not begun to change anything runs again where it stopped, by itself. A run that already changed something does not, unless `NORTH_RESUME_SIDE_EFFECTING_TASKS` is on. Nor does a run that is older than 24 hours or was resumed 3 times. Such a chat task fails; such a flow run pauses at its step and asks you.
+
+A resumed flow step continues from its agent's checkpoint when that agent run can continue. When it cannot, the stopped step runs again and is told so.
 
 The `nightly-cleanup` flow (03:00) removes what is older than 365 days: runs, events, detailed ledger rows and task files (`NORTH_TASK_CLEANUP_COMPLETED_DAYS`, `NORTH_TASK_CLEANUP_FAILED_DAYS`, `NORTH_HANDOFF_RETENTION_DAYS`; 0 keeps task files for good). Empty task folders go at once, and the folder of a running task is never touched. Each task's final answer and its ending stay in the ledger for good.
 
@@ -489,9 +510,11 @@ The `nightly-cleanup` flow (03:00) removes what is older than 365 days: runs, ev
 
 | What failed | What north does |
 |---|---|
-| A model or the network is missing (`inference.exceptions.missing_resource`) | The task waits in the queue and continues where it stopped when the model is back. It does not fail. |
+| A model or the network is missing (`inference.exceptions.missing_resource`) | The run waits in the queue and continues where it stopped when the model is back. It does not fail. |
 | `config_error`, `bad_request` | Fails at once: a retry would get the same error. |
-| Anything else | Tries again, at most 3 attempts in total, after 2 and then 4 seconds. |
+| Anything else | Tries again, at most 3 attempts in total, after 2 and then 4 seconds. Never after the run began to change something. |
+
+These rules hold for a flow step as for a chat task. When they end in a failure, a chat task fails and a flow run pauses at that step.
 
 A failed model inside a run is handled lower down: the router moves to the next model (Section 8.5).
 
@@ -499,7 +522,7 @@ A failed model inside a run is handled lower down: the router moves to the next 
 
 ### 6.7 Orchestrator REST API
 
-The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. The CLI, the TUI, Telegram and the dashboard are clients of it.
+The Orchestrator exposes a local REST API, on `localhost:8000` unless started on another port; the server records where it listens in `<NORTH_HOME>/run/server.json` (0600), which is how the CLI finds it. The CLI, the TUI and the dashboard are clients of it.
 
 All endpoints require the shared secret header `X-North-Secret: {secret}` (see Section 9.1), or a dashboard session. Before sending the secret, the CLI asks the server to prove it holds it (`GET /health/proof?nonce=`, answered with an HMAC of the nonce), so nothing else listening on the port receives it. A dashboard session is issued only to a browser signed in here: once, by the one-time link `north web` asks for with the secret (`POST /web/api/pair`), then by the key that sign-in leaves in the browser's cookies. Being on the same machine is not enough.
 
@@ -884,13 +907,13 @@ They are now served on-device by default (`inference/providers/local_embeddings.
 
 ## 9. Approval Layer
 
-The Approval Layer is the primary interface between north and the user for consequential outputs. You meet it as cards: in the dashboard, the terminal and Telegram.
+The Approval Layer is the primary interface between north and the user for consequential outputs. You meet it as cards: in the dashboard and the terminal.
 
 **One entry point.** Every tool call that changes something reaches this layer through `Tool.execute()` → `Approvals.decide()` (`approval/approvals.py`): the tool describes the call, `ApprovalPolicy` rules on it, and only an ASK becomes a card. No tool gates itself, so none can forget to; an architecture test enforces it (CODING_STYLE §7.3).
 
 ### 9.1 Notifications and Security
 
-A card is shown in every open interface, and sent to Telegram when it is set up. `TerminalNotifier` prints it as the fallback. `BatchingNotifier` wraps the notifier and joins finished work into one alert (Section 9.8). An open dashboard or TUI does not silence Telegram: connected is not the same as seen.
+A card is shown in every open interface, and `TerminalNotifier` prints it. `BatchingNotifier` wraps the notifier and joins finished work into one alert (Section 9.8).
 
 **Security:** every API call needs the shared secret in `X-North-Secret`, or a signed-in dashboard session (Section 6.7). The secret is generated at first start and stored in `~/.north/secret.key`, readable only by you. A small callback server on `127.0.0.1:8001` (`NORTH_CALLBACK_PORT`) also takes a button's decision with the same secret, and forwards it to `POST /orchestrator/approval/respond`.
 
@@ -944,7 +967,7 @@ approval can only ever approve what was actually shown.
 
 ### 9.3 Where Cards Live
 
-The dashboard's **Inbox** has every card: what waits for you, what only informs you, and what was decided. The same cards appear in the session that raised them, in the TUI and in Telegram. A field that can be edited is edited in the dashboard.
+The dashboard's **Inbox** has every card: what waits for you, what only informs you, and what was decided. The same cards appear in the session that raised them and in the TUI. A field that can be edited is edited in the dashboard.
 
 ### 9.4 The Decision: `ApprovalPolicy`
 
@@ -1083,7 +1106,6 @@ Every interface is a client of the same local API, and shows the same tasks, car
 | **Dashboard** | `north web` | Everything: sessions, the Inbox, tasks, flows, files, memory, skills, tools, views, system state and settings |
 | **Terminal (TUI)** | `north` | Chat with streamed answers, cards, and slash commands (`/help`) |
 | **Commands (CLI)** | `north <command>` | Scripts and quick checks |
-| **Telegram** | A bot you connect | Tasks, voice notes and cards on your phone |
 
 ### 10.1 Dashboard
 
@@ -1147,6 +1169,8 @@ CREATE TABLE job_queue (
 ### 11.2 Job Processor
 
 It checks for due jobs every 5 seconds (`NORTH_JOB_POLL_INTERVAL_SECONDS`) and runs a job's flow, or starts its task. A failed job is tried again after 30 seconds, doubled each time, at most an hour. A job that a stopped north left running goes back in the queue. After a start, a schedule missed in the last 24 hours runs once, and says how late it is.
+
+A job's flow run is a run like any other: the job id is its task id, and the orchestrator's lifecycle runs it (Section 6.5). The job only starts it. Up to 8 jobs are dispatched at once, and the limit of 10 working runs counts them with the chat tasks. A job that comes back after a restart does not run its flow again by itself: the restart rule has already decided what its run does. A firing replaces an earlier run of the same flow that still waits for a model or for your answer, as before.
 
 ### 11.3 Cron Jobs: System Built-in + Provisioned + User-Defined
 
@@ -1256,8 +1280,7 @@ Everything is in north's home: `~/.north`, or the folder in `NORTH_HOME`. It is 
   approval_memory.db     <- your decisions and rules, the safe list, north's guesses
   notices.db             <- what north told you
   jobs.db                <- the job queue and schedules
-  flow_runs.db           <- flow runs and their steps
-  running_tasks.db       <- tasks in flight
+  runs.db                <- every run: chat tasks and flow runs, in flight or ended
   tasks/tasks.db         <- agent runs, their events and checkpoints, skill usage
   tasks/{task_id}/       <- a task's working files
   notes/{task_id}/       <- notes and plans to keep, never deleted by cleanup
@@ -1265,7 +1288,6 @@ Everything is in north's home: `~/.north`, or the folder in `NORTH_HOME`. It is 
   tools.db               <- tool and model confidence, readings of MCP tools
   tool_index.db          <- tool descriptions with embeddings
   web.db, web_access.db  <- dashboard sessions, and the browsers signed in
-  telegram_outbox.db     <- messages waiting to be sent
   browser/               <- browser profiles, accounts and the extension
   skills/  flows/  views/  learned/tools/   <- what you and north made
   mutations/             <- earlier versions of files north changed
@@ -1346,7 +1368,6 @@ north/
   evals/                  <- the coding scoreboard
   experiments/            <- measurements behind decisions, with their results
   flows/                  <- flow definitions, runs and validation
-  gateways/               <- Telegram
   guides/                 <- the user guides (Astro)
   inference/              <- providers, routing, facts, rate limits, auth
   jobs/                   <- queue, scheduling, cron persistence
@@ -1384,7 +1405,7 @@ Packages stay at the repository root by decision ([ADR 0004](adr/0004-keep-top-l
 The following are deliberately deferred. No coding agent should make decisions on these without explicit spec updates.
 
 **Mobile app**
-Telegram covers tasks and cards on a phone today. A mobile app would be one more client of the API.
+Nothing reaches a phone today. A mobile app would be one more client of the API.
 
 **Multi-device Context Sync**
 How `judgement_rules.md`, `north_stars.md`, and `episodic.db` stay consistent across multiple machines. Deferred until the system is stable on a single machine.
@@ -1483,7 +1504,6 @@ Audio goes through the same router to a provider with a transcription model (Sec
 
 - **Dashboard:** React and TypeScript, built with Vite, tested with Vitest. The build in `web/dist` is committed and shipped, so an install needs no Node.
 - **Terminal:** Textual (`cli/tui.py`).
-- **Telegram:** aiogram.
 
 ### 16.9 CLI
 
@@ -1494,8 +1514,7 @@ Typer and Rich. Commands are clients of the API over `httpx`. The CLI reads `~/.
 **TerminalNotifier (default on all platforms)**
 The default `Notifier` implementation (`approval/terminal.py`) prints approval cards to stdout/logs. It works anywhere Python runs - Linux, macOS, Docker, CI.
 
-**TelegramNotifier (when Telegram is set up)**
-Sends each card to Telegram through the outbox (`approval/telegram.py`). `BatchingNotifier` wraps it. A native macOS banner notifier was removed in 2026-11: nothing had built it since 2026-05, and its buttons answered cards outside north's approval API.
+`BatchingNotifier` wraps it. A native macOS banner notifier was removed in 2026-11: nothing had built it since 2026-05, and its buttons answered cards outside north's approval API.
 
 ### 16.11 Environment and Configuration
 

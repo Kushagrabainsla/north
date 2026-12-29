@@ -11,7 +11,6 @@ It was four tools beside the flow tools, for what is one property of a flow.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from agents.constants import NORTH_AGENT
@@ -43,10 +42,6 @@ NO_FLOW = (
 )
 BOTH = "Pass either 'message' (a reminder) or the name of another flow (work to do), not both."
 ONE_TIMING = "Provide exactly one of 'run_at', 'hour', or 'interval_minutes'."
-
-
-def _dashboard_only() -> list[str]:
-    return ["the dashboard"]
 
 
 def _whole_number(params: dict, field: str, ceiling: int, default: int | None = None) -> int:
@@ -84,7 +79,6 @@ class FlowSchedules:
         flow_registry: FlowRegistry | None = None,
         agent_registry: AgentRegistry | None = None,
         tool_registry=None,
-        reaches: Callable[[], list[str]] = _dashboard_only,
     ) -> None:
         self._job_processor = job_processor
         self._cron_store = cron_store
@@ -92,8 +86,6 @@ class FlowSchedules:
         self._flow_registry = flow_registry
         self._agent_registry = agent_registry
         self._tool_registry = tool_registry
-        # Where a delivered reminder will appear: the dashboard always, other channels when set up.
-        self._reaches = reaches
 
     # -- add ---------------------------------------------------------------
 
@@ -131,7 +123,7 @@ class FlowSchedules:
         except ValueError as exc:
             return ToolOutput(success=False, error=str(exc))
         if output.success and message and output.data is not None:
-            output.data["delivered_to"] = self._reaches()
+            output.data["delivered_to"] = ["the dashboard"]  # where a delivered reminder will appear
         return output
 
     def _schedulable(self, flow_name: str) -> tuple[str, str]:

@@ -9,7 +9,7 @@ the checkout's own agent, approval store, policy and orchestrator, with a throwa
 
 Cases:
   dashboard  the user does what the card asks, on the dashboard
-  reply      the user types the password as the answer (Telegram, the terminal, the chat)
+  reply      the user types the password as the answer (the terminal, the chat)
   yolo       the approval mode is yolo, and the user is away
 
 The results hold counts and booleans only.

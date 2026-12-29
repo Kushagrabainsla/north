@@ -15,7 +15,6 @@ PRODUCTION_ROOTS = (
     "config",
     "context",
     "flows",
-    "gateways",
     "inference",
     "jobs",
     "ledger",

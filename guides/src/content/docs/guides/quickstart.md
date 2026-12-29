@@ -48,16 +48,15 @@ The command then shows the link instead. The link works one time, for ten minute
 
 ## 3. Complete Setup
 
-The first time, the dashboard opens Setup. Setup has six steps:
+The first time, the dashboard opens Setup. Setup has five steps:
 
 | Step | What you do | Required |
 | --- | --- | --- |
 | 1. AI connection | Add a key for a provider, or sign in to OpenAI Codex. | Yes |
 | 2. Coding agents | north finds Claude Code and Codex, if you have them. Each one uses its own login. | No |
 | 3. Browser profiles | Choose the browser profiles north can use for web tasks. | No |
-| 4. Telegram | Connect a Telegram bot, so you can send tasks from your phone. | No |
-| 5. Your files | Let north read your documents one time and remember facts about you. | No |
-| 6. Finish | Check the summary, then click **Finish setup**. | Yes |
+| 4. Your files | Let north read your documents one time and remember facts about you. | No |
+| 5. Finish | Check the summary, then click **Finish setup**. | Yes |
 
 You can skip any optional step and come back later.
 Steps 1 to 4 are also in **Settings**, under **Connections**.

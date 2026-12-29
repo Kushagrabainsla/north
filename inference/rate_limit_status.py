@@ -541,7 +541,7 @@ class RateLimitStatusStore:
         self._persist()
 
 
-# ── shared read-only access (CLI + Telegram) ─────────────────────────────────
+# ── shared read-only access (CLI) ────────────────────────────────────────────
 
 
 def load_active_records(path: Path) -> list[RateLimitRecord]:
@@ -577,36 +577,6 @@ _KIND_LABEL = {
     "payload_too_large": "BIG",
 }
 _TIER_LABEL = {True: "free", False: "paid", None: "?"}
-
-
-def _format_markdown(rec: RateLimitRecord) -> str:
-    """One line per record, precise + tier-aware. Suitable for Telegram."""
-    rem = rec.remaining_seconds
-    when = epoch_to_local(rec.available_at_epoch).strftime("%H:%M:%S") if rec.available_at_epoch else "?"
-    wait = f"{rem:,.0f}s" if rem >= 1 else f"{rem * 1000:,.0f}ms"
-    tier = _TIER_LABEL[rec.is_free]
-    scope = rec.model or f"{rec.provider} (provider-wide)"
-    limit_str = ""
-    remaining = rec.remaining
-    cap = rec.limit
-    if remaining is not None and cap is not None:
-        limit_str = f" — {int(remaining)}/{int(cap)} left"
-    label = _KIND_LABEL.get(rec.kind, rec.kind)
-    reason = f" — {rec.reason}" if rec.reason else ""
-    return (
-        f"*{label}* `{scope}` @{rec.provider} ({tier}){reason}\n"
-        f"  back at {when} (in {wait}) via `{rec.source}`{limit_str}"
-    )
-
-
-def format_status_markdown(path: Path) -> str:
-    """Render active rate-limit status as Markdown (used by ``north limits`` and Telegram)."""
-    records = load_active_records(path)
-    if not records:
-        return "_no active cooldowns recorded_ (no failures seen this session)"
-    lines = [f"*rate-limit status* — {len(records)} unavailable", ""]
-    lines.extend(_format_markdown(r) for r in records)
-    return "\n".join(lines)
 
 
 def format_status_table(path: Path) -> Table:

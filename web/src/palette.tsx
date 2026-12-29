@@ -15,7 +15,7 @@ const PAGES: [string, string, string?][] = [
   ["System · health, usage and cost", "/system"], ["Settings", "/settings"],
   ["Settings · Models", "/settings", "models"], ["Settings · Autonomy", "/settings", "autonomy"], ["How well north knows you", "/settings/readiness", "autonomous ready check"],
   ["Settings · Time zone", "/settings", "time zone"], ["Settings · Providers", "/settings", "api key"],
-  ["Settings · Browser profiles", "/settings", "chrome"], ["Settings · Telegram", "/settings"],
+  ["Settings · Browser profiles", "/settings", "chrome"],
   ["Memory · Safe actions", "/memory?tab=rules"], ["Memory · Learned decisions", "/memory?tab=decisions"],
   ["Memory · North stars", "/memory?tab=north_stars.md"], ["Memory · Judgement rules", "/memory?tab=judgement_rules.md"],
   ["Memory · Soul", "/memory?tab=soul.md"], ["Memory · Facts", "/memory?tab=facts"], ["Memory · Episodes", "/memory?tab=episodes"],

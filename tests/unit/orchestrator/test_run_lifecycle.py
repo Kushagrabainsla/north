@@ -18,8 +18,10 @@ from config.approval_mode import ApprovalMode
 from config.runtime import set_runtime
 from config.strategy import NorthSettings
 from flows import FlowRunStore
+from ledger import RunStore
 from orchestrator.agent_runs import AgentRunStore
 from orchestrator.app import _close_runs_cut_off
+from orchestrator.running_tasks import RunningTaskStore
 from tests.conftest import approving_store, bind_approvals
 from tests.unit.flows.test_runner import FakeAgent, FakeAgents, _skills, _users_flow
 from tests.unit.orchestrator.test_orchestrator_security import _orchestrator
@@ -44,16 +46,19 @@ async def test_a_mode_change_made_in_chat_is_the_mode_the_server_runs_in(tmp_pat
 
 
 async def test_cancelling_a_task_ends_the_flow_run_it_started(tmp_path: Path) -> None:
-    store = FlowRunStore(tmp_path / "runs.db")
-    runner = FlowRunner(_users_flow(tmp_path, _ONE_STEP), FakeAgents(FakeAgent()), _skills(tmp_path), store)
+    # Both are rows of the one run record, so the task's cancel finds the run it started there.
+    runs = RunStore(tmp_path / "runs.db")
+    store = FlowRunStore(runs)
     store.create(run_id="r1", flow_name="demo", task_id="t1", trigger="test", test_mode=True)
+    store.create(run_id="r2", flow_name="demo", task_id="t2", trigger="test", test_mode=True)
     orchestrator = _orchestrator()
-    orchestrator.when_cancelled(runner.cancel_running)
+    orchestrator._running_task_store = RunningTaskStore(runs)
     orchestrator._active_tasks["t1"] = asyncio.create_task(asyncio.sleep(60))
 
     assert await orchestrator.cancel_task("t1")
 
-    assert store.get("r1").status == "cancelled"
+    assert (store.get("r1").status, store.get("r1").error) == ("cancelled", "Cancelled while it ran.")
+    assert store.get("r2").status == "running"  # another task's run is not touched
 
 
 async def test_a_restart_closes_the_runs_the_last_stop_cut_off(tmp_path: Path) -> None:

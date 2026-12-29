@@ -1,8 +1,8 @@
 """What north delivered to the user, kept until they dismiss it.
 
 A schedule runs while nobody is watching, so what it has to say must wait
-somewhere the user will look. It was sent only to the system notifiers (the TUI,
-Telegram, macOS), and a dashboard-only install has none of them: in the issue #76
+somewhere the user will look. It was sent only to the system notifiers, and a
+dashboard-only install has none of them: in the issue #76
 test a reminder fired on time, its step said `"reminder_sent": true`, and nothing
 appeared anywhere. The dashboard is the channel every install has, so every
 delivery is stored here, shown on it, and is the record that it was delivered.

@@ -127,7 +127,7 @@ async def test_submit_task_returns_task_id(tmp_path):
     orch, _, _ = _make_orchestrator(tmp_path)
     response = await orch.submit_task(TaskRequest(prompt="What is 2 + 2?", source=LedgerSource.PROMPT))
     assert response.task_id
-    assert response.status == LedgerStatus.PENDING.value
+    assert response.status == "running"
 
 
 @pytest.mark.asyncio
@@ -212,7 +212,7 @@ async def test_list_active_tasks_reads_each_active_task(tmp_path):
     responses = await orch.list_active_tasks()
 
     assert {r.task_id for r in responses} == {"task_a", "task_b"}
-    assert all(r.status == LedgerStatus.PENDING.value for r in responses)
+    assert all(r.status == "running" for r in responses)
 
 
 @pytest.mark.asyncio
@@ -802,7 +802,7 @@ async def test_get_task_reports_pending_while_running(tmp_path):
     )
     resp = await orch.get_task("t1")
     assert resp is not None
-    assert resp.status == "pending"  # NOT "completed" - the task is still running
+    assert resp.status == "running"  # NOT "completed" - the task is still running
 
 
 @pytest.mark.asyncio
@@ -1030,7 +1030,7 @@ async def test_a_task_resumed_after_a_pause_reads_as_running(tmp_path):
 
     task = await orch.get_task("t1")
 
-    assert task is not None and task.status == "pending"
+    assert task is not None and task.status == "running"
 
 
 def _pending_question(approval, task_id: str, card_id: str):

@@ -538,7 +538,7 @@ SYSTEM_CRON_ENTRIES: list[CronEntry] = [
         name="nightly_check",
         label="Nightly check",
         description=(
-            "Checks that your model providers, coding agents, browser profiles, Telegram and MCP servers still "
+            "Checks that your model providers, coding agents, browser profiles and MCP servers still "
             "work, and that your schedules can run. Tells you only what you can correct, and how. It asks each "
             "provider and coding agent one small question, which uses a little of your plan."
         ),

@@ -49,7 +49,6 @@ def _upsert_env_key(path: Path, key: str, value: str) -> None:
 _SECRET_KEYS = frozenset(
     {
         *(definition.env_key for definition in PROVIDER_DEFINITIONS if definition.env_key),
-        "NORTH_TELEGRAM_BOT_TOKEN",
         "NORTH_SECRET",
         "NORTH_ANTHROPIC_API_KEY",
         "NORTH_OPENAI_API_KEY",
@@ -65,9 +64,6 @@ _KEY_PREFIX = "NORTH_"
 _KEY_ALIASES = {"FAL_KEY": "NORTH_FAL_KEY"}
 _SHOWED_CURRENT = " (no value given -> showed current)"
 _APPROVAL_MODE_KEY = "NORTH_APPROVAL_MODE"
-# What the running server re-reads each time it needs it. Most settings are read once at
-# startup, and saying "reloaded" for those was false, so anything not listed says it waits.
-_LIVE_KEYS = frozenset({"NORTH_TELEGRAM_BOT_TOKEN", "NORTH_TELEGRAM_ALLOWED_CHAT_IDS"})
 
 
 def _settings_fields() -> dict[str, Any]:
@@ -240,8 +236,6 @@ class NorthConfigTool(Tool):
             deps.cost_tracker.set_inner(new_router)
             providers = ", ".join(p.name for p in new_router._providers)  # type: ignore[attr-defined]
             return f"\n✅ Inference reloaded — providers: {providers}"
-        if key in _LIVE_KEYS:
-            return "\n✅ Applied."
         return "\n⏳ Saved. It takes effect when north restarts."
 
     def format_output(self, data: dict[str, Any]) -> str:

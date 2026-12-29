@@ -1,7 +1,7 @@
 """North starts with any inference router, and a live test says so when it cannot (issue #82, item 6).
 
 Startup called `set_model_sink` on the router it built, which only `ModelDispatcher` had. The
-live Telegram test's scripted router failed startup with AttributeError from 2026-10-29, and
+live test's scripted router failed startup with AttributeError from 2026-10-29, and
 the test's wait loop hid it as a ten-minute hang, every night.
 """
 

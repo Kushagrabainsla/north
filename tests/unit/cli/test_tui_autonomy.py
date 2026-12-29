@@ -1,7 +1,7 @@
 """The TUI shows the approval mode the settings API reports, and answers no card itself.
 
 `--yolo` used to be a second yes-to-everything path inside the terminal client,
-so Telegram and the dashboard never honoured it. Now the mode lives on the
+so the dashboard never honoured it. Now the mode lives on the
 server; the TUI only shows it (#28).
 """
 

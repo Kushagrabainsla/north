@@ -196,7 +196,7 @@ class UserInteraction:
         """Bring *message* to the user, and record that it was delivered. Never blocks.
 
         It waits on the dashboard until dismissed - the one channel every install
-        has - and goes to every other wired channel (TUI, Telegram, macOS) too.
+        has - and goes to every other wired channel (the TUI, the terminal) too.
         The stored notice and a ledger entry are the record. Returns the notice,
         or None when no notice store is wired.
 
@@ -232,7 +232,7 @@ class UserInteraction:
     async def remind_waiting(self) -> str:
         """Tell the user what is still waiting on them. Cards never expire, so they are reminded instead.
 
-        The reminder goes to the channels (Telegram, TUI, macOS) only. The dashboard's Inbox
+        The reminder goes to the channels (the TUI, the terminal) only. The dashboard's Inbox
         already lists every waiting card, oldest first, with how long it waited; a stored
         notice was a copy of that list, and it went out of date the moment a card was decided.
         """

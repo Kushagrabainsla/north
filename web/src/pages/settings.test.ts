@@ -27,7 +27,6 @@ const resources: Record<string, unknown> = {
   "/orchestrator/settings": settings,
   "/web/api/system": { providers: [{ id: "anthropic", configured: true, state: "ready", env_key: "NORTH_ANTHROPIC_API_KEY" }] },
   "/web/api/browser/profiles": { profiles: [{ enabled: true }, { enabled: false }] },
-  "/web/api/telegram": { configured: false, problem: "" },
   "/web/api/mcp": { servers: [{ name: "gmail", state: "running", tools: [] }] },
   "/web/api/secrets": { secrets: [], missing: [{ name: "openweather", used_by: ["get_forecast"] }] },
 };
@@ -92,12 +91,12 @@ describe("the Connections list", () => {
     for (const connection of CONNECTIONS) {
       expect(markup).toMatch(new RegExp(`<button type="button" class="kit-row-open">.*?<b>${connection.title}</b>`));
     }
-    expect(CONNECTIONS.map((connection) => connection.key)).toEqual(["providers", "agents", "browsers", "telegram", "mcp", "secrets"]);
+    expect(CONNECTIONS.map((connection) => connection.key)).toEqual(["providers", "agents", "browsers", "mcp", "secrets"]);
   });
 
   it("says where each connection stands on its row", () => {
     const markup = render();
-    for (const status of ["1 ready", "1 on", "Optional", "1 running", "1 missing"]) expect(markup).toContain(`>${status}</span>`);
+    for (const status of ["1 ready", "1 on", "1 running", "1 missing"]) expect(markup).toContain(`>${status}</span>`);
   });
 
   it("keeps each connection's forms in its modal, closed until you open the row", () => {

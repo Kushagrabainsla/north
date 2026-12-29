@@ -26,7 +26,7 @@ This package is **Protected** in `docs/MODULES.md`. Do not change it without exp
 | `session.py` | `Session`, `NO_SESSION`, `SessionReader` | Whether a run started from chat, and your messages in that chat. |
 | `continuation.py` | `CardContinuations`, `CardOutcome` | Runs the next step after a non-blocking card is decided, by the card's `source`. |
 | `notices.py` | `NoticeStore`, `Notice` | What north delivered to you, kept on the dashboard until you dismiss it. Notices ask nothing. |
-| `base.py`, `terminal.py`, `telegram.py`, `batching.py` | `Notifier` (ABC), `TerminalNotifier`, `TelegramNotifier`, `BatchingNotifier` | Alert channels. `BatchingNotifier` sends one alert for a burst of non-blocking cards. |
+| `base.py`, `terminal.py`, `batching.py` | `Notifier` (ABC), `TerminalNotifier`, `BatchingNotifier` | Alert channels. `BatchingNotifier` sends one alert for a burst of non-blocking cards. |
 | `callback_server.py` | `app` | A small FastAPI app on `settings.callback_port` (default 8001). It forwards a button decision to `/orchestrator/approval/respond`. |
 | `exceptions.py` | `ApprovalError` | Base error of the package. |
 
@@ -43,7 +43,7 @@ Below yolo, a change to north's own settings always asks. In every mode, north's
 
 ## How north uses it
 
-- `orchestrator/app.py` builds `ApprovalPolicy`, `MemoryDecider`, `UserInteraction` and `Approvals`, and gives the one `Approvals` to the tool registry. It also wraps the notifier chain (`BatchingNotifier` around `TelegramNotifier`) and starts the callback server.
+- `orchestrator/app.py` builds `ApprovalPolicy`, `MemoryDecider`, `UserInteraction` and `Approvals`, and gives the one `Approvals` to the tool registry. It also wraps the notifier (`BatchingNotifier` around `TerminalNotifier`) and starts the callback server.
 - `config/dependencies.py` makes `ApprovalStore`, `NoticeStore`, `CardContinuations` and the default `TerminalNotifier`.
 - `tools/base.py`: `Tool.execute()` calls `Approvals.decide()` before `run()`. A tool overrides only `describe()`.
 - `agents/agentic_llm_agent.py` uses `UserInteraction` for `ask_user`, `request_approval` and `request_secret`.

@@ -15,6 +15,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents.inbox import TaskInbox
@@ -329,7 +330,7 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
         cron_store=UserCronStore(settings.north_home / "jobs.db"),
         confidence_tracker=confidence_tracker,
         episodic_store=episodic_store,
-        running_task_store=RunningTaskStore(settings.north_home / "running_tasks.db"),
+        running_task_store=RunningTaskStore(_run_record(settings.north_home)),
         plan_store=PlanStore(),
         agent_run_store=agent_run_store,
         north_settings=north_settings,
@@ -337,3 +338,16 @@ def build_production_dependencies(north_settings: NorthSettings | None = None) -
         embed_fn=embed_fn,
         fact_store=fact_store,
     )
+
+
+def _run_record(home: Path):
+    """The one record of every run (`ledger.RunStore`), with the runs of an older install copied in.
+
+    Chat tasks were in `running_tasks.db` and flow runs in `flow_runs.db` (issue #181). A run that was
+    paused or queued before the upgrade is in the record after it, so it resumes or can be discarded.
+    """
+    from ledger import RunStore
+
+    runs = RunStore(home / "runs.db")
+    runs.import_legacy(flow_runs=home / "flow_runs.db", running_tasks=home / "running_tasks.db")
+    return runs

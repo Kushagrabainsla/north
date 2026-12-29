@@ -63,12 +63,6 @@ In the dashboard:
 2. Click the **Workspace** picker under the message box.
 3. Go to the folder, then click **Choose this folder**.
 
-In Telegram:
-
-- Send `/workspace <path>` to choose a folder. If the folder is not a git repository, the bot tells you that coding tasks cannot run there.
-- Send `/workspace` to see the current folder.
-- Send `/workspace reset` to go back to the default folder.
-
 In the terminal, use the `-w` option (or `--workspace`):
 
 ```bash

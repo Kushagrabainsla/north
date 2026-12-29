@@ -209,7 +209,7 @@ def credential_names() -> frozenset[str]:
     """The environment variables north reads its own credentials from.
 
     A command north runs never needs one: north's home and its key file are already closed to it. They
-    can still be in north's own environment: the dashboard puts a provider key or the Telegram token there
+    can still be in north's own environment: the dashboard puts a provider key there
     when you save one, and Docker sets `NORTH_SECRET`. Every command inherited them, and with the secret
     an approved command could call north's API on localhost and answer its own cards (#40).
     """

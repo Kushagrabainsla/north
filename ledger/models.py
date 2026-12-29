@@ -27,8 +27,9 @@ class LedgerSource(StrEnum):
     APPROVAL = "approval"
     CLARIFICATION = "clarification"  # the user's answer to an ask_user question - learnable
     WEBHOOK = "webhook"
-    # A flow run that is a task of its own says it started and how it ended (orchestrator/flow_tasks.py).
-    # Its own source, so nothing that reacts to an ending with source SYSTEM (task notes, learning) runs for it.
+    # The start row of a flow run that is a task of its own, and a step that failed its checks and runs again.
+    # Its own source, so the generated name is never read as something you asked. The run's ending is
+    # written by the one lifecycle, with source SYSTEM, like a chat task's.
     FLOW = "flow"
 
 

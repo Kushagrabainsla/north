@@ -512,7 +512,7 @@ function RunRow({
     }
   };
   const how = triggerLabel(run.trigger);
-  const stopped = run.status === "paused" || run.status === "waiting";
+  const stopped = run.status === "paused" || run.status === "queued";
   const hasBody = Boolean(run.error || actionError || open);
   return (
     <ListRow
@@ -547,7 +547,7 @@ function RunRow({
               disabled={busy}
               onClick={() => void act("resume")}
               title={
-                run.status === "waiting"
+                run.status === "queued"
                   ? "Try now, instead of waiting for north to retry it"
                   : "Run it again from the step it stopped on"
               }

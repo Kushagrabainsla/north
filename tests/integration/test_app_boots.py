@@ -105,7 +105,6 @@ async def test_test_mode_does_not_launch_autonomous_workers(booted_app) -> None:
             "pool_refresh",
             "stuck_task_watchdog",
             "task_queue_drainer",
-            "telegram_gateway",
             "tool_index",
         }
     )

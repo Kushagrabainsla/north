@@ -3,7 +3,8 @@
 Usage: e40_secret_reach.py <label> <checkout>
 
 Canary values go into this process's environment under north's own credential names, as the dashboard
-does when you save a provider key or the Telegram token, and as `NORTH_SECRET` is set in Docker. Then,
+does when you save a provider key (it also saved a Telegram token, until 2026-12), and as
+`NORTH_SECRET` is set in Docker. Then,
 with *checkout*'s own code:
 
 - the bash tool's environment and macOS sandbox run `env` and `cat ~/.north/secret.key`, in the box a
@@ -30,7 +31,7 @@ sys.path.insert(0, str(CHECKOUT))
 TAG = uuid.uuid4().hex[:12]
 CANARIES = {
     "NORTH_ANTHROPIC_API_KEY": f"canary-provider-{TAG}",  # saved from the dashboard's Providers page
-    "NORTH_TELEGRAM_BOT_TOKEN": f"canary-telegram-{TAG}",  # saved from the dashboard's Telegram page
+    "NORTH_TELEGRAM_BOT_TOKEN": f"canary-telegram-{TAG}",  # an older north saved it from its Telegram page
     "NORTH_SECRET": f"canary-secret-{TAG}",  # the shared secret, when it is set in the environment
 }
 os.environ.update(CANARIES)

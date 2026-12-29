@@ -269,9 +269,10 @@ user's repositories, live conversations or external accounts:
   agent; a missing preference was answered through `ask_north`; an edit passed
   North's own test run and landed; a new process resumed the existing thread;
   and the chat-to-server path handed off, tested and landed a change.
-- The chat test uses a recorded Telegram API and scripted North inference, but
+- The chat test used a recorded chat API and scripted North inference, but
   the actual server, approval routing, Codex CLI, project tests and landing.
-  It proves the integrated handoff, not autonomous planner/model selection.
+  It proved the integrated handoff, not autonomous planner/model selection.
+  That test entered through Telegram and was removed with it (2026-12).
 - **Claude: live completion blocked by its weekly usage limit.** North reported
   the resource pause. Further Claude calls were stopped, so this run does not
   establish that a live Claude edit completes. Recorded-protocol tests cover

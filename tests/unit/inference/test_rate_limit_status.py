@@ -10,6 +10,8 @@ with the exact provider signal rather than a guessed constant.
 from __future__ import annotations
 
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -20,7 +22,7 @@ from inference.rate_limit_status import (
     _parse_epoch_reset,
     _parse_groq_reset,
     compute_wait_seconds,
-    format_status_markdown,
+    format_status_table,
 )
 from tests.unit.inference._catalog import publish_catalog
 
@@ -196,9 +198,9 @@ def test_record_error_captures_transient_failure(tmp_path) -> None:
     assert rec.source == "error"
     assert rec.wait_seconds == 60.0  # short window, auto-clears if it recovers
     assert store.is_active("gemini", "gemini-flash")
-    md = format_status_markdown(tmp_path / "rls.json")
-    assert "ERR" in md
-    assert "JSON parse failed" in md
+    table = format_status_table(tmp_path / "rls.json")
+    assert str(table.columns[3]._cells[0]) == "ERR"
+    assert "JSON parse failed" in str(table.columns[6]._cells[0])
 
 
 def test_expired_records_dropped_on_load(tmp_path) -> None:
@@ -210,29 +212,6 @@ def test_expired_records_dropped_on_load(tmp_path) -> None:
     reloaded.load()
     assert not reloaded.is_active("openrouter", "m")
     assert reloaded.snapshot() == []
-
-
-def test_format_status_markdown_renders_active_and_empty(tmp_path) -> None:
-    from inference.rate_limit_status import format_status_markdown
-
-    # No file -> "no failures recorded"
-    assert "no active cooldowns recorded" in format_status_markdown(tmp_path / "missing.json")
-
-    path = tmp_path / "rls.json"
-    store = RateLimitStatusStore(path)
-    store.record_rate_limit("gemini", "gemini-flash", status_code=429, headers={"retry-after": "12"}, is_free=True)
-    store.record_payment_required("openrouter", "anthropic/claude", is_free=False)
-    md = format_status_markdown(path)
-    # Shared by both `north limits` and the Telegram /limits command.
-    assert "rate-limit status" in md
-    assert "gemini-flash" in md
-    assert "free" in md
-    assert "back at" in md
-    assert "anthropic/claude" in md  # payment record also shown
-    assert "retry-after" in md  # precise signal surfaced
-
-
-# ── dispatcher records the precise signal (integration) ──────────────────────
 
 
 def _resp(status: int, headers: dict[str, str], body: dict) -> httpx.Response:
@@ -317,8 +296,6 @@ def test_dispatcher_records_status_with_precise_wait(tmp_path, no_inline_waits) 
 
 
 def test_format_status_table_empty_and_populated(tmp_path) -> None:
-    from inference.rate_limit_status import format_status_table
-
     p = tmp_path / "rate_limit_status.json"
     # Empty
     t_empty = format_status_table(p)
@@ -346,13 +323,14 @@ def test_a_weekly_reset_the_provider_reported_is_shown_as_reported() -> None:
     assert (wait, source) == (10_879, "retry-after")
 
 
-def test_reset_times_show_in_the_time_zone_chosen_in_settings(monkeypatch) -> None:
+def test_reset_times_show_in_the_time_zone_chosen_in_settings(monkeypatch, tmp_path) -> None:
     """The Mac's own zone is not the one the user picked; Settings decides."""
     import utils.time as north_time
-    from inference.rate_limit_status import RateLimitRecord, _format_markdown
 
     monkeypatch.setattr(north_time, "_configured_timezone_name", None)
     north_time.configure_timezone("Asia/Kolkata")
-    record = RateLimitRecord("codex", "gpt", "rate_limit", 60.0, "retry-after", "", available_at_epoch=86400.0)
+    path = tmp_path / "rls.json"
+    record = RateLimitStatusStore(path).record_rate_limit("codex", "gpt", retry_after=600.0)
 
-    assert "05:30:00" in _format_markdown(record)  # 00:00 UTC on 2 Jan 1970
+    reset = datetime.fromtimestamp(record.available_at_epoch, ZoneInfo("Asia/Kolkata")).strftime("%H:%M:%S")
+    assert str(format_status_table(path).columns[4]._cells[0]).startswith(reset)

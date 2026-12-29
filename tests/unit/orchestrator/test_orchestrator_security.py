@@ -262,7 +262,7 @@ async def test_a_plain_card_still_announces_no_edits() -> None:
     assert payload["edited_fields"] == []
 
 
-# ── A Telegram button sends the option it shows, not a decision ─────────────
+# ── A reply can be the option it shows, not a decision ──────────────────────
 
 
 @pytest.mark.parametrize(
@@ -270,7 +270,7 @@ async def test_a_plain_card_still_announces_no_edits() -> None:
     [("Approve", "approved", "Approve"), ("Reject", "rejected", "Reject"), ("approve", "approved", "Approve")],
 )
 async def test_an_option_label_is_read_as_the_decision_it_means(reply: str, status: str, option: str) -> None:
-    """A tap on Telegram's Approve button was stored as status "Approve" - which is not "approved", so a yes."""
+    """A tap on an Approve button was stored as status "Approve" - which is not "approved", so a yes."""
     store = ApprovalStore()
     orch = _orchestrator(store)
     _pending_card(store)

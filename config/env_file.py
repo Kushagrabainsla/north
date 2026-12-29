@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 # A value of only these characters is written as it is; any other is quoted.
 _PLAIN = re.compile(r"[A-Za-z0-9_\-.:@,+/=%]*")
+# Keys an older north saved here that nothing reads now. A bot token left in the file is still a live secret.
+RETIRED_KEYS = ("NORTH_TELEGRAM_BOT_TOKEN", "NORTH_TELEGRAM_ALLOWED_CHAT_IDS")
 
 
 def unstorable(value: str) -> str:
@@ -63,6 +65,30 @@ def remove_env_key(home: Path, env_key: str) -> None:
     lines = [line for line in env_path.read_text(encoding="utf-8").splitlines() if not line.startswith(prefix)]
     env_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     env_path.chmod(0o600)
+
+
+def remove_retired_keys(home: Path) -> list[str]:
+    """Drop every key in `RETIRED_KEYS` from <home>/.env; return the ones that were there.
+
+    North removed Telegram (2026-12), and the bot token an older install saved stayed in the file:
+    nothing read it and nothing removed it, and `north reset` keeps .env.
+    """
+    env_path = home / ".env"
+    if not env_path.exists():
+        return []
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    found = [key for key in RETIRED_KEYS if any(_sets(line, key) for line in lines)]
+    for key in found:
+        lines = [line for line in lines if not _sets(line, key)]
+    if found:
+        env_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        env_path.chmod(0o600)
+    return found
+
+
+def _sets(line: str, env_key: str) -> bool:
+    """Whether *line* of a .env sets *env_key*, written plainly or after `export`."""
+    return line.strip().removeprefix("export ").lstrip().startswith(f"{env_key}=")
 
 
 def _written(value: str) -> str:

@@ -79,24 +79,33 @@ def test_store_upgrades_a_database_written_before_history_was_kept(tmp_path):
     assert [run.run_id for run in store.list_runs("demo")] == ["old"]
 
 
-def test_runs_left_running_by_a_shutdown_pause_at_their_step_and_finished_ones_are_untouched(tmp_path):
-    """#33: a cut-off run can be resumed where it stopped, instead of reading as failed (#35)."""
+async def test_a_step_run_left_running_by_a_shutdown_pauses_at_its_step_and_the_rest_is_untouched(tmp_path):
+    """#33: a cut-off run can be resumed where it stopped, instead of reading as failed (#35).
+
+    The store pauses only a run that is a step of another task. A run that is a task of its
+    own is the restart rule's to decide (orchestrator/reconcile.py): it may go on by itself.
+    """
+    from orchestrator.running_tasks import RunningTaskStore
+
     store = FlowRunStore(tmp_path / "runs.db")
-    store.create(run_id="cut-off", flow_name="demo")
+    tasks = RunningTaskStore(store.runs)
+    store.create(run_id="cut-off", flow_name="demo", task_id="t1", trigger="test")
     store.update("cut-off", status="running", current_step=2, outputs=[{"step": "a"}, {"step": "b"}])
-    store.create(run_id="done", flow_name="demo")
-    store.create(run_id="waiting", flow_name="demo")
+    store.create(run_id="done", flow_name="demo", task_id="t2", trigger="test")
+    store.create(run_id="waiting", flow_name="demo", task_id="t3", trigger="test")
+    store.create(run_id="own-task", flow_name="demo", task_id="job-1", trigger="schedule")
     _finish(store, "done")
     store.update("waiting", status="paused", current_step=0, outputs=[])
 
-    assert store.pause_interrupted() == 1
+    assert await tasks.pause_cut_off_steps("North stopped during this step. Resume to run it again.") == 1
 
     cut_off = store.get("cut-off")
     assert (cut_off.status, cut_off.current_step, len(cut_off.outputs)) == ("paused", 2, 2)
     assert "stopped" in cut_off.error
     assert store.get("done").status == "completed"
     assert store.get("waiting").status == "paused"
-    assert store.pause_interrupted() == 0
+    assert store.get("own-task").status == "running"
+    assert await tasks.pause_cut_off_steps("again") == 0
 
 
 def test_a_paused_run_can_be_discarded_and_keeps_its_finished_steps(tmp_path):

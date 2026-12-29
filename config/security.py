@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from fastapi import Header, HTTPException, Request
 
+from config.env_file import remove_retired_keys
 from config.settings import read_secret_file, settings
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,8 @@ def keep_home_private() -> None:
     """Make north's home a folder only its owner can enter.
 
     It was 0755 with every database 0644 inside, so conversations and memory were
-    readable by any local user whenever the parent folder was.
+    readable by any local user whenever the parent folder was. A secret an older
+    north saved in its .env and nothing reads now is removed too (`RETIRED_KEYS`).
     """
     home = settings.north_home
     try:
@@ -87,6 +89,11 @@ def keep_home_private() -> None:
             home.chmod(0o700)
     except OSError:
         logger.warning("could not make %s private", home, exc_info=True)
+    try:
+        if removed := remove_retired_keys(home):
+            logger.info("Removed %s from %s: north no longer uses them", ", ".join(removed), home / ".env")
+    except OSError:
+        logger.warning("could not remove retired keys from %s", home / ".env", exc_info=True)
 
 
 def _loopback_request(request: Request) -> bool:

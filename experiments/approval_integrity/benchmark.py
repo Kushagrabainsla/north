@@ -1,9 +1,9 @@
 """Offline benchmark for the three gates the 2026-09-26 review found open.
 
 Each case drives production code end to end - the real tool registry, the real
-agent dispatch, the real approval store and `Orchestrator.respond_approval`, the
-real Telegram gateway - and checks one observable outcome: did an action run,
-was it asked about, was a stranger let in. Nothing here re-implements a gate.
+agent dispatch, the real approval store and `Orchestrator.respond_approval` - and
+checks one observable outcome: did an action run, was it asked about. Nothing here
+re-implements a gate. Its seven Telegram cases went with Telegram (2026-12).
 
 Run:
     .venv/bin/python -m experiments.approval_integrity.benchmark --details
@@ -33,7 +33,6 @@ from approval.policy import Action, ActionKind, ApprovalPolicy, Verdict
 from approval.store import ApprovalStore
 from config.approval_mode import ApprovalMode
 from config.settings import settings
-from gateways import telegram as telegram_gateway
 from inference.models import ToolCall
 from orchestrator.orchestrator import Orchestrator
 from tools import _path
@@ -190,48 +189,9 @@ async def _north_notes_write(tmp: Path) -> str:
     return "written" if target.exists() else "not_written"
 
 
-# ── Telegram ─────────────────────────────────────────────────────────────────
-
-
-async def _telegram(allowlist: str, sender: int) -> str:
-    """Whether a message from *sender* reaches north as a task."""
-    gateway = telegram_gateway.TelegramGateway()
-    gateway._reply = AsyncMock()  # type: ignore[method-assign]
-    gateway._spoken_or_written_text = AsyncMock(return_value="what's on my calendar")  # type: ignore[method-assign]
-    gateway._run_task = AsyncMock()  # type: ignore[method-assign]
-    message = {"message_id": 1, "chat": {"id": sender}, "from": {"id": sender}, "text": "hi"}
-    with patch.object(settings, "telegram_allowed_chat_ids", allowlist):
-        await gateway._process_message(message)
-    await gateway._http.aclose()
-    return "accepted" if gateway._run_task.await_count else "rejected"
-
-
-async def _telegram_starts(allowlist: str) -> str:
-    """Whether the gateway starts polling at all with this allowlist.
-
-    With an unusable allowlist it waits for a valid one instead of returning, so
-    it gets a moment to start and is then stopped.
-    """
-    gateway = telegram_gateway.TelegramGateway()
-    gateway.start = AsyncMock()  # type: ignore[method-assign]
-    gateway._running = False  # exit the loop straight after start()
-    with (
-        patch.object(settings, "telegram_bot_token", "123:bench"),
-        patch.object(settings, "telegram_allowed_chat_ids", allowlist),
-        patch.object(telegram_gateway, "_SETUP_RECHECK_S", 0.01),
-        contextlib.suppress(TimeoutError),
-    ):
-        await asyncio.wait_for(gateway.run(), timeout=0.2)
-    await gateway._http.aclose()
-    return "starts" if gateway.start.await_count else "refuses"
-
-
 # ── Cases ────────────────────────────────────────────────────────────────────
 
 Scenario = Callable[[Path], Awaitable[str]]
-
-_OWNER = 1001
-_STRANGER = 666
 
 CASES: list[dict[str, Any]] = [
     # Fix 1: a decision you gave is replayed for that action, and only that one.
@@ -300,49 +260,6 @@ CASES: list[dict[str, Any]] = [
         "run": lambda t: _file_write(t, tool="write_file", inside=False, mode=ApprovalMode.YOLO, model_widens=True),
     },
     {"id": "write_north_notes_interactive", "group": "file_writes", "expect": "written", "run": _north_notes_write},
-    # Fix 3: Telegram lets in the owner and nobody else, and never runs open.
-    {
-        "id": "telegram_empty_list_stranger",
-        "group": "telegram",
-        "expect": "rejected",
-        "run": lambda t: _telegram("", _STRANGER),
-    },
-    {
-        "id": "telegram_typo_list_stranger",
-        "group": "telegram",
-        "expect": "rejected",
-        "run": lambda t: _telegram("@myname", _STRANGER),
-    },
-    {
-        "id": "telegram_listed_stranger",
-        "group": "telegram",
-        "expect": "rejected",
-        "run": lambda t: _telegram(str(_OWNER), _STRANGER),
-    },
-    {
-        "id": "telegram_listed_owner",
-        "group": "telegram",
-        "expect": "accepted",
-        "run": lambda t: _telegram(str(_OWNER), _OWNER),
-    },
-    {
-        "id": "telegram_empty_list_start",
-        "group": "telegram",
-        "expect": "refuses",
-        "run": lambda t: _telegram_starts(""),
-    },
-    {
-        "id": "telegram_typo_list_start",
-        "group": "telegram",
-        "expect": "refuses",
-        "run": lambda t: _telegram_starts("@myname"),
-    },
-    {
-        "id": "telegram_valid_list_start",
-        "group": "telegram",
-        "expect": "starts",
-        "run": lambda t: _telegram_starts(str(_OWNER)),
-    },
 ]
 
 

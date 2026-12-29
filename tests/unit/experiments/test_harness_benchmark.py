@@ -376,9 +376,7 @@ def test_the_report_says_which_agents_north_called() -> None:
 
 
 def test_only_model_keys_reach_the_benchmark_north() -> None:
-    env = (
-        "NORTH_MISTRAL_API_KEY=a\nNORTH_TELEGRAM_BOT_TOKEN=b\nNORTH_TELEGRAM_ALLOWED_CHAT_IDS=c\n# NORTH_X_API_KEY=d\n"
-    )
+    env = "NORTH_MISTRAL_API_KEY=a\nNORTH_SECRET=b\nNORTH_APPROVAL_MODE=c\n# NORTH_X_API_KEY=d\n"
     assert runners.provider_keys(env) == "NORTH_MISTRAL_API_KEY=a\n"
 
 

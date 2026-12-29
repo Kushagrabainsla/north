@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { post } from "../api";
 import { BrowserProfiles } from "../browserProfiles";
-import { CodingAgents, ProviderConnections, TelegramConnection, type TelegramStatus } from "../connections";
+import { CodingAgents, ProviderConnections } from "../connections";
 import { configureDisplayTimezone, PageHeader, Panel } from "../components";
 import { useResource } from "../hooks";
 import { ActionBar, Button, Empty, ListRow, Loading, Notice, Status, Tabs, type NoticeTone, Note } from "../kit";
@@ -21,7 +21,7 @@ interface BootstrapData {
 }
 // Each step is one connection North needs, shown with the same component its
 // home in Settings uses. Approval mode is a preference, so it stays in Settings.
-export const SETUP_STEPS = ["AI connection", "Coding agents", "Browser profiles", "Telegram", "Your files", "Finish"];
+export const SETUP_STEPS = ["AI connection", "Coding agents", "Browser profiles", "Your files", "Finish"];
 const LAST = SETUP_STEPS.length - 1;
 export const setupNeedsAttention = (status: SetupData["status"]) => status === "not_started" || status === "in_progress";
 
@@ -30,7 +30,7 @@ export function SetupReminder() {
   if (!data || !setupNeedsAttention(data.status)) return null;
   // A dashboard panel, the first one, at the cockpit's full width.
   return <Panel title="Set up North" label="Your connections" className="setup-reminder full-panel">
-    <Note>Connect an AI provider, your coding agents, browser profiles and Telegram, and choose whether North reads your files. Skip any step and come back later.</Note>
+    <Note>Connect an AI provider, your coding agents and browser profiles, and choose whether North reads your files. Skip any step and come back later.</Note>
     <Button variant="primary" to="/setup">{data.status === "in_progress" ? "Continue setup" : "Start setup"}</Button>
   </Panel>;
 }
@@ -70,13 +70,11 @@ export function YourFiles() {
 }
 
 function Finish({ data }: { data: SetupData }) {
-  const telegram = useResource<TelegramStatus>("/web/api/telegram").data;
   const providers = data.providers.filter(provider => !provider.optional && provider.configured);
   const browsers = data.profiles.filter(profile => profile.enabled);
   const rows: [string, boolean, string][] = [
     ["AI connection", providers.length > 0, providers.length ? providers.map(provider => provider.name).join(", ") : "Required for any task"],
     ["Browser profiles", browsers.length > 0, browsers.length ? browsers.map(profile => profile.name).join(", ") : "Optional"],
-    ["Telegram", !!telegram?.configured, telegram?.configured ? `Bot ${telegram.token_hint}` : "Optional"],
   ];
   return <Panel title="Ready to go" label="Summary">
     <div>{rows.map(([name, ok, detail]) =>
@@ -121,9 +119,8 @@ export function Setup() {
     {step === 0 && <ProviderConnections/>}
     {step === 1 && <CodingAgents/>}
     {step === 2 && <BrowserProfiles/>}
-    {step === 3 && <TelegramConnection/>}
-    {step === 4 && <YourFiles/>}
-    {step === 5 && <Finish data={data}/>}
+    {step === 3 && <YourFiles/>}
+    {step === 4 && <Finish data={data}/>}
     {step === LAST && !configured.length && <Notice tone="warning">Connect an AI provider before finishing, or skip setup for now.</Notice>}
     <ActionBar>
       <Button variant="quiet" to="/">Dashboard</Button>

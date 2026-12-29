@@ -25,8 +25,7 @@ webhook_router = APIRouter(
     tags=["webhooks"],
     # No verify_api_access dependency - we validate manually below to give
     # a clear 401 rather than the generic 403 from the cookie-based mechanism.
-    # The services are still bound: without it every submission was a 500, and
-    # Telegram, which submits through here, silently stopped working.
+    # The services are still bound: without it every submission was a 500.
     dependencies=[Depends(bind_request_services)],
 )
 
