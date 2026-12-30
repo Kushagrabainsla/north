@@ -529,4 +529,57 @@ published; 5, 10 and 60 minutes bracket it.
 .venv/bin/python -m experiments.codex_prompt_cache.mid_run_note --arm merged in-place merged in-place    # about 56k tokens
 ```
 
+## Codex system prompt and the cache (2026-12-31)
+
+Question: inside a run, `gpt-6.3-astra` read 61.6% of its input from the cache
+and `gpt-6-luna` 75.2%. Both get the same request. Why?
+
+Answer: astra never read the system prompt from the cache. North sent it in the
+`instructions` field. Models from GPT-6.2 (Sol, Astra) put that field after
+`input`, where nothing is cached, and OpenAI bills it in full on every request
+([prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)).
+North now sends the system prompt as a developer message, first in `input`
+(`inference/providers/openai_codex.py`).
+
+Live data, 20 to 30 December: later calls of a run on the same model, at most
+5 minutes after the call before. "Sent before" is the input of the call before,
+which is the most a call can read.
+
+| Model | Calls | Sent before | Read | Share |
+| --- | --- | --- | --- | --- |
+| `gpt-6.3-astra` | 68 | 1,830,105 | 1,418,240 | 77.5% |
+| `gpt-6-luna` | 22 | 531,875 | 483,840 | 91.0% |
+| `claude-opus-5-6` | 25 | 3,848,245 | 3,848,185 | 100.0% |
+
+Each astra and `gpt-6.2-sol` call left about 5,650 tokens unread, whatever the
+tools and the task. That is the size of the system prompt. `gpt-6-luna`,
+`gpt-6.1-sol`, `gpt-6.1-terra` and `codex-auto-review` left nothing unread in
+the same runs.
+
+Live probe ([`instructions_place.py`](codex_prompt_cache/instructions_place.py)):
+call 1 sends north's system prompt file, 12 real tool schemas and a task. Call 2
+sends the same plus the reply and one more line, 6 s later in the same session.
+
+| Arm | Model | Call 1 input | Call 2 read | Not read |
+| --- | --- | --- | --- | --- |
+| `instructions` field (before) | `gpt-6.3-astra` | 12,662 | 9,728 | 2,934 |
+| first message (now) | `gpt-6.3-astra` | 13,146 | 13,056 | 90 |
+| first message and a one-line field | `gpt-6.3-astra` | 13,155 | 13,056 | 99 |
+| first message (now) | `gpt-6-luna` | 12,904 | 12,672 | 232 |
+
+The Codex plan accepts a request with no `instructions` field. As a first
+message the same text is about 490 tokens larger, and those tokens are read
+from the cache after the first call.
+
+Limitations: one run per arm. The probe asks for a one-word reply, so it does
+not show that a model follows a developer message as well as the field. The
+system prompt in the probe is the prompt file alone (about 2,900 tokens); a real
+run adds the policies. `probe.py` and `mid_run_note.py` read
+`agents/general/prompts/system.md`, which moved, so they do not run as they are.
+
+```sh
+.venv/bin/python -m experiments.codex_prompt_cache.instructions_place --arm field first-message both    # about 80k tokens
+.venv/bin/python -m experiments.codex_prompt_cache.instructions_place --model gpt-6-luna --arm first-message
+```
+
 Recorded numbers: [`results.json`](codex_prompt_cache/results.json).

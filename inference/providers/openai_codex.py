@@ -411,27 +411,34 @@ def _content_item(role: str, content: Any) -> dict:
     return {"role": role, "content": parts}
 
 
-def _message_items(messages: list[dict]) -> tuple[str, list[dict]]:
+def _message_items(messages: list[dict]) -> list[dict]:
     """Convert North's Chat Completions history to Responses input items.
 
-    Only the opening system messages become `instructions`; a later one stays
-    in place as a user note, so the cached start of the prompt never changes.
+    The opening system messages are the system prompt. They go first in `input`,
+    as one developer message, and not in the `instructions` field: models from
+    GPT-6.2 put that field after `input`, where nothing is read from the cache.
+    On gpt-6.3-astra the second call of a session left 2,934 of 12,662 tokens
+    unread with the field, and 90 of 13,146 with the first message
+    (experiments/codex_prompt_cache/instructions_place.py). A later system
+    message stays in place as a user note, so the cached start never changes.
     """
-    instructions: list[str] = []
+    system_prompt: list[str] = []
     items: list[dict] = []
     for message in system_notes_in_place(messages):
         role = str(message.get("role", "user"))
         content = message.get("content")
         if role in {"system", "developer"}:
             if isinstance(content, str) and content:
-                instructions.append(content)
+                system_prompt.append(content)
         elif role == "tool":
             items.append(_tool_output_item(message))
         elif role == "assistant" and message.get("tool_calls"):
             items.extend(_assistant_call_items(message))
         else:
             items.append(_content_item(role, content))
-    return "\n\n".join(instructions), items
+    if system_prompt:
+        items.insert(0, _content_item("developer", "\n\n".join(system_prompt)))
+    return items
 
 
 class OpenAICodexProvider:
@@ -581,18 +588,15 @@ class OpenAICodexProvider:
         request: ToolCallRequest,
         token_callback: Callable[[str], Awaitable[None]] | None = None,
     ) -> ToolCallResponse:
-        instructions, inputs = _message_items(request.messages)
         body: dict[str, Any] = {
             "model": model_id,
             "store": False,
             "stream": True,
-            "input": inputs,
+            "input": _message_items(request.messages),
             "tools": [_tool_definition(tool) for tool in request.tools],
             "tool_choice": "auto",
             "parallel_tool_calls": True,
         }
-        if instructions:
-            body["instructions"] = instructions
         result = await self._stream(model_id, body, token_callback, run_id=request.run_id, session=request.run_id)
         calls = result["calls"]
         return ToolCallResponse(

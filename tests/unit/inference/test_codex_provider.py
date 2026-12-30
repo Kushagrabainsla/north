@@ -195,7 +195,7 @@ def test_factory_activates_codex_from_north_owned_token(tmp_path, move_north_hom
 
 
 def test_message_conversion_preserves_tool_call_continuity() -> None:
-    instructions, items = _message_items(
+    items = _message_items(
         [
             {"role": "system", "content": "Be concise"},
             {"role": "user", "content": "Check it"},
@@ -213,14 +213,14 @@ def test_message_conversion_preserves_tool_call_continuity() -> None:
         ]
     )
 
-    assert instructions == "Be concise"
-    assert items[1] == {
+    assert items[0] == {"role": "developer", "content": [{"type": "input_text", "text": "Be concise"}]}
+    assert items[2] == {
         "type": "function_call",
         "call_id": "call-1",
         "name": "shell",
         "arguments": '{"cmd":"pwd"}',
     }
-    assert items[2] == {
+    assert items[3] == {
         "type": "function_call_output",
         "call_id": "call-1",
         "output": "/tmp/project",
@@ -477,18 +477,54 @@ async def test_a_run_names_its_session_so_codex_reuses_the_cached_prefix(run_id,
     assert seen == [session]
 
 
-def test_a_mid_run_system_note_leaves_the_instructions_and_earlier_items_unchanged() -> None:
-    """Merged into the instructions, the note cost the cache of everything after them: 2,816 of ~7,200 reused."""
+def test_a_mid_run_system_note_leaves_the_system_prompt_and_earlier_items_unchanged() -> None:
+    """Merged into the system prompt, the note cost the cache of everything after it: 2,816 of ~7,200 reused."""
     before = [
         {"role": "system", "content": "Be concise"},
         {"role": "user", "content": "Check it"},
         {"role": "assistant", "content": "Checking"},
     ]
-    instructions, items = _message_items(before)
-    next_instructions, next_items = _message_items([*before, {"role": "system", "content": "Budget reached."}])
+    items = _message_items(before)
+    next_items = _message_items([*before, {"role": "system", "content": "Budget reached."}])
 
-    assert next_instructions == instructions == "Be concise"
+    assert items[0] == {"role": "developer", "content": [{"type": "input_text", "text": "Be concise"}]}
     assert next_items[: len(items)] == items
     assert next_items[len(items) :] == [
         {"role": "user", "content": [{"type": "input_text", "text": "[System note] Budget reached."}]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_system_prompt_is_the_first_input_message_and_not_the_instructions_field() -> None:
+    """Models from GPT-6.2 put `instructions` after `input`, where nothing is read from the cache.
+
+    On gpt-6.3-astra the second call of a session left 2,934 of 12,662 tokens unread with the field,
+    and 90 of 13,146 with the first message (experiments/codex_prompt_cache/instructions_place.py).
+    """
+    sent: dict = {}
+
+    async def handler(http_request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(await http_request.aread()))
+        return httpx.Response(200, content=_ok_sse())
+
+    client = httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(handler))
+    provider = OpenAICodexProvider(ApiKeyCredentialProvider("test", "token"), client=client)
+    await provider.complete_with_tools(
+        "codex-model",
+        ToolCallRequest(
+            messages=[
+                {"role": "system", "content": "Be concise"},
+                {"role": "system", "content": "Use the tools."},
+                {"role": "user", "content": "read it"},
+            ],
+            tools=[{"name": "read_file", "parameters": {"type": "object"}}],
+            component="test",
+        ),
+    )
+    await client.aclose()
+
+    assert "instructions" not in sent
+    assert sent["input"] == [
+        {"role": "developer", "content": [{"type": "input_text", "text": "Be concise\n\nUse the tools."}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "read it"}]},
     ]
